@@ -13,9 +13,10 @@ Mac, whatever carries it.
 - **Plain-text names.** `chrome`, `vscode`, `"Sublime Merge"`, a typo: matched against reviewed Homebrew formulae and
   casks; a guess at a typo is never confirmed by `-y`. `source:name` forces a backend.
 - **Apps no backend carries.** The vendor's site is found through Wikidata (or an https URL you give, or a GitHub
-  project as a fallback), its download is picked by a deterministic score, and a small local model
-  (H2O-Lightning-4B through `llama-server`) decides only when that is ambiguous. The model is installed by you, runs
-  only for these decisions, stops when the command ends, and is turned off by `KAIKA_MODELS=off`.
+  project as a fallback), its download is picked by a deterministic score, and a model decides only when that is
+  ambiguous: Google's free Gemini API when a key is set (`gemini-decision-1`, then `gemini-3.8-flash` as a second
+  opinion; nothing to load), else a small local model (H2O-Lightning-4B through `llama-server`) that you install, which
+  runs only for these decisions and stops when the command ends. `KAIKA_MODELS=off` turns both off.
 - **Verification.** Every vendor download is checked for signature, notarization, the signing Team ID (a recipe's, or
   the one recorded on first use) and a published checksum. A failure installs nothing (exit 3); only `-f` overrides it.
   Redirects may not leave https. Text from the web that tries to talk to the chooser is dropped before the model sees it.

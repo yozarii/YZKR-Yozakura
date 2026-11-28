@@ -31,7 +31,7 @@ pub const ACCEPT: f64 = 0.8;
 pub const FLOOR: f64 = 0.6;
 /// The option that means none of the candidates is right.
 pub const NONE_KEY: &str = "none";
-const MAX_TEXT: usize = 220;
+pub(crate) const MAX_TEXT: usize = 220;
 const READY_SECS: u64 = 90;
 
 /// Where the model file lives.
@@ -93,7 +93,7 @@ pub fn problems(s: &Status) -> Vec<String> {
 
 // ---------- the request and the answer, as pure functions ----------
 
-fn clip(s: &str) -> String {
+pub(crate) fn clip(s: &str) -> String {
     s.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

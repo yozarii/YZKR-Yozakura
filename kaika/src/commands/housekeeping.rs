@@ -104,6 +104,21 @@ fn print_models(ctx: &Ctx) {
         );
         return;
     }
+    if crate::gemini::api_key(&ctx.dirs).is_some() {
+        line(
+            "models",
+            format!(
+                "Gemini API ({} first, {} as second opinion); no local model is loaded",
+                crate::gemini::DECIDER_MODEL,
+                crate::gemini::FLASH_MODEL
+            ),
+        );
+        return;
+    }
+    line(
+        "models",
+        "no Gemini key (free: aistudio.google.com/api-keys, then GEMINI_API_KEY or ~/.kaika/gemini.key); using the local model",
+    );
     let st = model::status(ctx.r, &ctx.dirs);
     match st.llama_build {
         Some(b) if b >= model::MIN_BUILD => line("models", format!("llama-server build {b}")),
