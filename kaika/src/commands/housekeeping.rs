@@ -104,7 +104,7 @@ fn print_models(ctx: &Ctx) {
         );
         return;
     }
-    if crate::gemini::api_key(&ctx.dirs).is_some() {
+    if crate::gemini::KeySource::new(&ctx.dirs, ctx.cfg.key_command.as_deref()).configured() {
         line(
             "models",
             format!(
@@ -117,7 +117,7 @@ fn print_models(ctx: &Ctx) {
     }
     line(
         "models",
-        "no Gemini key (free: aistudio.google.com/api-keys, then GEMINI_API_KEY or ~/.kaika/.env); using the local model",
+        "no Gemini key (free: aistudio.google.com/api-keys, then GEMINI_API_KEY, ~/.kaika/.env or `kaika config set key_command`); using the local model",
     );
     let st = model::status(ctx.r, &ctx.dirs);
     match st.llama_build {

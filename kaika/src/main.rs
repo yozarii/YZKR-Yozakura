@@ -5,7 +5,7 @@ use kaika::auto::Auto;
 use kaika::cli::Cli;
 use kaika::commands::{self, Ctx};
 use kaika::config::Config;
-use kaika::gemini::{self, GeminiDecider};
+use kaika::gemini::{GeminiDecider, KeySource};
 use kaika::model::LlamaDecider;
 use kaika::paths::Dirs;
 use kaika::runner::RealRunner;
@@ -21,13 +21,15 @@ fn main() {
         }
     };
     let runner = RealRunner;
-    let decider = match gemini::api_key(&dirs) {
-        Some(key) => Auto::Gemini(GeminiDecider::new(&runner, Some(key), cfg.models_enabled())),
-        None => Auto::Local(LlamaDecider::new(
+    let keys = KeySource::new(&dirs, cfg.key_command.as_deref());
+    let decider = if keys.configured() {
+        Auto::Gemini(GeminiDecider::new(&runner, keys, cfg.models_enabled()))
+    } else {
+        Auto::Local(LlamaDecider::new(
             &runner,
             dirs.clone(),
             cfg.models_enabled(),
-        )),
+        ))
     };
     let ctx = Ctx {
         dirs,

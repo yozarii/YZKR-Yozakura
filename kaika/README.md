@@ -119,7 +119,7 @@ typed choice with calibrated probabilities, no text generated) answers first, in
 download or load. A sure answer (0.8 or more) is taken. Anything weaker goes to `gemini-3.8-flash` as a second opinion,
 held to one of the option keys; its pick is accepted only if the decider gave that option at least 0.25. "None of
 these" from either means kaika asks you. If the decider is unreachable, flash decides alone. Get a free key at
-aistudio.google.com/api-keys and set `GEMINI_API_KEY` (or put `GEMINI_API_KEY=...` in `~/.kaika/.env`, see `.env.example`); it reaches curl on stdin,
+aistudio.google.com/api-keys and set `GEMINI_API_KEY` (or put `GEMINI_API_KEY=...` in `~/.kaika/.env`, see `.env.example`). To keep the key in a password manager instead of a plain file, `kaika config set key_command '<command that prints the key>'`: it runs only when a decision needs the key, once per run, and a locked vault is reported instead of failing quietly; it reaches curl on stdin,
 never a command line. Free-tier requests may be used by Google to improve its products, so only the question and short
 candidate texts (public page titles, file names) are sent. `kaika doctor` shows which is active.
 

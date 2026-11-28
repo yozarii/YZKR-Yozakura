@@ -33,29 +33,87 @@ fn flash_url() -> String {
     format!("https://generativelanguage.googleapis.com/v1beta/models/{FLASH_MODEL}:generateContent")
 }
 
-/// `GEMINI_API_KEY=...` (or `GOOGLE_API_KEY`) from `~/.kaika/.env`; other lines are ignored.
-fn env_file_key(dirs: &Dirs) -> Option<String> {
-    let text = std::fs::read_to_string(dirs.root.join(".env")).ok()?;
-    text.lines().find_map(|l| {
-        let (k, v) = l
-            .trim()
-            .strip_prefix("export ")
-            .unwrap_or(l.trim())
-            .split_once('=')?;
-        matches!(k.trim(), "GEMINI_API_KEY" | "GOOGLE_API_KEY")
-            .then(|| v.trim().trim_matches(['"', '\'']).to_string())
-    })
+/// Where the API key comes from. Nothing is run or read until a decision needs it.
+pub struct KeySource {
+    dirs: Dirs,
+    /// `kaika config set key_command '<command>'`: its stdout is the key (a password manager's "print this secret").
+    command: Option<String>,
 }
 
-/// The API key: environment first, then `~/.kaika/.env`, then `~/.kaika/gemini.key`.
-pub fn api_key(dirs: &Dirs) -> Option<String> {
-    ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
-        .iter()
-        .filter_map(|k| std::env::var(k).ok())
-        .chain(env_file_key(dirs))
-        .chain(std::fs::read_to_string(dirs.root.join("gemini.key")).ok())
-        .map(|k| k.trim().to_string())
-        .find(|k| !k.is_empty() && !k.contains(['\n', '"', '\\']))
+fn clean(k: &str) -> Option<String> {
+    let k = k.trim();
+    (!k.is_empty() && !k.contains(['\n', '"', '\\'])).then(|| k.to_string())
+}
+
+impl KeySource {
+    pub fn new(dirs: &Dirs, command: Option<&str>) -> KeySource {
+        KeySource {
+            dirs: dirs.clone(),
+            command: command
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(String::from),
+        }
+    }
+
+    fn from_env() -> Option<String> {
+        ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok().and_then(|v| clean(&v)))
+    }
+
+    /// `GEMINI_API_KEY=...` (or `GOOGLE_API_KEY`) from `~/.kaika/.env`; other lines are ignored.
+    fn file_key(&self) -> Option<String> {
+        let env = std::fs::read_to_string(self.dirs.root.join(".env"))
+            .ok()
+            .and_then(|t| {
+                t.lines().find_map(|l| {
+                    let l = l.trim();
+                    let (k, v) = l.strip_prefix("export ").unwrap_or(l).split_once('=')?;
+                    matches!(k.trim(), "GEMINI_API_KEY" | "GOOGLE_API_KEY")
+                        .then(|| clean(v.trim().trim_matches(['"', '\''])))
+                        .flatten()
+                })
+            });
+        env.or_else(|| {
+            std::fs::read_to_string(self.dirs.root.join("gemini.key"))
+                .ok()
+                .and_then(|k| clean(&k))
+        })
+    }
+
+    /// Is a key set up? Looks, but runs nothing (a vault command may be slow or ask to be unlocked).
+    pub fn configured(&self) -> bool {
+        self.command.is_some() || Self::from_env().is_some() || self.file_key().is_some()
+    }
+
+    /// The key: the environment, then the vault command, then `~/.kaika/.env`, then `~/.kaika/gemini.key`.
+    /// Err says why a configured vault command gave nothing.
+    pub fn resolve(&self, r: &dyn Runner) -> Result<Option<String>, String> {
+        if let Some(k) = Self::from_env() {
+            return Ok(Some(k));
+        }
+        if let Some(cmd) = &self.command {
+            match r.run(&argv(&["/bin/sh", "-c", cmd])) {
+                Ok(o) if o.ok() => {
+                    if let Some(k) = clean(&o.stdout) {
+                        return Ok(Some(k));
+                    }
+                }
+                Ok(o) => {
+                    if let Some(k) = self.file_key() {
+                        return Ok(Some(k));
+                    }
+                    return Err(format!(
+                        "key_command failed ({}); if your vault is locked, unlock it and retry",
+                        clip(o.stderr.trim()).chars().take(100).collect::<String>()
+                    ));
+                }
+                Err(e) => return Err(format!("key_command could not run: {e}")),
+            }
+        }
+        Ok(self.file_key())
+    }
 }
 
 /// A string as curl's `-K` config file reads it.
@@ -162,19 +220,36 @@ fn api_error(body: &str) -> Option<String> {
 /// The decider over the Gemini API.
 pub struct GeminiDecider<'a> {
     r: &'a dyn Runner,
-    key: Option<String>,
+    keys: KeySource,
+    key: std::cell::RefCell<Option<Result<Option<String>, String>>>,
     enabled: bool,
 }
 
 impl<'a> GeminiDecider<'a> {
     /// `key` is None when none is configured; `enabled` is false when models are switched off.
-    pub fn new(r: &'a dyn Runner, key: Option<String>, enabled: bool) -> GeminiDecider<'a> {
-        GeminiDecider { r, key, enabled }
+    pub fn new(r: &'a dyn Runner, keys: KeySource, enabled: bool) -> GeminiDecider<'a> {
+        GeminiDecider {
+            r,
+            keys,
+            key: Default::default(),
+            enabled,
+        }
+    }
+
+    /// The key, looked up once per run (a vault command runs at most once).
+    fn key(&self) -> Result<String, String> {
+        let mut slot = self.key.borrow_mut();
+        let got = slot.get_or_insert_with(|| self.keys.resolve(self.r));
+        match got {
+            Ok(Some(k)) => Ok(k.clone()),
+            Ok(None) => Err("no Gemini API key: set GEMINI_API_KEY (free at aistudio.google.com/api-keys), put GEMINI_API_KEY=... in ~/.kaika/.env, or `kaika config set key_command '<vault command>'`".into()),
+            Err(e) => Err(e.clone()),
+        }
     }
 
     /// POST a JSON body; the key travels in curl's config on stdin.
     fn post(&self, url: &str, body: &Value, max_secs: u32) -> Result<String, String> {
-        let key = self.key.as_deref().ok_or("no Gemini API key")?;
+        let key = self.key()?;
         let config = format!(
             "url = {}\nheader = {}\nheader = \"Content-Type: application/json\"\ndata = {}\n",
             curl_quote(url),
@@ -249,11 +324,8 @@ impl Decider for GeminiDecider<'_> {
         if !self.enabled {
             return Outcome::Unsure("models are off".into());
         }
-        if self.key.is_none() {
-            return Outcome::Unsure(
-                "no Gemini API key: set GEMINI_API_KEY (free at aistudio.google.com/api-keys) or put GEMINI_API_KEY=... in ~/.kaika/.env"
-                    .into(),
-            );
+        if let Err(why) = self.key() {
+            return Outcome::Unsure(why);
         }
         let keys = keys_for(cands);
         let texts: Vec<String> = cands.iter().map(|c| c.text.clone()).collect();
@@ -312,6 +384,20 @@ mod tests {
     use super::*;
     use crate::runner::Fake;
 
+    trait Calls {
+        fn calls(&self) -> usize;
+    }
+    impl Calls for Fake {
+        /// API calls made, not counting the vault command.
+        fn calls(&self) -> usize {
+            self.log
+                .borrow()
+                .iter()
+                .filter(|c| c.starts_with("curl"))
+                .count()
+        }
+    }
+
     const CMD: &str = "curl -sS --connect-timeout 3 --max-time 12 -K -";
     const CMD_FLASH: &str = "curl -sS --connect-timeout 3 --max-time 25 -K -";
 
@@ -331,8 +417,15 @@ mod tests {
     fn flash(choice: &str) -> String {
         json!({ "candidates": [{ "content": { "parts": [{ "text": json!({ "choice": choice }).to_string() }] } }] }).to_string()
     }
+    fn dirs() -> Dirs {
+        Dirs::from_lookup(|_| Some("/definitely/not/here".into()))
+    }
     fn dec<'a>(r: &'a Fake) -> GeminiDecider<'a> {
-        GeminiDecider::new(r, Some("KEY".into()), true)
+        GeminiDecider::new(r, KeySource::new(&dirs(), Some("vault-get")), true)
+    }
+    /// A runner whose vault command prints a key.
+    fn fake() -> Fake {
+        Fake::default().with("/bin/sh -c vault-get", "KEY\n")
     }
 
     #[test]
@@ -376,23 +469,19 @@ mod tests {
 
     #[test]
     fn a_sure_decider_answer_is_taken_with_one_call() {
-        let r = Fake::default().with(
+        let r = fake().with(
             CMD,
             &decision(&[("b.example", 0.95), ("a.example", 0.04), ("none", 0.01)]),
         );
         let out = dec(&r).choose(Task::Site, "x", &cands());
         assert!(matches!(out, Outcome::Picked(p) if p.id == "b.example" && p.how.contains("0.95")));
-        assert_eq!(
-            r.log.borrow().len(),
-            1,
-            "flash is not asked when the decider is sure"
-        );
+        assert_eq!(r.calls(), 1, "flash is not asked when the decider is sure");
     }
 
     #[test]
     fn an_unsure_decider_goes_to_flash_and_flash_must_not_be_contradicted() {
         let middling = decision(&[("a.example", 0.55), ("b.example", 0.4), ("none", 0.05)]);
-        let r = Fake::default()
+        let r = fake()
             .with(CMD, &middling)
             .with(CMD_FLASH, &flash("b.example"));
         assert!(
@@ -400,7 +489,7 @@ mod tests {
         );
 
         let contradicted = decision(&[("a.example", 0.9 - 0.2), ("b.example", 0.1), ("none", 0.2)]);
-        let r = Fake::default()
+        let r = fake()
             .with(CMD, &contradicted)
             .with(CMD_FLASH, &flash("b.example"));
         assert!(
@@ -410,18 +499,16 @@ mod tests {
 
     #[test]
     fn none_from_either_model_picks_nothing() {
-        let r = Fake::default().with(
+        let r = fake().with(
             CMD,
             &decision(&[("none", 0.9), ("a.example", 0.05), ("b.example", 0.05)]),
         );
         assert!(
             matches!(dec(&r).choose(Task::Site, "x", &cands()), Outcome::Unsure(m) if m.contains("none"))
         );
-        assert_eq!(r.log.borrow().len(), 1);
+        assert_eq!(r.calls(), 1);
         let unsure = decision(&[("a.example", 0.5), ("b.example", 0.4), ("none", 0.1)]);
-        let r = Fake::default()
-            .with(CMD, &unsure)
-            .with(CMD_FLASH, &flash("none"));
+        let r = fake().with(CMD, &unsure).with(CMD_FLASH, &flash("none"));
         assert!(matches!(
             dec(&r).choose(Task::Site, "x", &cands()),
             Outcome::Unsure(_)
@@ -430,13 +517,11 @@ mod tests {
 
     #[test]
     fn flash_alone_decides_only_when_the_decider_is_unavailable() {
-        let r = Fake::default()
-            .failing(CMD)
-            .with(CMD_FLASH, &flash("a.example"));
+        let r = fake().failing(CMD).with(CMD_FLASH, &flash("a.example"));
         assert!(
             matches!(dec(&r).choose(Task::Site, "x", &cands()), Outcome::Picked(p) if p.id == "a.example" && p.how.contains("alone"))
         );
-        let r = Fake::default().failing(CMD).failing(CMD_FLASH);
+        let r = fake().failing(CMD).failing(CMD_FLASH);
         assert!(
             matches!(dec(&r).choose(Task::Site, "x", &cands()), Outcome::Unsure(m) if m.contains("no answer"))
         );
@@ -445,19 +530,19 @@ mod tests {
     #[test]
     fn an_api_error_is_reported_not_swallowed() {
         let err = r#"{"error":{"code":429,"message":"Quota exceeded for this model"}}"#;
-        let r = Fake::default().with(CMD, err).with(CMD_FLASH, err);
+        let r = fake().with(CMD, err).with(CMD_FLASH, err);
         let out = dec(&r).choose(Task::Site, "x", &cands());
         assert!(matches!(out, Outcome::Unsure(m) if m.contains("Quota exceeded")));
     }
 
     #[test]
     fn off_or_keyless_never_calls_out() {
-        let r = Fake::default();
-        let off = GeminiDecider::new(&r, Some("KEY".into()), false);
+        let r = fake();
+        let off = GeminiDecider::new(&r, KeySource::new(&dirs(), Some("vault-get")), false);
         assert!(
             matches!(off.choose(Task::Site, "x", &cands()), Outcome::Unsure(m) if m == "models are off")
         );
-        let nokey = GeminiDecider::new(&r, None, true);
+        let nokey = GeminiDecider::new(&r, KeySource::new(&dirs(), None), true);
         assert!(
             matches!(nokey.choose(Task::Site, "x", &cands()), Outcome::Unsure(m) if m.contains("GEMINI_API_KEY"))
         );
@@ -468,7 +553,7 @@ mod tests {
     fn the_key_and_body_are_quoted_for_curl_config_and_kept_off_the_command_line() {
         assert_eq!(curl_quote(r#"a"b\c"#), r#""a\"b\\c""#);
         assert_eq!(curl_quote("x\ny"), r#""x\ny""#);
-        let r = Fake::default();
+        let r = fake();
         let _ = dec(&r).choose(Task::Site, "x", &cands());
         assert!(
             r.log.borrow().iter().all(|c| !c.contains("KEY")),
@@ -478,14 +563,9 @@ mod tests {
     }
 
     #[test]
-    fn the_key_is_read_from_the_environment_or_the_file_and_junk_is_refused() {
-        let d = Dirs::from_lookup(|_| Some("/definitely/not/here".into()));
-        // (environment variables are not touched here: other tests run in parallel)
-        assert!(
-            api_key(&d).is_none()
-                || std::env::var("GEMINI_API_KEY").is_ok()
-                || std::env::var("GOOGLE_API_KEY").is_ok()
-        );
+    fn the_key_comes_from_the_vault_command_or_the_files_and_a_locked_vault_is_explained() {
+        let env_set =
+            std::env::var("GEMINI_API_KEY").is_ok() || std::env::var("GOOGLE_API_KEY").is_ok();
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join(".env"),
@@ -494,8 +574,49 @@ mod tests {
         .unwrap();
         let root = tmp.path().to_str().unwrap().to_string();
         let d = Dirs::from_lookup(move |k| (k == "KAIKA_HOME").then(|| root.clone()));
-        if std::env::var("GEMINI_API_KEY").is_err() && std::env::var("GOOGLE_API_KEY").is_err() {
-            assert_eq!(api_key(&d).as_deref(), Some("abc123"));
+        if env_set {
+            return; // the process environment outranks everything below; other tests run in parallel
         }
+        // the vault command outranks the file
+        let r = Fake::default().with("/bin/sh -c vault-get", " vault-key\n");
+        let src = KeySource::new(&d, Some("vault-get"));
+        assert!(src.configured());
+        assert_eq!(src.resolve(&r).unwrap().as_deref(), Some("vault-key"));
+        // a failing vault command falls back to the file
+        let r = Fake::default().failing("/bin/sh -c vault-get");
+        assert_eq!(src.resolve(&r).unwrap().as_deref(), Some("abc123"));
+        // locked and no file: say so
+        let bare = KeySource::new(&dirs(), Some("vault-get"));
+        assert!(bare.resolve(&r).unwrap_err().contains("unlock"));
+        // only the file
+        let file_only = KeySource::new(&d, None);
+        assert!(file_only.configured());
+        assert_eq!(
+            file_only.resolve(&Fake::default()).unwrap().as_deref(),
+            Some("abc123")
+        );
+        // nothing set up
+        let none = KeySource::new(&dirs(), None);
+        assert!(!none.configured());
+        assert_eq!(none.resolve(&Fake::default()).unwrap(), None);
+    }
+
+    #[test]
+    fn the_vault_command_runs_once_per_run() {
+        if std::env::var("GEMINI_API_KEY").is_ok() || std::env::var("GOOGLE_API_KEY").is_ok() {
+            return;
+        }
+        let r = fake();
+        let d = dec(&r);
+        let _ = d.choose(Task::Site, "x", &cands());
+        let _ = d.choose(Task::Site, "x", &cands());
+        assert_eq!(
+            r.log
+                .borrow()
+                .iter()
+                .filter(|c| c.contains("vault-get"))
+                .count(),
+            1
+        );
     }
 }
