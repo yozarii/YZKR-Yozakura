@@ -21,7 +21,11 @@ fn main() {
         }
     };
     let runner = RealRunner;
-    let keys = KeySource::new(&dirs, cfg.key_command.as_deref());
+    let keys = KeySource::new(
+        &dirs,
+        cfg.key_command.as_deref(),
+        cfg.key_store.as_deref() == Some("keychain"),
+    );
     let decider = if keys.configured() {
         Auto::Gemini(GeminiDecider::new(&runner, keys, cfg.models_enabled()))
     } else {

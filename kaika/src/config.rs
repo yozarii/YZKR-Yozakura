@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// The preference order among backends when a name is carried by several (the user can change it with `config set order`).
 pub const DEFAULT_ORDER: [&str; 6] = ["brew", "cask", "uv", "npm", "mas", "direct"];
 /// The settings `kaika config` knows.
-pub const KEYS: [&str; 3] = ["order", "models", "key_command"];
+pub const KEYS: [&str; 4] = ["order", "models", "key_command", "key_store"];
 
 /// The contents of `~/.kaika/kaika.toml`.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -20,6 +20,9 @@ pub struct Config {
     /// A command whose stdout is the Gemini API key, e.g. a password manager's "print this secret".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_command: Option<String>,
+    /// "keychain" once `kaika setup` has stored the key in the macOS Keychain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_store: Option<String>,
 }
 
 impl Config {
@@ -61,6 +64,7 @@ impl Config {
                 }
             }
             "key_command" => self.key_command.clone().unwrap_or_default(),
+            "key_store" => self.key_store.clone().unwrap_or_default(),
             _ => bail!("unknown key '{key}' (keys: {})", KEYS.join(", ")),
         })
     }
@@ -78,6 +82,11 @@ impl Config {
             "models" => match value {
                 "on" | "off" => self.models = Some(value.into()),
                 _ => bail!("models must be 'on' or 'off'"),
+            },
+            "key_store" => match value {
+                "keychain" => self.key_store = Some(value.into()),
+                "" | "none" => self.key_store = None,
+                _ => bail!("key_store must be 'keychain' or 'none'"),
             },
             "key_command" => {
                 self.key_command = Some(value.trim().to_string()).filter(|c| !c.is_empty())

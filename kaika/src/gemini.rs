@@ -38,7 +38,13 @@ pub struct KeySource {
     dirs: Dirs,
     /// `kaika config set key_command '<command>'`: its stdout is the key (a password manager's "print this secret").
     command: Option<String>,
+    /// `kaika setup` stored the key in the macOS Keychain.
+    keychain: bool,
 }
+
+/// The Keychain item `kaika setup` writes: account and service.
+pub const KEYCHAIN_ACCOUNT: &str = "kaika";
+pub const KEYCHAIN_SERVICE: &str = "kaika-gemini-api-key";
 
 fn clean(k: &str) -> Option<String> {
     let k = k.trim();
@@ -46,13 +52,14 @@ fn clean(k: &str) -> Option<String> {
 }
 
 impl KeySource {
-    pub fn new(dirs: &Dirs, command: Option<&str>) -> KeySource {
+    pub fn new(dirs: &Dirs, command: Option<&str>, keychain: bool) -> KeySource {
         KeySource {
             dirs: dirs.clone(),
             command: command
                 .map(str::trim)
                 .filter(|c| !c.is_empty())
                 .map(String::from),
+            keychain,
         }
     }
 
@@ -84,10 +91,13 @@ impl KeySource {
 
     /// Is a key set up? Looks, but runs nothing (a vault command may be slow or ask to be unlocked).
     pub fn configured(&self) -> bool {
-        self.command.is_some() || Self::from_env().is_some() || self.file_key().is_some()
+        self.command.is_some()
+            || self.keychain
+            || Self::from_env().is_some()
+            || self.file_key().is_some()
     }
 
-    /// The key: the environment, then the vault command, then `~/.kaika/.env`, then `~/.kaika/gemini.key`.
+    /// The key: the environment, the vault command, the Keychain (`kaika setup`), then `~/.kaika/.env`, then `~/.kaika/gemini.key`.
     /// Err says why a configured vault command gave nothing.
     pub fn resolve(&self, r: &dyn Runner) -> Result<Option<String>, String> {
         if let Some(k) = Self::from_env() {
@@ -111,6 +121,27 @@ impl KeySource {
                 }
                 Err(e) => return Err(format!("key_command could not run: {e}")),
             }
+        }
+        if self.keychain {
+            let o = r.run(&argv(&[
+                "security",
+                "find-generic-password",
+                "-a",
+                KEYCHAIN_ACCOUNT,
+                "-s",
+                KEYCHAIN_SERVICE,
+                "-w",
+            ]));
+            if let Some(k) = o.ok().filter(|o| o.ok()).and_then(|o| clean(&o.stdout)) {
+                return Ok(Some(k));
+            }
+            return match self.file_key() {
+                Some(k) => Ok(Some(k)),
+                None => Err(
+                    "the Keychain has no kaika key (or access was denied): run `kaika setup`"
+                        .into(),
+                ),
+            };
         }
         Ok(self.file_key())
     }
@@ -421,7 +452,7 @@ mod tests {
         Dirs::from_lookup(|_| Some("/definitely/not/here".into()))
     }
     fn dec<'a>(r: &'a Fake) -> GeminiDecider<'a> {
-        GeminiDecider::new(r, KeySource::new(&dirs(), Some("vault-get")), true)
+        GeminiDecider::new(r, KeySource::new(&dirs(), Some("vault-get"), false), true)
     }
     /// A runner whose vault command prints a key.
     fn fake() -> Fake {
@@ -538,11 +569,11 @@ mod tests {
     #[test]
     fn off_or_keyless_never_calls_out() {
         let r = fake();
-        let off = GeminiDecider::new(&r, KeySource::new(&dirs(), Some("vault-get")), false);
+        let off = GeminiDecider::new(&r, KeySource::new(&dirs(), Some("vault-get"), false), false);
         assert!(
             matches!(off.choose(Task::Site, "x", &cands()), Outcome::Unsure(m) if m == "models are off")
         );
-        let nokey = GeminiDecider::new(&r, KeySource::new(&dirs(), None), true);
+        let nokey = GeminiDecider::new(&r, KeySource::new(&dirs(), None, false), true);
         assert!(
             matches!(nokey.choose(Task::Site, "x", &cands()), Outcome::Unsure(m) if m.contains("GEMINI_API_KEY"))
         );
@@ -579,26 +610,40 @@ mod tests {
         }
         // the vault command outranks the file
         let r = Fake::default().with("/bin/sh -c vault-get", " vault-key\n");
-        let src = KeySource::new(&d, Some("vault-get"));
+        let src = KeySource::new(&d, Some("vault-get"), false);
         assert!(src.configured());
         assert_eq!(src.resolve(&r).unwrap().as_deref(), Some("vault-key"));
         // a failing vault command falls back to the file
         let r = Fake::default().failing("/bin/sh -c vault-get");
         assert_eq!(src.resolve(&r).unwrap().as_deref(), Some("abc123"));
         // locked and no file: say so
-        let bare = KeySource::new(&dirs(), Some("vault-get"));
+        let bare = KeySource::new(&dirs(), Some("vault-get"), false);
         assert!(bare.resolve(&r).unwrap_err().contains("unlock"));
         // only the file
-        let file_only = KeySource::new(&d, None);
+        let file_only = KeySource::new(&d, None, false);
         assert!(file_only.configured());
         assert_eq!(
             file_only.resolve(&Fake::default()).unwrap().as_deref(),
             Some("abc123")
         );
         // nothing set up
-        let none = KeySource::new(&dirs(), None);
+        let none = KeySource::new(&dirs(), None, false);
         assert!(!none.configured());
         assert_eq!(none.resolve(&Fake::default()).unwrap(), None);
+    }
+
+    #[test]
+    fn the_keychain_is_read_by_name_and_a_missing_item_points_to_setup() {
+        if std::env::var("GEMINI_API_KEY").is_ok() || std::env::var("GOOGLE_API_KEY").is_ok() {
+            return;
+        }
+        let cmd = "security find-generic-password -a kaika -s kaika-gemini-api-key -w";
+        let src = KeySource::new(&dirs(), None, true);
+        assert!(src.configured());
+        let r = Fake::default().with(cmd, "kc-key\n");
+        assert_eq!(src.resolve(&r).unwrap().as_deref(), Some("kc-key"));
+        let r = Fake::default().failing(cmd);
+        assert!(src.resolve(&r).unwrap_err().contains("kaika setup"));
     }
 
     #[test]
