@@ -117,7 +117,7 @@ fn print_models(ctx: &Ctx) {
     }
     line(
         "models",
-        "no Gemini key (free: aistudio.google.com/api-keys, then GEMINI_API_KEY or ~/.kaika/gemini.key); using the local model",
+        "no Gemini key (free: aistudio.google.com/api-keys, then GEMINI_API_KEY or ~/.kaika/.env); using the local model",
     );
     let st = model::status(ctx.r, &ctx.dirs);
     match st.llama_build {

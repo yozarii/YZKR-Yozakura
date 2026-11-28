@@ -33,11 +33,26 @@ fn flash_url() -> String {
     format!("https://generativelanguage.googleapis.com/v1beta/models/{FLASH_MODEL}:generateContent")
 }
 
-/// The API key: environment first, then `~/.kaika/gemini.key`.
+/// `GEMINI_API_KEY=...` (or `GOOGLE_API_KEY`) from `~/.kaika/.env`; other lines are ignored.
+fn env_file_key(dirs: &Dirs) -> Option<String> {
+    let text = std::fs::read_to_string(dirs.root.join(".env")).ok()?;
+    text.lines().find_map(|l| {
+        let (k, v) = l
+            .trim()
+            .strip_prefix("export ")
+            .unwrap_or(l.trim())
+            .split_once('=')?;
+        matches!(k.trim(), "GEMINI_API_KEY" | "GOOGLE_API_KEY")
+            .then(|| v.trim().trim_matches(['"', '\'']).to_string())
+    })
+}
+
+/// The API key: environment first, then `~/.kaika/.env`, then `~/.kaika/gemini.key`.
 pub fn api_key(dirs: &Dirs) -> Option<String> {
     ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())
+        .chain(env_file_key(dirs))
         .chain(std::fs::read_to_string(dirs.root.join("gemini.key")).ok())
         .map(|k| k.trim().to_string())
         .find(|k| !k.is_empty() && !k.contains(['\n', '"', '\\']))
@@ -236,7 +251,7 @@ impl Decider for GeminiDecider<'_> {
         }
         if self.key.is_none() {
             return Outcome::Unsure(
-                "no Gemini API key: set GEMINI_API_KEY (free at aistudio.google.com/api-keys) or put it in ~/.kaika/gemini.key"
+                "no Gemini API key: set GEMINI_API_KEY (free at aistudio.google.com/api-keys) or put GEMINI_API_KEY=... in ~/.kaika/.env"
                     .into(),
             );
         }
@@ -472,7 +487,11 @@ mod tests {
                 || std::env::var("GOOGLE_API_KEY").is_ok()
         );
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("gemini.key"), " abc123\n").unwrap();
+        std::fs::write(
+            tmp.path().join(".env"),
+            "OTHER=1\nexport GEMINI_API_KEY=\"abc123\"\n",
+        )
+        .unwrap();
         let root = tmp.path().to_str().unwrap().to_string();
         let d = Dirs::from_lookup(move |k| (k == "KAIKA_HOME").then(|| root.clone()));
         if std::env::var("GEMINI_API_KEY").is_err() && std::env::var("GOOGLE_API_KEY").is_err() {
