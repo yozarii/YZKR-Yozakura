@@ -15,4 +15,6 @@ All design documents live here.
 
 ## AI OS
 
-No written design yet; tracked in issue #1.
+- [ai-os-models.md](ai-os-models.md): model tiers, OpenRouter decision and top-up plan.
+
+Tracked in issue #1.
