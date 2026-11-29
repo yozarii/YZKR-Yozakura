@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn a_stored_and_readable_key_is_remembered_and_never_passed_on_a_command_line() {
-        if std::env::var("GEMINI_API_KEY").is_ok() || std::env::var("GOOGLE_API_KEY").is_ok() {
+        if std::env::var("GEMINI_API_KEY").is_ok() {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();

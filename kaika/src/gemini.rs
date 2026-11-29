@@ -8,7 +8,7 @@
 //!    answer with one of the option keys (a schema-constrained enum). Its pick is accepted only if the decider did not
 //!    contradict it ([`AGREE_FLOOR`]); flash alone is accepted only when the decider could not be reached.
 //!
-//! The API key comes from `GEMINI_API_KEY` (or `GOOGLE_API_KEY`), else the file `~/.kaika/gemini.key`. It is handed to
+//! The API key comes from `GEMINI_API_KEY`, a `key_command`, the Keychain (`kaika setup`), else `~/.kaika/.env`. It is handed to
 //! `curl` on stdin, never on a command line, so `ps` cannot show it. Free-tier requests may be used by Google to improve
 //! its products: only the question and short candidate texts (public page titles, file names) are sent, never files,
 //! credentials or anything from the vault.
@@ -64,29 +64,22 @@ impl KeySource {
     }
 
     fn from_env() -> Option<String> {
-        ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
-            .iter()
-            .find_map(|k| std::env::var(k).ok().and_then(|v| clean(&v)))
+        std::env::var("GEMINI_API_KEY").ok().and_then(|v| clean(&v))
     }
 
-    /// `GEMINI_API_KEY=...` (or `GOOGLE_API_KEY`) from `~/.kaika/.env`; other lines are ignored.
+    /// `GEMINI_API_KEY=...` from `~/.kaika/.env`; other lines are ignored.
     fn file_key(&self) -> Option<String> {
-        let env = std::fs::read_to_string(self.dirs.root.join(".env"))
+        std::fs::read_to_string(self.dirs.root.join(".env"))
             .ok()
             .and_then(|t| {
                 t.lines().find_map(|l| {
                     let l = l.trim();
                     let (k, v) = l.strip_prefix("export ").unwrap_or(l).split_once('=')?;
-                    matches!(k.trim(), "GEMINI_API_KEY" | "GOOGLE_API_KEY")
+                    (k.trim() == "GEMINI_API_KEY")
                         .then(|| clean(v.trim().trim_matches(['"', '\''])))
                         .flatten()
                 })
-            });
-        env.or_else(|| {
-            std::fs::read_to_string(self.dirs.root.join("gemini.key"))
-                .ok()
-                .and_then(|k| clean(&k))
-        })
+            })
     }
 
     /// Is a key set up? Looks, but runs nothing (a vault command may be slow or ask to be unlocked).
@@ -97,7 +90,7 @@ impl KeySource {
             || self.file_key().is_some()
     }
 
-    /// The key: the environment, the vault command, the Keychain (`kaika setup`), then `~/.kaika/.env`, then `~/.kaika/gemini.key`.
+    /// The key: the environment, the vault command, the Keychain (`kaika setup`), then `~/.kaika/.env`.
     /// Err says why a configured vault command gave nothing.
     pub fn resolve(&self, r: &dyn Runner) -> Result<Option<String>, String> {
         if let Some(k) = Self::from_env() {
@@ -595,8 +588,7 @@ mod tests {
 
     #[test]
     fn the_key_comes_from_the_vault_command_or_the_files_and_a_locked_vault_is_explained() {
-        let env_set =
-            std::env::var("GEMINI_API_KEY").is_ok() || std::env::var("GOOGLE_API_KEY").is_ok();
+        let env_set = std::env::var("GEMINI_API_KEY").is_ok();
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join(".env"),
@@ -634,7 +626,7 @@ mod tests {
 
     #[test]
     fn the_keychain_is_read_by_name_and_a_missing_item_points_to_setup() {
-        if std::env::var("GEMINI_API_KEY").is_ok() || std::env::var("GOOGLE_API_KEY").is_ok() {
+        if std::env::var("GEMINI_API_KEY").is_ok() {
             return;
         }
         let cmd = "security find-generic-password -a kaika -s kaika-gemini-api-key -w";
@@ -648,7 +640,7 @@ mod tests {
 
     #[test]
     fn the_vault_command_runs_once_per_run() {
-        if std::env::var("GEMINI_API_KEY").is_ok() || std::env::var("GOOGLE_API_KEY").is_ok() {
+        if std::env::var("GEMINI_API_KEY").is_ok() {
             return;
         }
         let r = fake();
