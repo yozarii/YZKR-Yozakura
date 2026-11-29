@@ -21,6 +21,7 @@ mod query;
 mod rows;
 mod run;
 mod schedule;
+mod setup;
 mod uninstall;
 mod upgrade;
 
@@ -121,6 +122,7 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
             at,
             dry_run,
         } => schedule::schedule(ctx, &action, &at, dry_run),
+        Cmd::Setup => setup::setup(ctx),
         Cmd::Config { args } => housekeeping::config(ctx, &args),
     }
 }

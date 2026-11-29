@@ -11,10 +11,11 @@
 //! | package sources | `backend` (brew, cask, npm, uv, mas), `select` (which source carries a name), `names` (plain-text names), `config` |
 //! | vendor downloads | `recipe` (how to find an app's latest download), `discovery` (finding an app no source carries), `links` and `asset` (reading pages and file names), `html`, `render` (JavaScript pages) |
 //! | trust | `verify` (signature, notarization, Team ID, checksum), `direct` (download, verify, install, remove), `quarantine` (hostile candidate text) |
-//! | decisions | `decision` (rules around the decider), `model` (the local model), `outcome` |
+//! | decisions | `decision` (rules around the decider), `gemini` (the hosted decider and flash), `model` (the local fallback), `auto` (which one), `outcome` |
 //! | state and plumbing | `manifest`, `paths`, `plan`, `net` (the only place that fetches), `runner` (every external tool) |
 
 pub mod asset;
+pub mod auto;
 pub mod backend;
 pub mod cli;
 pub mod commands;
@@ -22,6 +23,7 @@ pub mod config;
 pub mod decision;
 pub mod direct;
 pub mod discovery;
+pub mod gemini;
 pub mod html;
 pub mod links;
 pub mod manifest;

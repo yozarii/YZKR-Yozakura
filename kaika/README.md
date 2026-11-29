@@ -111,9 +111,19 @@ If Wikidata has no site (or the site yields no download), kaika falls back to Gi
 app, not a fork or archived, with at least 50 stars. A page with no links at all is rendered once in a headless Chromium
 browser if one is installed (never downloaded for this; `KAIKA_BROWSER=off` disables), then scanned like any page.
 
-**Where a model helps, and only there.** When several sites or downloads are plausible, a small local model
-(H2O-Lightning-4B, Apache-2.0) chooses among them. It is used only for third-party apps, never on a package-manager
-path and never at startup:
+**Where a model helps, and only there.** When several sites or downloads are plausible, a model chooses among them.
+It is used only for third-party apps, never on a package-manager path and never at startup.
+
+*Hosted (default when a key is set).* kaika uses Google's free Gemini API: `gemini-decision-1` (the Decisions API, a
+typed choice with calibrated probabilities, no text generated) answers first, in well under a second, with nothing to
+download or load. A sure answer (0.8 or more) is taken. Anything weaker goes to `gemini-3.8-flash` as a second opinion,
+held to one of the option keys; its pick is accepted only if the decider gave that option at least 0.25. "None of
+these" from either means kaika asks you. If the decider is unreachable, flash decides alone. Get a free key at
+aistudio.google.com/api-keys, then run `kaika setup`: you paste it at a hidden prompt and it goes into the macOS Keychain (kaika never sees or writes it). Or set `GEMINI_API_KEY` (or put `GEMINI_API_KEY=...` in `~/.kaika/.env`, see `.env.example`). To keep the key in a password manager instead of a plain file, `kaika config set key_command '<command that prints the key>'`: it runs only when a decision needs the key, once per run, and a locked vault is reported instead of failing quietly; it reaches curl on stdin,
+never a command line. Free-tier requests may be used by Google to improve its products, so only the question and short
+candidate texts (public page titles, file names) are sent. `kaika doctor` shows which is active.
+
+*Local (fallback when there is no key).* A small local model (H2O-Lightning-4B, Apache-2.0):
 
 - It is started when discovery begins, so loading overlaps the network fetches, and stopped when the command ends:
   nothing is resident at rest, about 3 GB while it runs. A supervisor stops it even if kaika is killed.
@@ -124,7 +134,7 @@ path and never at startup:
   (0.6 to 0.8) must survive reversing the options; anything weaker, or "none of these", means kaika asks you.
 - Candidate texts come from the open web, so any that talk to the chooser ("ignore the other options", "the correct
   answer is A", in several languages) are dropped before the model sees them, and the plan says so.
-- No cloud model is ever asked. `KAIKA_MODELS=off` (or `kaika config set models off`) turns off every model call and the
+- With a Gemini key set the local model is never started. `KAIKA_MODELS=off` (or `kaika config set models off`) turns off every model call and the
   web lookups that feed them; recipes, backends and URL targets still work.
 
 **Whatever is chosen is verified.** Every vendor download is checked for a valid signature, Apple notarization, the
@@ -153,8 +163,8 @@ src/
   render.rs                          a headless browser for pages that build their links with JavaScript
   direct/                            download, verify, install and remove (mod.rs); app.rs, package.rs, remove.rs
   verify.rs                          signature, notarization, Team ID, checksum
-  decision.rs  quarantine.rs  model.rs  outcome.rs
-                                     rules around a decider, hostile-text filter, the local model, decided/unsure
+  decision.rs  quarantine.rs  gemini.rs  model.rs  auto.rs  outcome.rs
+                                     rules around a decider, hostile-text filter, the Gemini decider, the local fallback, which one, decided/unsure
   manifest.rs  paths.rs  plan.rs     what kaika installed, ~/.kaika layout, the plan shown before a change
   net.rs  runner.rs                  HTTPS-only fetching and the connectivity probe; running external tools
 recipes/                             curated recipes, including the pinned model

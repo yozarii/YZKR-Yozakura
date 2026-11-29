@@ -1,9 +1,11 @@
 //! The `kaika` binary: parse the command line, build the context, run one command, exit with its code.
 
 use clap::Parser;
+use kaika::auto::Auto;
 use kaika::cli::Cli;
 use kaika::commands::{self, Ctx};
 use kaika::config::Config;
+use kaika::gemini::{GeminiDecider, KeySource};
 use kaika::model::LlamaDecider;
 use kaika::paths::Dirs;
 use kaika::runner::RealRunner;
@@ -19,7 +21,20 @@ fn main() {
         }
     };
     let runner = RealRunner;
-    let decider = LlamaDecider::new(&runner, dirs.clone(), cfg.models_enabled());
+    let keys = KeySource::new(
+        &dirs,
+        cfg.key_command.as_deref(),
+        cfg.key_store.as_deref() == Some("keychain"),
+    );
+    let decider = if keys.configured() {
+        Auto::Gemini(GeminiDecider::new(&runner, keys, cfg.models_enabled()))
+    } else {
+        Auto::Local(LlamaDecider::new(
+            &runner,
+            dirs.clone(),
+            cfg.models_enabled(),
+        ))
+    };
     let ctx = Ctx {
         dirs,
         r: &runner,
