@@ -10,7 +10,7 @@
 
 **Tech Stack:** Rust 1.100 (clap, serde, serde_json, toml, anyhow, sha2; dev: assert_cmd, tempfile); Python 3 stdlib only for the PoC; `curl`, `codesign`, `spctl`, `ditto`, `hdiutil` as system tools.
 
-**Spec:** `docs/superpowers/specs/2026-11-21-kaika-design.md`
+**Spec:** `docs/design/kaika-v0-spec.md`
 
 ## Global Constraints
 

@@ -45,5 +45,5 @@ Mac, whatever carries it.
   been tried.
 - Unsigned: the binary is not notarized (installed through Homebrew it is not quarantined).
 
-The design and the review that preceded this release are in `docs/superpowers/specs/2026-11-21-kaika-design.md` and
-`docs/superpowers/reviews/2026-11-22-kaika-review.md` in the repository.
+The design and the review that preceded this release are in `docs/design/kaika-v0-spec.md` and
+`docs/design/kaika-v0-review.md` in the repository.
