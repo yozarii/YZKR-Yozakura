@@ -1,10 +1,10 @@
 # kaika: frictionless installs (design, 2026-11-29)
 
-Status: proposal. No code changes. Builds on PR #2 (Gemini decider, key lookup order); does not redo it.
+Status: proposal. No code changes. Builds on PR #2 (Gemini decider, key lookup order); does not redo it. Scope: **macOS first**; other operating systems later (see "Other operating systems").
 
 ## Goal
 
-Throw something in, get the installed thing out. No steps from the user. Four inputs:
+Throw something in, get the installed thing out. The user does nothing but ask; kaika shows everything it does, Homebrew-style. Four inputs:
 
 | # | Input | Examples | Works without AI? | Needs researcher/decider when |
 |---|---|---|---|---|
@@ -14,6 +14,31 @@ Throw something in, get the installed thing out. No steps from the user. Four in
 | 4 | **Follow instructions from a page** (site, GitHub README, docs) | `kaika from https://github.com/x/y` | **Only the easy part.** Deterministic parser for fenced code blocks with known install commands (`brew install`, `npm i -g`, `uv tool install`, `cargo install`, releases with a macOS asset) | prose steps, multi-step flows, platform branches, anything not in the fixed action vocabulary |
 
 Rule for all four: the model reads and chooses; kaika's own code acts. A model never emits a command that runs.
+
+## "Actionless", and what stays visible (decided 2026-11-29)
+
+"Silent" here means **actionless**: the user takes no action. It does not mean hidden. Every run prints Homebrew-style progress:
+
+```
+==> Resolving "nordpass browser ext"
+    matched: NordPass (Chrome Web Store, id abc...), verified publisher
+==> Plan
+    1. write Chrome policy for NordPass            [T3, needs your OK once]
+    2. verify the extension appears in Chrome
+==> Installing NordPass for Google Chrome
+==> Writing /Library/.../com.google.Chrome.plist
+==> Verified: extension loaded
+==> Summary: installed NordPass 5.x. Undo: kaika uninstall nordpass
+```
+
+Rules: always print the plan first (`-n` prints it and stops); print each step as it starts and its real output below it (`-v` for full); show progress bars for downloads; end with a summary and the undo command; never print secrets. Numbered `==>` steps match Homebrew so the output feels familiar. Failures name the step and what to do, and leave nothing half-installed (or say exactly what is).
+
+**Is a confirmation still needed?** Yes for a small set of steps, but only once, not per install.
+- Naming something is consent to install **that** (T1/T2): kaika runs without asking, as `brew install` does. The plan and progress are visible, and the manifest records an undo.
+- A step that changes the machine beyond the named thing is not covered by naming it. Those are the T3 steps: `sudo`, Homebrew's own installer on first run, browser **force-install policies** (they put Chrome or Edge in "Managed by your organization" mode and are a persistent system change, the same mechanism malware uses), login items and launch agents, rc-file edits, any MCP server (code with tool access), and any step from a page that is not in the fixed vocabulary.
+- For those, kaika asks **one** question the first time, in plain words with the exact files, and remembers the answer in `~/.kaika/kaika.toml` per kind of change ("manage Chrome through a policy file for browser extensions: yes/no"). After that, browser extensions are fully actionless. With no terminal and no remembered consent, kaika prints the plan and exits 4, as today. An MCP server or an out-of-vocabulary page step is **always** confirmed, since it changes with each target.
+
+This keeps the experience actionless for the normal case and keeps the one irreversible-feeling surface (system policy) behind a one-time yes. Proposal; correct if you want even that one question removed.
 
 ## The key decision (decided 2026-11-29)
 
@@ -28,36 +53,36 @@ Order of use, first that applies:
 
 Privacy: free-tier Gemini requests may be used by Google to improve its products. Candidate texts are public titles and file names, but input 4 sends README or page text. Say so at setup; `KAIKA_MODELS=off` keeps everything local.
 
-## First run: `kaika setup` bootstraps the machine (decided 2026-11-29)
+## First run: `kaika setup` bootstraps the Mac (decided 2026-11-29)
 
-On the very first run kaika starts setup by itself and installs what it needs. It shows **one** consolidated plan and asks **once** (not per tool); with no terminal it prints the plan and exits 4 as usual. Some steps are T3 (see Safety): Homebrew's official installer uses a script and `sudo`, so the plan must say so literally.
+On the very first run kaika starts setup by itself and installs what it needs, in the same `==>` style. It shows **one** consolidated plan and asks **once** (not per tool); with no terminal it prints the plan and exits 4. Homebrew's official installer uses a script and `sudo` (T3), so the plan says so literally.
 
-| OS | kaika installs | Notes |
+macOS installs: Xcode Command Line Tools (Homebrew needs them), Homebrew, Node (for npm), `mas`, `uv`. Then it asks whether to also install **Python and pip** (default no). Recommendation: Python through `uv` (`uv python install`, `uv tool install`): isolated tools, no system-Python changes; plain `pip` only on request. `mas` still needs the user signed in to the App Store app; kaika never touches Apple ID credentials (as today). Then the guided Gemini key step.
+
+## Other operating systems (later, separate builds)
+
+Decided 2026-11-29: Linux and Windows wait until macOS is done. Each gets its **own kaika, same name, optimized for that OS**, not one cross-platform codebase. Consequences for the design:
+
+- Share **data and specs**, not code: recipes and corpus, the action-vocabulary spec, the risk tiers, the output style, and the decision rules. Each OS build implements them with its own tools and paths.
+- **Linux kaika** would bootstrap Homebrew on Linux and Node and `uv`, using the distro package manager (apt, dnf, pacman) for Homebrew's prerequisites, usually via `sudo`. Verification is checksums and GPG, since there is no notarization. Unconfirmed: per-distro prerequisite lists.
+- **Windows kaika** would use **winget** (built into current Windows 10 and 11 as "App Installer") by default and as the only required manager; **Scoop** (per-user, no admin, CLI tools and portable apps) as an opt-in; **Chocolatey** (oldest, large community catalog, needs admin) only if a package exists nowhere else. Verification is Authenticode and hashes. Unconfirmed in this session: current catalog sizes and winget on Windows 10 LTSC.
+- Python and pip are asked about on every OS, default no, with the `uv` recommendation.
+- The language and structure of those builds is open (the Mac build is Rust); decide when macOS is finished.
+
+## Browser extensions: actionless installs
+
+In plan mode (`-n`) kaika changes nothing and lists the extension with its store page URL. The store page is also the fallback kaika opens when an actionless install is impossible. Confirmation rules are in the "Actionless" section above.
+
+What each browser actually allows (checked 2026-11-29):
+
+| Browser | Mechanism | Limits |
 |---|---|---|
-| **macOS** | Xcode Command Line Tools (Homebrew needs them), Homebrew, Node (for npm), `mas`, `uv`; ask about Python and pip | `mas` still needs the user signed in to the App Store app, and kaika never touches Apple ID credentials (as today) |
-| **Linux** | Homebrew on Linux, Node (for npm), `uv`; ask about Python and pip | Homebrew on Linux needs `curl`, `git` and a compiler from the distro package manager (apt, dnf, pacman...), usually via `sudo`. Plan shows that. Unconfirmed: per-distro prerequisite lists |
-| **Windows** | **winget** (built into current Windows 10 and 11 as "App Installer"; kaika repairs or installs it if missing), Node via winget; ask about Python and pip; **Scoop** only on opt-in | See below |
-
-Python and pip: asked on **every** OS, default no. Recommendation: install Python through `uv` (`uv python install`, `uv tool install`), which gives isolated tools and no system-Python changes; plain `pip` only on request.
-
-**Windows: winget is not the only one.** Three exist: **winget** (Microsoft, built in, uses the official Microsoft Store and community repository; install from the vendor's installer), **Scoop** (per-user, no admin, command-line tools and portable apps), **Chocolatey** (oldest, large community catalog, needs admin, free edition limits). Recommendation: winget as the default and only required one (nothing extra to install, covers GUI apps well); Scoop as an opt-in for CLI tools that should not need admin; skip Chocolatey unless a package exists only there. Unconfirmed in this session: current catalog sizes and winget availability on Windows 10 LTSC; verify before building.
-
-**Scope note.** kaika today is a Rust program for Apple-silicon Macs only. Linux and Windows are a real expansion (backends, paths, verification: no codesign or notarization there, so Authenticode on Windows and checksums/GPG on Linux). Treat them as a later phase; macOS first.
-
-## Browser extensions: silent by default (decided 2026-11-29)
-
-Default: install **silently**, i.e. no manual store clicks. In plan mode (`-n`) kaika changes nothing and lists the extension with its store page URL; the store page is also the fallback kaika opens when silent install is impossible. My reading of "plan and execution mode": plan shows the link, execution falls back to opening it only on failure. Please correct if you meant something else.
-
-What each browser actually allows (checked 2026-11-29; limits matter):
-
-| Browser | Silent mechanism | Limits |
-|---|---|---|
-| **Chrome, Chromium, Brave, Edge** | Enterprise policy `ExtensionInstallForcelist` (macOS: `com.google.Chrome` / `com.microsoft.Edge` managed preferences, normally a configuration profile or MDM; Linux/Windows: policy JSON or registry). Alternative: "external extension" JSON files that point at the Web Store | Browser then shows **"Managed by your organization"**. Policy needs admin rights and, on macOS, a managed-preferences profile; a plain user `defaults write` is not guaranteed to be honored (unconfirmed). Chrome is changing this for **unmanaged** machines: a Chromium change (under review as of 2026-08, no ship date) cancels policy-forced extensions that override search or the New Tab page; other forced extensions stay allowed. Real admins keep a separate policy. Treat Chrome silent install as fragile and malware-adjacent; unconfirmed whether external-extension JSON still enables without a user prompt in current Chrome. **Needs a spike on a real Mac.** |
-| **Firefox** | `policies.json` with `ExtensionSettings` (`installation_mode: force_installed` or `normal_installed`, `install_url`). Location: macOS `Firefox.app/Contents/Resources/distribution`; Linux `firefox/distribution` or `/etc/firefox/policies`; Windows `distribution` next to the exe | `force_installed` prevents the user from removing it; `normal_installed` is the gentler choice. Writing inside the app bundle may need admin or be blocked by macOS app protection (unconfirmed). Visible in `about:policies`. |
+| **Chrome, Chromium, Brave, Edge** | Enterprise policy `ExtensionInstallForcelist` (macOS: `com.google.Chrome` / `com.microsoft.Edge` managed preferences, normally a configuration profile or MDM). Alternative: "external extension" JSON files that point at the Web Store | Browser then shows **"Managed by your organization"**. Policy needs admin rights and, on macOS, a managed-preferences profile; a plain user `defaults write` is not guaranteed to be honored (unconfirmed). Chrome is changing this for **unmanaged** machines: a Chromium change (under review as of 2026-08, no ship date) cancels policy-forced extensions that override search or the New Tab page; other forced extensions stay allowed. Unconfirmed whether external-extension JSON still enables without a user prompt in current Chrome. **Needs a spike on a real Mac.** |
+| **Firefox** | `policies.json` with `ExtensionSettings` (`installation_mode`: `force_installed` or `normal_installed`; `install_url`) in `Firefox.app/Contents/Resources/distribution` | `force_installed` stops the user removing it; prefer `normal_installed`. Writing inside the app bundle may need admin or be blocked by macOS app protection (unconfirmed). Visible in `about:policies`. |
 | **Zen** (Firefox-based) | Same policy mechanism; Zen mods (Sine) are not browser extensions and install through Zen's own mod flow | Unconfirmed: Zen's policy file location; spike |
-| **Safari** | **No silent path.** Extensions ship inside a macOS app (App Store or Developer ID) | kaika installs the app (cask or `mas`), then opens Safari Settings > Extensions; the user switches it on. Say so in the plan. |
+| **Safari** | **No actionless path.** Extensions ship inside a macOS app (App Store or Developer ID) | kaika installs the app (cask or `mas`) and opens Safari Settings > Extensions; the user switches it on. The plan says so. |
 
-Rules: silent does **not** mean unconfirmed. Force-install policies and broad-permission extensions are T3: one explicit confirm with the exact policy text and files written, no `-y`. Prefer `normal_installed`/removable where the browser offers it. Record the policy in the manifest with an undo (remove the entry; for the "managed" banner, remove the policy file). Verify the extension's store listing and publisher before writing anything.
+Also: verify the store listing and publisher before writing anything; record the policy in the manifest with an undo (remove the entry; remove the file to clear the "managed" banner).
 
 ## Apple on-device model (optional extra)
 
@@ -93,15 +118,15 @@ input (app | query | extension | page URL)
   3. research  only if 2 is empty/ambiguous: web search + fetch -> candidates with evidence  (model reads pages)
   4. decide    typed choice over the closed candidate list; unsure -> second opinion -> ask user
   5. plan      deterministic compile to the fixed action vocabulary; input 4: unmapped steps shown verbatim, marked T3
-  6. confirm   plan + risk tier
-  7. execute   existing runner; verify; record in manifest with undo
+  6. show      print plan (==> style); ask only where consent is required and not yet remembered
+  7. execute   existing runner, streamed ==> output; verify; record in manifest with undo
 ```
 
 Model layers, first available wins: none -> Gemini key (`gemini-decision-1`, then flash) -> Apple on-device (if enabled) -> local model (existing fallback) -> ask the user. Each sits behind the same quarantine and acceptance rules. If a step needs a model and none is set up, kaika offers `kaika setup` instead of failing.
 
-Action vocabulary: `brew`, `cask`, `npm`, `uv`, `mas`, `winget` (later), `download+verify+install`, `write_config(file, json_patch)`, `browser_policy(browser, extension_id)`, `cli_extension(code --install-extension ...)`, `copy_skill(dir)`, `open_store_page`. No free-form shell.
+Action vocabulary: `brew`, `cask`, `npm`, `uv`, `mas`, `download+verify+install`, `write_config(file, json_patch)`, `browser_policy(browser, extension_id)`, `cli_extension(code --install-extension ...)`, `copy_skill(dir)`, `open_store_page`. No free-form shell.
 
-## Install targets
+## Install targets (macOS)
 
 | Target | Mechanism | Notes |
 |---|---|---|
@@ -109,35 +134,34 @@ Action vocabulary: `brew`, `cask`, `npm`, `uv`, `mas`, `winget` (later), `downlo
 | Mac apps | cask, vendor download + verify, App Store via `mas` (exists) | signature + notarization + Team ID |
 | IDE extensions | `code`/`cursor`/`windsurf --install-extension <publisher.id>`; JetBrains `installPlugins` | publisher verification. Unconfirmed: current flags per IDE |
 | AI skills and plugins | copy skill folder to the host's skills dir; `agy plugin install`; Claude Code plugin install | same trust as MCP |
-| Local MCP servers | install runtime if missing, then `write_config` to each client (Claude Desktop JSON, `claude mcp add`, `agy mcp add`, Cursor `~/.cursor/mcp.json`) | highest risk: code with tool access |
-| Browser extensions | see the section above | silent by default, T3 confirm |
+| Local MCP servers | install runtime if missing, then `write_config` to each client (Claude Desktop JSON, `claude mcp add`, `agy mcp add`, Cursor `~/.cursor/mcp.json`) | highest risk: code with tool access; always confirmed |
+| Browser extensions | see the section above | actionless after one-time consent |
 | Shell/dev env | fonts, shell plugins, runtimes | rc-file edits need a diff + backup |
 
-## Safety and confirmation
-
-Tiers shown in the plan; `-y` never exceeds tier 2.
+## Safety tiers
 
 - **T0 read-only** (search, info, plan): no prompt.
-- **T1 user-scope, reversible** (brew formula, npm/uv tool, IDE extension from a verified publisher, skill copy): one confirm with exact steps.
-- **T2 apps** (cask, vendor download): confirm plus signature, notarization, Team ID, checksum.
-- **T3 privileged or persistent** (sudo, system/kernel extensions, login items, launch agents, `curl | sh` including the Homebrew installer, rc-file edits, **browser force-install policies and broad-permission extensions**, any MCP server, **any step from a page not in the vocabulary**): interactive confirm with literal commands and file diffs. No `-y`. No terminal means exit 4. A harness-driven call hands the plan to the human; it never self-approves. First-run setup is one T3 confirm covering its whole plan.
+- **T1 user-scope, reversible** (brew formula, npm/uv tool, IDE extension from a verified publisher, skill copy): no prompt; plan and progress shown.
+- **T2 apps** (cask, vendor download): no prompt; plus signature, notarization, Team ID, checksum.
+- **T3 beyond the named thing** (see "Actionless"): one-time remembered consent per kind, except MCP servers and out-of-vocabulary page steps, which are always confirmed. No terminal and no consent: exit 4. A harness-driven call hands the plan to the human; it never self-approves.
 
 For every tier: model output is never executed; web and README text is untrusted and quarantined (README prompt injection is the main risk of input 4); each change goes in the manifest with an undo; unknown publisher or low reputation downgrades to "ask".
 
-## Build order (each a small PR)
+## Build order (each a small PR, macOS)
 
-1. `kaika setup` (macOS): first-run detection, consolidated bootstrap plan (CLT, Homebrew, Node, `mas`, `uv`, Python/pip question), then the guided Gemini key flow. Builds on PR #2.
-2. Input parser and registry resolvers for inputs 2 and 3 (deterministic, offline-testable).
-3. Input 4, deterministic part: README/page code-block parser into the action vocabulary; T3 for the rest.
-4. Browser-extension spike on a real Mac: Chrome external-extension JSON and policy behavior, Firefox and Zen `policies.json`, then build `browser_policy`.
-5. Researcher (web search + fetch candidates) over the decider.
-6. Linux, then Windows (winget first) backends and bootstrap.
+1. `==>`-style output and plan printing across existing commands (the visible-progress contract).
+2. `kaika setup`: first-run detection, consolidated bootstrap plan (CLT, Homebrew, Node, `mas`, `uv`, Python/pip question), then the guided Gemini key flow. Builds on PR #2.
+3. Input parser and registry resolvers for inputs 2 and 3 (deterministic, offline-testable).
+4. Input 4, deterministic part: README/page code-block parser into the action vocabulary; T3 for the rest.
+5. Browser-extension spike on a real Mac (Chrome external-extension JSON and policy, Firefox and Zen `policies.json`), then `browser_policy` with the one-time consent.
+6. Researcher (web search + fetch candidates) over the decider.
 7. Optional extras: `kaika mcp`; Apple on-device spike.
+8. After macOS is finished: Linux kaika, then Windows kaika, each its own build (see above).
 
 ## Open decisions
 
-- Does "silent" for browser extensions still include one T3 confirm of the exact policy text? (Proposed: yes.)
-- Linux and Windows after macOS, or in parallel? (Proposed: macOS first.)
+- Is one remembered consent for browser policy changes acceptable, or must even that go? (Proposed: keep it; it is a persistent system change.)
+- Language and layout of the Linux and Windows builds (later).
 
 ## Sources
 
