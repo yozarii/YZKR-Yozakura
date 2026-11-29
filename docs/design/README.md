@@ -11,7 +11,7 @@ All design documents live here.
 
 ## Kura (personal library)
 
-External, private: [Kura / Zuihitsu: Librarian v1 design](https://claude.ai/artifact/1tueoGxa2jFFCSmqZNoaVD) (claude.ai artifact, kept up to date there).
+- [kura.md](kura.md): Librarian v1 design (personal library). This copy is the main version; the claude.ai artifact is no longer the source.
 
 ## AI OS
 
