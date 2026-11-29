@@ -1,6 +1,6 @@
 # kaika: frictionless installs (design, 2026-11-29)
 
-Status: proposal. No code changes. Builds on PR #2 (Gemini decider, key lookup order); does not redo it. Scope: **macOS first**; other operating systems later (see "Other operating systems").
+Status: **agreed design, ready to build in the order below.** No code changes in this PR. Builds on PR #2 (Gemini decider, key lookup order); does not redo it. Scope: **macOS first**; other operating systems later (see "Other operating systems").
 
 ## Goal
 
@@ -15,7 +15,15 @@ Throw something in, get the installed thing out. The user does nothing but ask; 
 
 Rule for all four: the model reads and chooses; kaika's own code acts. A model never emits a command that runs.
 
-## "Actionless", and what stays visible (decided 2026-11-29)
+## Decisions (all made 2026-11-29)
+
+1. **A guided, free Gemini key is acceptable.** No-AI resolution comes first; Apple's on-device model and kaika-inside-an-AI-CLI are optional extras. Antigravity as the engine is ruled out.
+2. **Actionless, shown Homebrew-style.** The user takes as little action as the platform allows; every step and its output is visible (`==>` lines).
+3. **First run bootstraps the Mac** with one consolidated plan and one confirmation; asks about Python and pip.
+4. **Browser extensions: no policy by default.** One browser-native click is the accepted minimum. A one-time macOS Automation prompt is accepted so kaika can close the store window. Policy install is opt-in.
+5. **Linux and Windows wait** until macOS is done, then each is its own kaika build, same name, optimized for that OS.
+
+## "Actionless", and what stays visible
 
 "Silent" here means **actionless**: the user takes as little action as the platform allows. It does not mean hidden. Every run prints Homebrew-style progress:
 
@@ -35,10 +43,10 @@ Rules: always print the plan first (`-n` prints it and stops); print each step a
 
 **Is a confirmation still needed?** Only for steps that change the machine beyond the named thing.
 - Naming something is consent to install **that** (T1/T2): kaika runs without asking, as `brew install` does. The plan and progress are visible and the manifest records an undo.
-- **Browser extensions no longer need a kaika confirmation by default** (decided 2026-11-29: no policy, no "Managed by your organization" label). The browser's own confirmation, which kaika cannot and should not bypass, is the only click (see the browser section).
-- T3 steps (`sudo`, Homebrew's own installer on first run, browser **policies**, login items and launch agents, rc-file edits, any MCP server, any page step outside the fixed vocabulary) ask once with exact files. Browser policy is **opt-in only** (`kaika config set browser_policy on`), never the default. MCP servers and out-of-vocabulary page steps are always confirmed since they differ each time. With no terminal and no consent: exit 4.
+- **Browser extensions need no kaika confirmation by default** (no policy, no "Managed by your organization" label). The browser's own confirmation, which kaika cannot and should not bypass, is the only click (see the browser section).
+- T3 steps (`sudo`, Homebrew's own installer on first run, browser **policies**, login items and launch agents, rc-file edits, any MCP server, any page step outside the fixed vocabulary) ask once with exact files. Browser policy is **opt-in only** (`kaika config set browser_policy on`). MCP servers and out-of-vocabulary page steps are always confirmed since they differ each time. With no terminal and no consent: exit 4.
 
-## The key decision (decided 2026-11-29)
+## The key decision
 
 **One guided, free Gemini key is acceptable friction.** One time, per user, free, and no one installs thousands of things a day, so a user's own free quota is far more than enough.
 
@@ -51,7 +59,7 @@ Order of use, first that applies:
 
 Privacy: free-tier Gemini requests may be used by Google to improve its products. Candidate texts are public titles and file names, but input 4 sends README or page text. Say so at setup; `KAIKA_MODELS=off` keeps everything local.
 
-## First run: `kaika setup` bootstraps the Mac (decided 2026-11-29)
+## First run: `kaika setup` bootstraps the Mac
 
 On the very first run kaika starts setup by itself and installs what it needs, in the same `==>` style. It shows **one** consolidated plan and asks **once** (not per tool); with no terminal it prints the plan and exits 4. Homebrew's official installer uses a script and `sudo` (T3), so the plan says so literally.
 
@@ -59,7 +67,7 @@ macOS installs: Xcode Command Line Tools (Homebrew needs them), Homebrew, Node (
 
 ## Other operating systems (later, separate builds)
 
-Decided 2026-11-29: Linux and Windows wait until macOS is done. Each gets its **own kaika, same name, optimized for that OS**, not one cross-platform codebase. Consequences:
+Linux and Windows wait until macOS is done. Each gets its **own kaika, same name, optimized for that OS**, not one cross-platform codebase. Consequences:
 
 - Share **data and specs**, not code: recipes and corpus, the action-vocabulary spec, the risk tiers, the output style, and the decision rules.
 - **Linux kaika** would bootstrap Homebrew on Linux and Node and `uv`, using the distro package manager (apt, dnf, pacman) for Homebrew's prerequisites, usually via `sudo`. Verification is checksums and GPG. Unconfirmed: per-distro prerequisite lists.
@@ -67,17 +75,17 @@ Decided 2026-11-29: Linux and Windows wait until macOS is done. Each gets its **
 - Python and pip are asked about on every OS, default no, with the `uv` recommendation.
 - The language and structure of those builds is open; decide when macOS is finished.
 
-## Browser extensions: one click, no policy (revised 2026-11-29)
+## Browser extensions: one click, no policy
 
-Goal: no policy, no "Managed by your organization" label, and as little clicking as the browser allows. Plan mode (`-n`) changes nothing and lists the extension with its store URL.
+Goal: no policy, no "Managed by your organization" label, and as little clicking as the browser allows. **One browser-native click is the accepted minimum.** Plan mode (`-n`) changes nothing and lists the extension with its store URL.
 
-**Why not "strip the store page with CSS" (checked):** Chrome deliberately blocks extensions from injecting scripts into the Chrome Web Store (and other browser-owned pages), so an extension that hides everything but the Install button cannot run there. The two other ways to alter the page also fail: driving the browser through its debugging port is not available on the user's real profile in current Chrome (unconfirmed which version; do not rely on it), and the final "Add extension" dialog is browser UI that no page script can reach anyway. So a *modified* store page is not possible; the best we can do is a *small, focused* one.
+**Why not "strip the store page with CSS" (checked):** Chrome deliberately blocks extensions from injecting scripts into the Chrome Web Store (and other browser-owned pages), so an extension that hides everything but the Install button cannot run there. Driving the browser through its debugging port is not available on the user's real profile in current Chrome (unconfirmed which version; do not rely on it), and the final "Add extension" dialog is browser UI that no page script can reach anyway. So a *modified* store page is not possible; the best we can do is a *small, focused* one.
 
 **Default path for Chrome, Chromium, Brave, Edge: external-extension file.** Chrome's official docs describe an alternative install method for macOS: a JSON file per extension in `~/Library/Application Support/Google/Chrome/External Extensions/<id>.json` (all users: `/Library/Application Support/...`) containing `{"external_update_url": "https://clients2.google.com/service/update2/crx"}`. Chrome picks it up and, per the same page, **the user must enable the extension in a confirmation dialog**. That is one click, inside the browser, with no store page, no admin rights, no policy. Verified from Google's docs: the path, the JSON and the confirmation dialog. **Unconfirmed, needs a spike on a real Mac:** whether a running Chrome picks the file up without a restart; that no "managed" label appears (none is expected because no policy is set); whether current Chrome still honors it for Web Store extensions; the equivalent paths for Brave and Edge.
 
 **Fallback and Firefox/Zen: a small, focused store window.**
-- Chromium family: open the store page as an app-style window, `--app=<store URL>`, which has no tabs or address bar and uses the user's profile. The user clicks **Add to Chrome**, then **Add extension** (two clicks). kaika watches the profile (the new folder under `<profile>/Extensions/<id>/` and the profile preferences), prints `==> Verified`, then closes the window. Unconfirmed: that the Install button works in an `--app` window; which profile file changes first; closing the window needs the macOS Automation permission for kaika to control Chrome (one-time system prompt) or it stays open.
-- Firefox and Zen: open the add-on page in a new window (no app mode exists), the user clicks **Add to Firefox** and **Add** in Firefox's own prompt; kaika watches the profile's `extensions.json`/`extensions` folder. Mozilla's permission prompt cannot be skipped except by policy. Unconfirmed: closing the window (Firefox has no AppleScript support, so it would need the Accessibility permission, which I would not ask for; leaving the window open is acceptable).
+- Chromium family: open the store page as an app-style window, `--app=<store URL>`, which has no tabs or address bar and uses the user's profile. The user clicks **Add to Chrome**, then **Add extension** (two clicks). kaika watches the profile (the new folder under `<profile>/Extensions/<id>/` and the profile preferences), prints `==> Verified`, then closes the window. Closing it uses AppleScript and needs the one-time macOS **Automation** permission for kaika to control the browser (accepted); if it is declined, the window stays open. Unconfirmed: that the Install button works in an `--app` window; which profile file changes first.
+- Firefox and Zen: open the add-on page in a new window (no app mode exists), the user clicks **Add to Firefox** and **Add** in Firefox's own prompt; kaika watches the profile's `extensions.json`/`extensions` folder. Mozilla's permission prompt cannot be skipped except by policy. Unconfirmed: closing the window (Firefox has no AppleScript support, so it would need the Accessibility permission, which kaika should not ask for; leaving the window open is acceptable).
 - Opening the store page is also the fallback whenever the external-extension file path fails.
 
 **Safari:** no actionless path; extensions ship inside a macOS app. kaika installs the app (cask or `mas`) and opens Safari Settings > Extensions; the user switches it on.
@@ -100,7 +108,7 @@ Checked 2026-11-29. "Unconfirmed" marks what I could not verify.
 
 ## Antigravity as the engine: ruled out
 
-Checked 2026-11-28 (unchanged).
+Checked 2026-11-28.
 
 | Question | Finding |
 |---|---|
@@ -155,16 +163,15 @@ For every tier: model output is never executed; web and README text is untrusted
 2. `kaika setup`: first-run detection, consolidated bootstrap plan (CLT, Homebrew, Node, `mas`, `uv`, Python/pip question), then the guided Gemini key flow. Builds on PR #2.
 3. Input parser and registry resolvers for inputs 2 and 3 (deterministic, offline-testable).
 4. Input 4, deterministic part: README/page code-block parser into the action vocabulary; T3 for the rest.
-5. **Browser-extension spike on a real Mac** (the open items above): Chrome external-extension file (restart needed? dialog? label?), `--app=` store window and profile watching, Brave and Edge paths, Firefox/Zen add-on window and profile watching. Then build `browser_external_ext` and `browser_store_window`; policy only if asked.
+5. **Browser-extension spike on a real Mac** (the open items above): Chrome external-extension file (restart needed? dialog? label?), `--app=` store window, profile watching and closing via Automation, Brave and Edge paths, Firefox/Zen add-on window. Then build `browser_external_ext` and `browser_store_window`; policy only on request.
 6. Researcher (web search + fetch candidates) over the decider.
 7. Optional extras: `kaika mcp`; Apple on-device spike.
 8. After macOS is finished: Linux kaika, then Windows kaika, each its own build.
 
-## Open decisions
+## Still open (small)
 
-- Is one browser-native click acceptable as the floor for browser extensions? (It cannot be removed without the policy path.)
-- Is the one-time macOS Automation prompt acceptable, so kaika can close the store window? (Otherwise the window stays open.)
-- Language and layout of the Linux and Windows builds (later).
+- Language and layout of the Linux and Windows builds (decide when macOS is done).
+- Results of the browser spike (step 5), which may change the browser defaults above.
 
 ## Sources
 
