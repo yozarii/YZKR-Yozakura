@@ -4,7 +4,7 @@ Status: proposal. No code changes. Builds on PR #2 (Gemini decider, key lookup o
 
 ## Goal
 
-Throw something in, get the installed thing out. No steps from the user, no bring-your-own-key. Four inputs:
+Throw something in, get the installed thing out. No steps from the user. Four inputs:
 
 | # | Input | Examples | Works without AI? | Needs researcher/decider when |
 |---|---|---|---|---|
@@ -15,30 +15,38 @@ Throw something in, get the installed thing out. No steps from the user, no brin
 
 Rule for all four: the model reads and chooses; kaika's own code acts. A model never emits a command that runs.
 
-## Is there a "no key" option?
+## The key decision (decided 2026-11-29)
 
-Yes, in layers; none is perfect.
+**One guided, free Gemini key is acceptable friction.** It is one time, per user, costs nothing, and no one installs thousands of things a day, so a user's own free quota is far more than enough. This replaces "no key at all" as the goal.
 
-1. **No AI at all** covers inputs 1 and 3 and the easy part of 2 and 4. No key, no cost. Make this layer as strong as possible; it is what most runs will use.
-2. **Apple's on-device model** (details below) as the keyless decider and page reader on Macs that have it. No key, no network for the model, no cost to anyone.
-3. **kaika inside the user's AI CLI** (MCP server + skill) when a CLI is installed. The CLI's model is the researcher on the user's own quota. Needs `kaika mcp`.
-4. **Guided free Gemini key** (PR #2: `kaika setup`) for the strongest decider. One-time step.
-5. **Hosted proxy**, only as a last resort: it bills our quota.
+Order of use, first that applies:
 
-## Apple on-device model (Foundation Models) as a no-key decider
+1. **No AI** (default, always tried first). Covers inputs 1 and 3 and the easy parts of 2 and 4. Most runs end here and never need a key.
+2. **Guided free Gemini key (main AI path).** First time a model is needed, `kaika setup`:
+   1. opens `https://aistudio.google.com/api-keys` in the default browser;
+   2. prints one line: "Sign in with Google, click **Create API key** (top right), copy the key";
+   3. takes the key at a hidden prompt and stores it in the macOS Keychain (already built in PR #2; lookup order env > `key_command` > Keychain > `~/.kaika/.env`);
+   4. makes one cheap test call and says "ready", or says exactly what failed.
+   The key list page shows the key and "Free tier" billing, so the user can see it is free. kaika should say so and never ask to set up billing. Optional polish: detect the clipboard holding a key-shaped string and offer to use it (no paste needed). The key's page layout may change; the instructions should name the URL and the button, not coordinates.
+3. **Optional extras (never required):** Apple's on-device model (below) for users who want zero cloud calls and no key; kaika running as a tool inside the user's AI CLI (MCP), for people who live in one.
+4. **Hosted proxy:** last resort only; it bills our quota. Not planned.
+
+Privacy note for the doc and `kaika doctor`: free-tier Gemini requests may be used by Google to improve its products. Candidate texts are public page titles and file names, but input 4 sends README or page text; say so at setup, and let `KAIKA_MODELS=off` keep everything local.
+
+## Apple on-device model (optional extra)
 
 Checked 2026-11-29. "Unconfirmed" marks what I could not verify.
 
-- **What it is.** The on-device language model behind Apple Intelligence, exposed as the Foundation Models framework (Swift; macOS 26+). A WWDC26 update ships a rebuilt on-device model with better reasoning and tool calling, and a `PrivateCloudComputeLanguageModel` (32k context, free for small App Store developers; not usable by kaika, which is not an App Store app).
-- **Capability.** Small model, quality-limited: Apple and independent write-ups say it is weak at arithmetic, code, complex reasoning and broad world knowledge, and tool choice is not guaranteed correct. Good at: classification, extraction, short summaries, picking among options.
-- **Context.** 4,096 tokens in the first release (macOS 26); WWDC26 sample shows 8,192 with token-counting APIs (iOS 26.4 and later). Pages must be chunked and shrunk; fine for choosing among candidates and extracting steps, poor for reading a whole README at once.
-- **Tool calling and structured output.** Both exist in the framework: `Tool` protocol and guided generation (`@Generable`, constrained to a schema, so an enum of option keys is possible). kaika does not need model tool calling: kaika's own code does search and fetch, the model only chooses or extracts. Unconfirmed: calibrated probabilities (the Gemini decider's "0.8 or more" rule). Without them, use agreement tricks (ask twice with reversed options, as the local model path already does) and ask the user when they disagree.
-- **Access from kaika (Rust).** Options: a small Swift helper binary linking FoundationModels (works on macOS 26+; needs Swift toolchain to build, none to run); the new `fm` CLI (`fm respond`, `fm schema` for JSON-schema output; "macOS 27", ships with the OS; Unconfirmed: whether it runs without Xcode and its exact flags, as the sources are third-party recaps of WWDC26). The Python SDK (`apple-fm-sdk`) reportedly needs Xcode, so not for end users.
-- **Which Macs and OS.** Apple silicon Macs (M1 or later) with macOS 26 or newer and Apple Intelligence turned on, the model downloaded, and a supported language and region. Intel Macs are out; kaika is already Apple-silicon only. Unconfirmed: exact minimum macOS for the rebuilt model (reports say macOS 27) and whether the older model is enough for kaika's choices.
-- **Where it fits.** Decider for closed-option picks (corpus of 626 labelled decisions already exists to measure it, as for the local model) and a first-pass extractor for input 4. Not the researcher. Always behind the same acceptance rules as any model: unsure or "none of these" means ask the user.
-- **Next step.** A spike: Swift helper, run the existing `corpus/discovery.json` through it, compare against `gemini-decision-1` and the local H2O model before committing.
+- **What it is.** The on-device language model behind Apple Intelligence, exposed as the Foundation Models framework (Swift; macOS 26+). WWDC26 adds a rebuilt on-device model with better reasoning and tool calling, and a `PrivateCloudComputeLanguageModel` (32k context, free for small App Store developers; not usable by kaika, which is not an App Store app).
+- **Capability.** Small model, quality-limited: weak at arithmetic, code, complex reasoning and broad world knowledge, and tool choice is not guaranteed correct. Good at classification, extraction, short summaries, picking among options.
+- **Context.** 4,096 tokens in the first release (macOS 26); WWDC26 sample shows 8,192 with token-counting APIs (iOS 26.4 and later). Pages must be chunked; fine for choosing among candidates and extracting steps, poor for reading a whole README at once.
+- **Tool calling and structured output.** Both exist (`Tool` protocol; guided generation with `@Generable`, constrained to a schema so an enum of option keys works). kaika does not need model tool calling: its own code does search and fetch. Unconfirmed: calibrated probabilities like the Gemini decider's. Without them, use agreement checks (ask twice with reversed options, as the local model path does) and ask the user on disagreement.
+- **Access from kaika (Rust).** A small Swift helper binary linking FoundationModels (macOS 26+; no Swift toolchain needed to run), or the new `fm` CLI (`fm respond`, `fm schema`; reported for macOS 27 and shipped with the OS; Unconfirmed: runs without Xcode, exact flags, since sources are third-party recaps). The Python SDK reportedly needs Xcode, so not for end users.
+- **Which Macs and OS.** Apple silicon (M1 or later), macOS 26 or newer, Apple Intelligence on, model downloaded, supported language and region. Intel Macs are out; kaika is already Apple-silicon only. Unconfirmed: exact minimum macOS for the rebuilt model (reports say 27).
+- **Role.** Decider for closed-option picks and first-pass extractor for input 4; never the researcher. Same acceptance rules as any model: unsure or "none of these" means ask the user.
+- **Next step (low priority now that a free key is acceptable).** Spike a Swift helper over `corpus/discovery.json`, compare against `gemini-decision-1` and the local H2O model.
 
-## Verdict on "install Antigravity and use it as the engine"
+## Antigravity as the engine: ruled out
 
 Checked 2026-11-28 (unchanged).
 
@@ -49,7 +57,7 @@ Checked 2026-11-28 (unchanged).
 | Reaches `gemini-decision-1`? | No evidence; headless docs list agent models only. |
 | Quota per user? | Free tier: weekly agent quota, no published figure, metered by agent work, cut several times. Paid via Google AI plans ($19.99 Pro and up). |
 
-**Conclusion:** do not spawn `agy` as kaika's backend. Antigravity stays a possible *front door* (user chats with agy, agy calls kaika over MCP), which is the supported way to extend it.
+**Conclusion:** do not spawn `agy` as kaika's backend. The Gemini API key path (the one Google says to use) gives the same result with clear terms.
 
 ## Architecture
 
@@ -64,7 +72,7 @@ input (app | query | extension | page URL)
   7. execute   existing runner; verify; record in manifest with undo
 ```
 
-Models by layer (first available wins, user-configurable): none -> Apple on-device -> Gemini key -> CLI harness over MCP. Every layer sits behind the same quarantine and acceptance rules (`quarantine.rs`, thresholds).
+Model layers, first available wins: none -> Gemini key (`gemini-decision-1`, then flash) -> Apple on-device (if enabled) -> local model (existing fallback) -> ask the user. Every layer sits behind the same quarantine and acceptance rules (`quarantine.rs`, thresholds). If a step needs a model and none is set up, kaika offers `kaika setup` instead of failing.
 
 Action vocabulary: `brew`, `cask`, `npm`, `uv`, `mas`, `download+verify+install`, `write_config(file, json_patch)`, `cli_extension(code --install-extension ...)`, `copy_skill(dir)`, `open_store_page`. No free-form shell.
 
@@ -77,7 +85,7 @@ Action vocabulary: `brew`, `cask`, `npm`, `uv`, `mas`, `download+verify+install`
 | IDE extensions | `code`/`cursor`/`windsurf --install-extension <publisher.id>`; JetBrains `installPlugins` | publisher verification. Unconfirmed: current flags per IDE |
 | AI skills and plugins | copy skill folder to the host's skills dir; `agy plugin install`; Claude Code plugin install | same trust as MCP |
 | Local MCP servers | install runtime if missing, then `write_config` to each client (Claude Desktop JSON, `claude mcp add`, `agy mcp add`, Cursor `~/.cursor/mcp.json`) | highest risk: code with tool access |
-| Browser extensions | Hardest. Chrome blocks silent external installs; policy force-install needs admin and marks the browser "managed". Firefox has `policies.json`. Safari = App Store app extension. Mod managers (e.g. Sine for Zen, my reading of "sine mod mgr", unverified) install via their own flow. | Default: open the exact store page and say what to click. Unconfirmed: current policy behavior on macOS; needs a spike |
+| Browser extensions | Hardest. Chrome blocks silent external installs; policy force-install needs admin and marks the browser "managed". Firefox has `policies.json`. Safari = App Store app extension. Mod managers (e.g. Sine for Zen, my reading of "sine mod mgr", unverified) install via their own flow. | Proposed default: open the exact store page and say what to click. Unconfirmed: current policy behavior on macOS; needs a spike |
 | Shell/dev env | fonts, shell plugins, runtimes | rc-file edits need a diff + backup |
 
 ## Safety and confirmation
@@ -93,18 +101,17 @@ For every tier: model output is never executed; web and README text is untrusted
 
 ## Build order (each a small PR)
 
-1. Input parser and registry resolvers for inputs 2 and 3 (deterministic, testable offline with stubs).
-2. Input 4, deterministic part: README/page code-block parser into the action vocabulary; T3 for the rest.
-3. Apple on-device spike (Swift helper), measured on the corpus; wire in as a layer if good enough.
-4. Researcher (web search + fetch candidates) over the decider.
-5. `kaika mcp` (search/plan/install/verify with tier gating), then the front-door bootstrap (detect AI CLIs; offer Antigravity if none).
-6. Browser-extension spike. Hosted proxy only if needed.
+1. `kaika setup` guided key flow (open the keys page, instructions, hidden prompt, test call, clipboard detect). Small; builds on PR #2.
+2. Input parser and registry resolvers for inputs 2 and 3 (deterministic, testable offline with stubs).
+3. Input 4, deterministic part: README/page code-block parser into the action vocabulary; T3 for the rest.
+4. Researcher (web search + fetch candidates) over the decider, for ambiguous queries and prose instructions.
+5. Browser-extension spike (policy behavior), then decide how far to go.
+6. Optional extras: `kaika mcp` for use inside AI CLIs; Apple on-device spike.
 
 ## Open decisions
 
-- Does "kaika inside your AI CLI" count as the no-key answer, now that layers 1 and 2 may cover much of it without any CLI? Recommended: yes, as an extra layer, not the main path.
-- Browser extensions: guided store page by default, silent policy install only on opt-in?
-- Is a weaker keyless mode acceptable (Apple model asks the user more often) versus a one-time key for the best accuracy?
+- Browser extensions: open the store page with exact click instructions by default, silent policy install only on opt-in? (Still unanswered.)
+- Should `kaika setup` run automatically the first time a model is needed, or only suggest it?
 
 ## Sources
 
@@ -118,3 +125,4 @@ For every tier: model output is never executed; web and README text is untrusted
 - Forum, headless usage (staff replies): https://discuss.ai.google.dev/t/clarifying-headless-agy-cli-usage-with-gemini-subs-not-api/203835
 - agy flags, MCP, plugins: https://computingforgeeks.com/antigravity-cli-cheat-sheet/
 - Antigravity pricing and quota: https://www.cloudzero.com/blog/google-antigravity-pricing/
+- Google AI Studio API keys page: https://aistudio.google.com/api-keys
