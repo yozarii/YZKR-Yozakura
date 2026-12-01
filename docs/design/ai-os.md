@@ -48,6 +48,16 @@ Two agents, each with one job:
   - Rules: the model reads and chooses, code acts; snapshot before any change; run a smoke test after; report what changed; ask before anything it cannot undo.
   - Why it exists: custom plugins and terminal panes are fragile (Obsidian and plugin updates break them), and fixing them by hand would eat the time the system is meant to save.
 
+## Domain, mail and web front ends
+
+Decided 2026-12-01. The owner gets a personal domain (written `<domain>` here; no personal details in this public repo).
+
+- **Mail:** Google Workspace, one user with free aliases (one per identity: professional, online identity, temporary official). All land in one inbox; replies are sent from the matching alias. Sorting is by mail filters on the To address first; the Librarian handles what filters cannot.
+- **School or work mail:** stays a separate account and is read through a connector if it cannot forward.
+- **Subdomains** (`github.<domain>`, `yt.<domain>` and so on) host our own front ends, built on the services' official APIs (GitHub, Calendar, Gmail, YouTube, Gemini, Claude). They are not proxied copies of other sites. Restyling a site like YouTube or Netflix happens in place, with a browser extension or the Obsidian web viewer.
+- **Hosting (open):** not Colab. Candidates: a free e2-micro VM, Cloud Run, or a home machine. Work on local files stays on the Mac.
+- **Auth:** every front end sits behind a login (no public endpoints that hold keys); keys stay with the backend, never in the page.
+
 ## Rules every project inherits
 
 - Rules first, model second.
