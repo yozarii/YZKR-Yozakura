@@ -23,10 +23,10 @@ Judge every piece by one question: does it help get real work done, or is it a d
 - **Reads from:** the vault, each repo's `README.md` / `HANDOFF.md` / `TODO.md`, and a small store of preferences and decisions.
 - **Serves through:** one local MCP server and a CLI over the same code, so every AI client gets the same answers.
 - **Sorting:** plain rules first (this repo, these folders), then the Tier 1/2 models for what rules cannot settle.
-- **Writes back:** an append-only AI log in the vault, plus a `HANDOFF.md` update at the end of a session. Nothing already written is rewritten.
+- **Writes back:** each session appends its log or thread summary to the day's **daily note** in the vault (append-only), plus a `HANDOFF.md` update for code projects. The Librarian then files it from there, and it feeds memory. Nothing already written is rewritten.
 - **Runs as:** a small local daemon, no cloud service. Cloud sessions cannot reach it and get context from repo files only.
 
-Open (recommended answers in brackets): which sessions matter first [local Claude Code and Gemini/Antigravity]; automatic write-back [yes, append-only]; local daemon [yes].
+Open (recommended answers in brackets): which sessions matter first [local Claude Code and Gemini/Antigravity]; write-back [decided: sessions append to the daily note, the Librarian files it into memory]; local daemon [yes].
 
 ## Planes
 
