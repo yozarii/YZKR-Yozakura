@@ -44,7 +44,7 @@ Open (recommended answers in brackets): which sessions matter first [local Claud
 Two agents, each with one job:
 
 - **Librarian (Kura):** files and renames, never rewrites. See [kura.md](kura.md).
-- **Upkeeper (name to be chosen):** keeps the system itself healthy. Plugin and Obsidian updates, broken panes, key and budget checks, daemon health, stale `HANDOFF.md` or `TODO.md`. Name ideas in the Kura style: Tsukuroi (mending), Shuzen (repair), Mamori (guard).
+- **Shuzen (修繕, the Upkeeper):** keeps the system itself healthy. Plugin and Obsidian updates, broken panes, key and budget checks, daemon health, stale `HANDOFF.md` or `TODO.md`.
   - Rules: the model reads and chooses, code acts; snapshot before any change; run a smoke test after; report what changed; ask before anything it cannot undo.
   - Why it exists: custom plugins and terminal panes are fragile (Obsidian and plugin updates break them), and fixing them by hand would eat the time the system is meant to save.
 
