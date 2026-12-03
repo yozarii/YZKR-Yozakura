@@ -25,7 +25,7 @@ Ghostty is running.
 | `session.zsh` | Starts one window: asks for the header split, then becomes your shell |
 | `header.zsh` | Draws the header, keeps its height and hands focus back to the shell |
 | `ghostty.js` | The few things asked of Ghostty through its scripting |
-| `lines/` | `yzkr-lines`, a small Rust program that passes the shell through and counts its output |
+| `lines/` | Two small Rust programs: `yzkr-lines` passes the shell through and counts its output; `yzkr-term` is what Term.app runs |
 | `status.zsh` | Looks up `np`, `kaika` and `vpn` in the background, cached in `~/Library/Caches/yzkr-terminal` |
 | `install`, `uninstall`, `setup.zsh` | Set this up as the everyday terminal, or undo it |
 | `zsh/.zshrc` | Loads your `.zshrc`, then the prompt and closing line |
@@ -35,6 +35,8 @@ Ghostty is running.
 - Scrolling, selecting, copying and ⌘K are Ghostty's own.
 - Clicking the header or moving the divider is undone at once.
 - A new Ghostty window or tab gets its own header and shell.
+- Ghostty stays running after the last window closes, so the next one opens faster. ⌘Q quits it.
+- Spotlight orders results by what you pick: if Apple's Terminal comes first for "term", choose Term.
 - ⌘W closes the tab with its header, and `exit` does the same. Nothing asks for confirmation, also not while a command runs.
 - ⌘↑ and ⌘↓ jump between prompts.
 

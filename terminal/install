@@ -13,7 +13,7 @@ command -v cargo >/dev/null || needed+=(brew:rustup)
 plan=()
 (( $#needed )) && plan+=("Install with kaika: $needed")
 plan+=(
-  "Copy the terminal to $dest and build its line counter"
+  "Copy the terminal to $dest and build its two small programs"
   "Make plain Ghostty open it: $config (an existing file is kept in $backup)"
   "Add $term, so Spotlight finds the terminal as \"term\""
   "Open .command and .tool files with Ghostty instead of Terminal (macOS may ask you)"
@@ -37,7 +37,7 @@ if [[ $here != ${dest:A}/terminal ]]; then
   rsync -a --delete --exclude /lines/target $here/ $dest/terminal/ || die "could not copy the terminal"
   cp $here/../bin/yzkr-home $dest/bin/ || die "could not copy the launcher"
 fi
-cargo build --release --locked --quiet --manifest-path $dest/terminal/lines/Cargo.toml || die "the line counter did not build"
+cargo build --release --locked --quiet --manifest-path $dest/terminal/lines/Cargo.toml || die "the helper programs did not build"
 
 if [[ -e $config ]] && ! ours; then
   mkdir -p $backup
@@ -53,16 +53,26 @@ command = direct:$dest/terminal/session.zsh" > $config
 [[ -e $term ]] && ! our_term && die "$term exists and is not ours; move it away first"
 rm -rf $term
 mkdir -p ${term:h}
-osacompile -o $term -e 'do shell script "open -a Ghostty"' >/dev/null 2>&1 || die "could not create $term"
-cp $ghostty/Contents/Resources/Ghostty.icns $term/Contents/Resources/applet.icns
-rm -f $term/Contents/Resources/Assets.car
-info=$term/Contents/Info.plist
-/usr/libexec/PlistBuddy -c 'Delete :CFBundleIconName' $info 2>/dev/null
-/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string $term_id" $info 2>/dev/null ||
-  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $term_id" $info
-# No Dock icon of its own: it only opens Ghostty.
-/usr/libexec/PlistBuddy -c 'Add :LSUIElement bool true' $info
+mkdir -p $term/Contents/MacOS $term/Contents/Resources
+cp $dest/terminal/lines/target/release/yzkr-term $term/Contents/MacOS/Term || die "could not create $term"
+cp $ghostty/Contents/Resources/Ghostty.icns $term/Contents/Resources/Term.icns
+# LSUIElement: no Dock icon of its own, it only opens Ghostty.
+print -r -- '<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Term</string>
+<key>CFBundleDisplayName</key><string>Term</string>
+<key>CFBundleExecutable</key><string>Term</string>
+<key>CFBundleIconFile</key><string>Term</string>
+<key>CFBundleIdentifier</key><string>'$term_id'</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+<key>LSUIElement</key><true/>
+</dict></plist>' > $term/Contents/Info.plist
 codesign --force --sign - $term 2>/dev/null || die "could not sign $term"
+# Tell Spotlight about it now.
+mdimport $term 2>/dev/null
 
 open_scripts_with $ghostty || print -ru2 -- "$name: .command files still open in Terminal"
 dock swap || print -ru2 -- "$name: the Dock is unchanged"
