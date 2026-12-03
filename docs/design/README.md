@@ -13,6 +13,10 @@ All design documents live here.
 
 - [kura.md](kura.md): Librarian v1 design (personal library). This copy is the main version; the claude.ai artifact is no longer the source.
 
+## Terminal home screen
+
+- [terminal-home.md](terminal-home.md): draft design (2026-12-03), the synthwave home screen, bracketed output and `miru`. Build approach not chosen.
+
 ## AI OS
 
 - [ai-os-models.md](ai-os-models.md): model tiers, OpenRouter decision and top-up plan.
