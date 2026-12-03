@@ -28,6 +28,7 @@ mod rows;
 mod run;
 mod schedule;
 mod setup;
+mod store;
 mod uninstall;
 mod upgrade;
 

@@ -7,6 +7,9 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **Browser extensions can be installed** into Zen and Firefox from Mozilla's store (checksum verified) and into Chrome
+  from the Web Store, by name or store address.
+
 - **Browser add-ons can be uninstalled.** Firefox and Zen extensions and Sine mods go to the Trash, with the browser
   quit and reopened around it; for Chrome, Brave and Edge kaika opens the extension's page.
 

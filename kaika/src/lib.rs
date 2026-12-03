@@ -14,6 +14,7 @@
 //! | decisions | `decision` (rules around the decider), `gemini` (the hosted decider and flash), `model` (the local fallback), `auto` (which one), `outcome` |
 //! | state and plumbing | `manifest`, `paths`, `plan`, `net` (the only place that fetches), `runner` (every external tool) |
 
+pub mod addon_store;
 pub mod asset;
 pub mod auto;
 pub mod backend;

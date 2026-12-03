@@ -23,6 +23,7 @@ pub enum Host {
     Windsurf,
     Chrome,
     Firefox,
+    Zen,
     Claude,
     Browser,
 }
@@ -55,7 +56,7 @@ const HOSTS: &[(&[&str], Host)] = &[
     (&["windsurf"], Host::Windsurf),
     (&["chrome"], Host::Chrome),
     (&["firefox"], Host::Firefox),
-    (&["zen"], Host::Firefox),
+    (&["zen"], Host::Zen),
     (&["claude"], Host::Claude),
     (&["browser"], Host::Browser),
 ];

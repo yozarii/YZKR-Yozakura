@@ -74,7 +74,16 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
             }
         }
     }
-    add_addons(ctx, &mut plan, addons_found);
+    let browsers: Vec<&str> = addons_found
+        .iter()
+        .filter_map(|a| match a {
+            Action::RemoveAddon { places, .. } => Some(places),
+            _ => None,
+        })
+        .flatten()
+        .map(|p| p.browser)
+        .collect();
+    addons::plan_around(ctx, &mut plan, &browsers, addons_found);
     if !plan.is_empty() && !run_plan(ctx, plan, act)? && !act.dry_run {
         return Ok(());
     }
@@ -82,23 +91,4 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
         addons::in_browser(ctx, &row.source, &row.name, &row.reference, act)?;
     }
     Ok(())
-}
-
-/// Browser add-ons go into the plan between quitting whichever browsers are open and opening them again.
-fn add_addons(ctx: &Ctx, plan: &mut Plan, found: Vec<Action>) {
-    let mut open: Vec<&'static str> = vec![];
-    for a in &found {
-        if let Action::RemoveAddon { places, .. } = a {
-            for p in places {
-                if !open.contains(&p.browser) && addons::running(ctx, p.browser) {
-                    open.push(p.browser);
-                }
-            }
-        }
-    }
-    plan.actions
-        .extend(open.iter().map(|browser| Action::Quit { browser }));
-    plan.actions.extend(found);
-    plan.actions
-        .extend(open.iter().map(|browser| Action::Reopen { browser }));
 }

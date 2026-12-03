@@ -52,19 +52,65 @@ pub fn page(source: &str, id: &str) -> Option<String> {
 /// Where one removable add-on sits in one profile.
 #[derive(Debug, Clone)]
 pub struct Place {
-    /// `firefox` or `zen`.
+    /// `firefox`, `zen` or `chrome`.
     pub browser: &'static str,
     pub profile: PathBuf,
     /// The extension's file, or the mod's folder.
     pub file: PathBuf,
 }
 
-/// Every profile's copy of a Firefox or Zen extension or Sine mod that kaika can move away: it must lie inside the
-/// profile. Empty for anything else.
+/// The file that tells Chrome to install an extension from the Web Store, and whose removal uninstalls it.
+pub fn external(home: &Path, id: &str) -> PathBuf {
+    home.join("Library/Application Support/Google/Chrome/External Extensions")
+        .join(format!("{id}.json"))
+}
+
+/// The profile a Firefox or Zen starts with.
+pub fn default_profile(home: &Path, browser: &str) -> Option<PathBuf> {
+    let (_, dir) = GECKO.iter().find(|(b, _)| *b == browser)?;
+    let root = home.join("Library/Application Support").join(dir);
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
+    // The installation's own choice comes first, then the profile marked as default, then an only one.
+    let of_install = |text: &str| {
+        text.lines()
+            .filter_map(|l| l.trim().strip_prefix("Default="))
+            .find(|v| *v != "1")
+            .map(|p| root.join(p))
+    };
+    let marked = || {
+        read("profiles.ini")
+            .split("\n[")
+            .find(|s| s.lines().any(|l| l.trim() == "Default=1"))
+            .and_then(|s| s.lines().find_map(|l| l.trim().strip_prefix("Path=")))
+            .map(|p| root.join(p))
+    };
+    let only = || match subfolders(&root.join("Profiles")).as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    };
+    of_install(&read("installs.ini"))
+        .or_else(|| of_install(&read("profiles.ini")))
+        .or_else(marked)
+        .or_else(only)
+        .filter(|p| p.is_dir())
+}
+
+/// Every copy of an add-on that kaika can move away: a Firefox or Zen extension's file or a Sine mod's folder inside
+/// a profile, or the file that makes Chrome keep an extension. Empty for anything else.
 pub fn places(home: &Path, source: &str, id: &str) -> Vec<Place> {
     let support = home.join("Library/Application Support");
     let plain = Path::new(id).file_name().is_some_and(|n| n == id);
     let mut v = vec![];
+    if source == "chrome" && plain {
+        let file = external(home, id);
+        if file.is_file() {
+            v.push(Place {
+                browser: "chrome",
+                profile: support.join("Google/Chrome"),
+                file,
+            });
+        }
+    }
     for (browser, dir) in GECKO {
         for profile in subfolders(&support.join(dir).join("Profiles")) {
             let file = if source == "sine" {

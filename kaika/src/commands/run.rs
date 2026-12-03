@@ -148,10 +148,15 @@ fn print_plan(plan: &Plan) {
 
 /// What one finished action changed, for the summary.
 enum Done {
-    Installed { name: String, undo: bool },
+    Installed {
+        name: String,
+        undo: bool,
+    },
     Upgraded(String),
     Removed(String),
     HandedOver(String),
+    /// A browser extension, which the person still has to allow.
+    Added(String),
 }
 
 impl Done {
@@ -161,6 +166,7 @@ impl Done {
             Done::Upgraded(name) => format!("upgraded {name}"),
             Done::Removed(name) => format!("removed {name}"),
             Done::HandedOver(name) => format!("handed {name} to Homebrew"),
+            Done::Added(name) => format!("added {name} (switched off until you allow it)"),
         }
     }
 }
@@ -253,6 +259,22 @@ fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KRe
             done.push(Done::Removed(name.clone()));
         }
         Action::Reopen { browser } => addons::open(ctx, browser)?,
+        Action::AddFile {
+            name,
+            url,
+            sha256,
+            dest,
+            ..
+        } => {
+            step(ctx, &format!("Downloading and verifying {name}"));
+            addons::add_file(ctx, url, sha256, dest)?;
+            done.push(Done::Added(name.clone()));
+        }
+        Action::AddExternal { name, file } => {
+            step(ctx, &format!("Adding {name}"));
+            addons::add_external(file)?;
+            done.push(Done::Added(name.clone()));
+        }
         Action::RemoveDirect { entry, zap } => {
             step(ctx, &format!("Removing {}", entry.name));
             remove_direct(ctx, m, entry, *zap)?;

@@ -86,8 +86,21 @@ A name that says what kind of thing it is gets looked up as such: `kaika install
 `kaika install sine mod mgr`. Editor extensions come from the VS Code Marketplace (`code`) or Open VSX (`cursor`,
 `windsurf`); without a host word the only installed editor is used. The only match of that name, or a verified one with
 ten times the downloads of any namesake, is taken; otherwise Gemini or you choose, and `-y` never confirms a judgement
-call. `vscode:publisher.name` names one directly, and installed extensions show up in `list`. Browser extensions, MCP
+call. `vscode:publisher.name` names one directly, and installed extensions show up in `list`. MCP
 servers and AI skills are not built yet.
+
+## Browser extensions
+
+`kaika install "ublock origin zen ext"`, `kaika install chrome:<name or id>`, or a store page's address.
+
+- **Zen and Firefox:** found through Mozilla's add-on API, downloaded, checked against the store's SHA-256 and put into
+  the profile the browser starts with (quit and reopened around it). The browser adds it switched off; you allow it
+  there.
+- **Chrome:** kaika writes the extension's id into Chrome's External Extensions folder, Chrome's documented way. Chrome
+  installs it at its next start and asks you to enable it. Removing such an extension with `kaika uninstall` removes
+  that file, and Chrome uninstalls it. The Web Store has no API, so a match by name is never confirmed by `-y`.
+
+The browsers keep extensions up to date themselves.
 
 ## Apps installed without kaika
 

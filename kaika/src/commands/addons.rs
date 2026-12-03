@@ -1,4 +1,4 @@
-//! Removing what was added to a browser.
+//! Adding to and removing from a browser.
 
 use super::run::{ask, tty};
 use super::{Ctx, KErr, KResult, say, step};
@@ -6,7 +6,10 @@ use crate::browser::{self, Place};
 use crate::cli::Act;
 use crate::direct::move_to_trash;
 use crate::net;
+use crate::plan::{Action, Plan};
 use crate::runner::argv;
+use crate::verify::sha256_file;
+use std::path::Path;
 use std::time::Duration;
 
 /// Whether the browser is open now.
@@ -36,6 +39,76 @@ pub(super) fn quit(ctx: &Ctx, browser: &str) -> KResult {
 
 pub(super) fn open(ctx: &Ctx, browser: &str) -> KResult {
     ctx.r.run(&argv(&["open", "-a", browser::app(browser).0]))?;
+    Ok(())
+}
+
+/// Put these changes into the plan between quitting whichever of the browsers are open and opening them again.
+pub(super) fn plan_around(
+    ctx: &Ctx,
+    plan: &mut Plan,
+    browsers: &[&'static str],
+    changes: Vec<Action>,
+) {
+    let mut open: Vec<&'static str> = vec![];
+    for b in browsers {
+        if !open.contains(b) && running(ctx, b) {
+            open.push(b);
+        }
+    }
+    plan.actions
+        .extend(open.iter().map(|browser| Action::Quit { browser }));
+    plan.actions.extend(changes);
+    plan.actions
+        .extend(open.iter().map(|browser| Action::Reopen { browser }));
+}
+
+/// Download an extension, and keep it only if it is the file the store described.
+pub(super) fn add_file(ctx: &Ctx, url: &str, sha256: &str, dest: &Path) -> KResult {
+    net::ensure_https(url)?;
+    std::fs::create_dir_all(&ctx.dirs.cache).map_err(anyhow::Error::from)?;
+    let part = ctx.dirs.cache.join("extension.xpi");
+    let out = ctx.r.run(&argv(&[
+        "curl",
+        "-fsSL",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        "300",
+        "-o",
+        &part.display().to_string(),
+        url,
+    ]))?;
+    if !out.ok() {
+        return Err(KErr::fail(format!(
+            "download failed: {}",
+            out.stderr.trim()
+        )));
+    }
+    if !sha256_file(&part)?.eq_ignore_ascii_case(sha256) {
+        let _ = std::fs::remove_file(&part);
+        return Err(KErr {
+            code: 3,
+            msg: "the download does not match the store's checksum; nothing was added".into(),
+        });
+    }
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(anyhow::Error::from)?;
+    }
+    std::fs::copy(&part, dest).map_err(anyhow::Error::from)?;
+    let _ = std::fs::remove_file(&part);
+    Ok(())
+}
+
+/// Chrome's documented way to have an extension installed from outside.
+pub(super) fn add_external(file: &Path) -> KResult {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(anyhow::Error::from)?;
+    }
+    std::fs::write(
+        file,
+        "{\"external_update_url\": \"https://clients2.google.com/service/update2/crx\"}\n",
+    )
+    .map_err(anyhow::Error::from)?;
     Ok(())
 }
 

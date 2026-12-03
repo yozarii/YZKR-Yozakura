@@ -3259,13 +3259,6 @@ fn unquoted_sine_mod_mgr_is_read_as_one_query() {
 fn plugin_kinds_that_are_not_built_yet_say_so_and_change_nothing() {
     let s = sandbox();
     s.cmd()
-        .args(["install", "nordpass browser ext", "-y"])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "chromewebstore.google.com/search/nordpass",
-        ));
-    s.cmd()
         .args(["install", "gmail claude code mcp", "-y"])
         .assert()
         .code(1)
@@ -3620,4 +3613,122 @@ fn a_chrome_extension_opens_its_page_for_the_last_click() {
         s.calls()
     );
     assert!(d.exists(), "kaika must not delete inside Chrome's profile");
+}
+
+/// Zen is installed, has run once, and Mozilla's store answers with uBO Lite and a lookalike.
+fn zen_and_the_store(s: &Sandbox) -> std::path::PathBuf {
+    std::fs::create_dir_all(s.apps.join("Zen.app")).unwrap();
+    let zen = s.home.join("Library/Application Support/zen");
+    let profile = zen.join("Profiles/p.main");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::create_dir_all(zen.join("Profiles/p.old")).unwrap();
+    std::fs::write(
+        zen.join("installs.ini"),
+        "[ABC]\nDefault=Profiles/p.main\nLocked=1\n",
+    )
+    .unwrap();
+    let xpi = s.root.path().join("ubol.xpi");
+    std::fs::write(&xpi, "a signed zip").unwrap();
+    let sum = std::process::Command::new("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(&xpi)
+        .output()
+        .unwrap();
+    let sum = String::from_utf8_lossy(&sum.stdout)[..64].to_string();
+    let found = serde_json::json!({"results": [
+        {"guid":"ubol@x","slug":"ubol","name":{"en-US":"uBO Lite"},"average_daily_users":30000,
+         "promoted":[{"category":"recommended"}],
+         "current_version":{"version":"2.0","file":{"url": Sandbox::url(&xpi),"hash": format!("sha256:{sum}")}}},
+        {"guid":"fake@x","slug":"fake","name":{"en-US":"uBO Lite Pro"},"average_daily_users":5,"promoted":[],
+         "current_version":{"version":"1","file":{"url": Sandbox::url(&xpi),"hash":"sha256:00"}}}
+    ]});
+    std::fs::write(s.resp.join("amo.json"), found.to_string()).unwrap();
+    s.custom_stub(
+        "curl",
+        r#"case "$*" in
+*file://*) exec /usr/bin/curl "$@" ;;
+*addons.mozilla.org/api*) cat "$KAIKA_STUB_DIR/amo.json" ;;
+*chromewebstore.google.com/search*) printf '<a href="./detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh"></a><a href="./detail/dark-theme/aaaabbbbccccddddeeeeffffgggghhhh"></a>' ;;
+esac"#,
+    );
+    profile
+}
+
+#[test]
+fn an_extension_is_installed_into_zens_own_profile() {
+    let s = sandbox();
+    let profile = zen_and_the_store(&s);
+    s.cmd()
+        .args(["install", "ubo lite zen ext", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("added uBO Lite")
+                .and(predicate::str::contains("switched off")),
+        );
+    assert!(profile.join("extensions/ubol@x.xpi").exists());
+}
+
+#[test]
+fn a_download_that_does_not_match_the_stores_checksum_is_not_installed() {
+    let s = sandbox();
+    let profile = zen_and_the_store(&s);
+    std::fs::write(s.root.path().join("ubol.xpi"), "tampered").unwrap();
+    s.cmd()
+        .args(["install", "ubo lite zen ext", "-y"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("checksum"));
+    assert!(!profile.join("extensions/ubol@x.xpi").exists());
+}
+
+#[test]
+fn a_chrome_extension_is_installed_through_chromes_external_extensions_and_removed_again() {
+    let s = sandbox();
+    zen_and_the_store(&s);
+    std::fs::create_dir_all(s.apps.join("Google Chrome.app")).unwrap();
+    let chrome = s.home.join("Library/Application Support/Google/Chrome");
+    let id = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
+    let file = chrome.join(format!("External Extensions/{id}.json"));
+    // A name alone is never installed unseen: the Web Store gives no way to tell a lookalike.
+    s.cmd()
+        .args(["install", "dark reader chrome ext", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(id));
+    assert!(!file.exists());
+    s.cmd()
+        .args(["install", &format!("chrome:{id}"), "-y"])
+        .assert()
+        .success();
+    let json = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        json.contains("clients2.google.com/service/update2/crx"),
+        "{json}"
+    );
+    // Once Chrome has installed it, kaika can take it out again.
+    let d = chrome.join("Default/Extensions").join(id).join("1.0");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("manifest.json"),
+        r#"{"name":"Dark Reader","version":"1"}"#,
+    )
+    .unwrap();
+    s.cmd()
+        .args(["uninstall", "Dark Reader", "-y"])
+        .assert()
+        .success();
+    assert!(!file.exists());
+}
+
+#[test]
+fn an_extension_for_an_unnamed_browser_asks_which() {
+    let s = sandbox();
+    zen_and_the_store(&s);
+    std::fs::create_dir_all(s.apps.join("Google Chrome.app")).unwrap();
+    s.cmd()
+        .args(["install", "ubo lite browser ext", "-n"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("zen, chrome"));
 }

@@ -4,8 +4,10 @@
 //! registries, ties shown to the person (`decision::decide_backend`), plain-text guesses by `names`. Discovery of
 //! vendor downloads (`discovery`) is only for names no backend carries.
 
+use super::addons;
 use super::needs;
 use super::run::run_plan;
+use super::store;
 use super::{Ctx, KErr, KResult, step};
 use crate::asset::file_name;
 use crate::backend::{self, Candidate};
@@ -27,6 +29,7 @@ enum Resolution {
         note: Option<String>,
     },
     Direct(Box<Job>, Option<String>),
+    Addon(Box<store::Install>),
 }
 
 pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
@@ -38,11 +41,15 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
         warnings: vec![],
     };
     let mut sources = vec![];
+    let (mut browsers, mut extensions) = (vec![], vec![]);
     for n in names {
         step(ctx, &format!("Resolving \"{n}\""));
         let is_url = n.starts_with("https://") || n.starts_with("http://");
         let (resolution, explicit_source) = if is_url {
-            (from_url(ctx, n, act)?, false)
+            match store::from_url(ctx, n, act) {
+                Some(found) => (Resolution::Addon(Box::new(found?)), true),
+                None => (from_url(ctx, n, act)?, false),
+            }
         } else if let Some(q) = plugin::parse(n).filter(|_| !n.contains(':')) {
             (resolve_plugin(ctx, &q, act)?, false)
         } else {
@@ -53,9 +60,19 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
         if let Resolution::Backend { cand, .. } = &resolution {
             sources.push(cand.source.clone());
         }
-        add_to_plan(&mut plan, resolution, explicit_source)?;
+        match resolution {
+            Resolution::Addon(a) => {
+                plan.warnings.push(a.note);
+                browsers.push(a.browser);
+                extensions.push(a.action);
+            }
+            other => add_to_plan(&mut plan, other, explicit_source)?,
+        }
     }
     needs::add(ctx, &mut plan, &sources, act)?;
+    if !extensions.is_empty() {
+        addons::plan_around(ctx, &mut plan, &browsers, extensions);
+    }
     run_plan(ctx, plan, act)?;
     Ok(())
 }
@@ -80,6 +97,9 @@ fn add_to_plan(plan: &mut Plan, resolution: Resolution, explicit_source: bool) -
             });
             plan.warnings
                 .extend(note.map(|n| format!("{}: {n}", cand.name)));
+        }
+        Resolution::Addon(_) => {
+            return Err(KErr::fail("extensions are planned with their browser"));
         }
         Resolution::Direct(job, note) => {
             plan.warnings
@@ -128,6 +148,11 @@ fn resolve_explicit(
     src: &str,
     act: Act,
 ) -> KResult<Resolution> {
+    if crate::browser::is_source(src) {
+        return Ok(Resolution::Addon(Box::new(store::named(
+            ctx, src, &t.name, act,
+        )?)));
+    }
     if src == "direct" {
         return Ok(Resolution::Direct(
             Box::new(direct_job_for(ctx, &t.name, act)?),
@@ -324,17 +349,9 @@ fn resolve_plugin(ctx: &Ctx, q: &Query, act: Act) -> KResult<Resolution> {
         }
         (Kind::Mcp, _) => not_yet("MCP servers"),
         (Kind::Skill, _) | (_, Some(plugin::Host::Claude)) => not_yet("AI skills and plugins"),
-        (_, Some(h)) if h.editor().is_none() => {
-            let term = crate::html::url_encode(&q.product);
-            let store = if h == plugin::Host::Firefox {
-                format!("https://addons.mozilla.org/firefox/search/?q={term}")
-            } else {
-                format!("https://chromewebstore.google.com/search/{term}")
-            };
-            Err(KErr::fail(format!(
-                "installing browser extensions is not built yet; nothing changed. The store's search: {store}"
-            )))
-        }
+        (_, Some(h)) if h.editor().is_none() => Ok(Resolution::Addon(Box::new(store::from_query(
+            ctx, q, h, act,
+        )?))),
         (_, host) => resolve_extension(ctx, q, host.and_then(plugin::Host::editor), act),
     }
 }
@@ -412,7 +429,7 @@ fn resolve_extension(ctx: &Ctx, q: &Query, named: Option<&str>, act: Act) -> KRe
 }
 
 /// Several results could be meant: the decider chooses among them, or the person does.
-fn ask_decider(
+pub(super) fn ask_decider(
     ctx: &Ctx,
     editor: &str,
     q: &Query,

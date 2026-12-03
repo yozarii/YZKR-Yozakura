@@ -4,6 +4,7 @@ use crate::browser::{self, Place};
 use crate::direct::Job;
 use crate::manifest::Entry;
 use serde_json::json;
+use std::path::PathBuf;
 
 /// One step of a plan.
 pub enum Action {
@@ -45,6 +46,19 @@ pub enum Action {
     Reopen {
         browser: &'static str,
     },
+    /// Put a browser extension's signed file into a profile.
+    AddFile {
+        name: String,
+        version: String,
+        url: String,
+        sha256: String,
+        dest: PathBuf,
+    },
+    /// Name a Chrome extension in Chrome's External Extensions folder.
+    AddExternal {
+        name: String,
+        file: PathBuf,
+    },
 }
 
 impl Action {
@@ -84,6 +98,20 @@ impl Action {
                     .join(", ")
             ),
             Action::Reopen { browser } => format!("open {} again", browser::app(browser).0),
+            Action::AddFile {
+                name,
+                version,
+                url,
+                dest,
+                ..
+            } => format!(
+                "download {name} {version} from {url}, check its SHA-256, and put it at {}",
+                dest.display()
+            ),
+            Action::AddExternal { name, file } => format!(
+                "write {}, so that Chrome installs {name} from the Web Store",
+                file.display()
+            ),
             Action::HandOver { name, token } => {
                 format!("record cask:{token} in the manifest in place of the adopted {name}")
             }
