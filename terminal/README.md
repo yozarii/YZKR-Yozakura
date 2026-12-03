@@ -25,6 +25,7 @@ It reads only the files in this folder (plus your own zsh files) and changes no 
 ## Using it
 
 - Selecting with the mouse copies. Typing while scrolled up returns to the prompt.
+- Scrolling follows the finger line by line, also in `less` and `man`.
 - Hold Shift while dragging for Ghostty's own selection.
 - A new Ghostty window or tab gets its own header and shell.
 
