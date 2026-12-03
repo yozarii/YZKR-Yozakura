@@ -1,0 +1,24 @@
+#!/bin/zsh -f
+# Undoes install. Installed software (Ghostty, Rust) stays; remove it with kaika.
+name=uninstall
+here=${0:A:h}
+source $here/setup.zsh
+flags "$@"
+
+plan=(
+  "Restore your own Ghostty config, or remove ours"
+  "Open .command and .tool files with Terminal again"
+  "Put Terminal back in the Dock"
+  "Remove $dest"
+)
+confirm "Go back to Terminal as your everyday terminal:"
+
+if ours; then rm $config; fi
+if [[ -e $backup/ghostty-config ]]; then
+  [[ -e $config ]] && die "$config is not ours; your old one stays in $backup/ghostty-config"
+  mv $backup/ghostty-config $config
+fi
+open_scripts_with $terminal || die ".command files still open in Ghostty; nothing else removed"
+dock restore || die "the Dock is unchanged; nothing else removed"
+rm -rf $dest
+print "Done."
