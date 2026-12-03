@@ -7,21 +7,14 @@ flags "$@"
 
 plan=(
   "Restore your own Ghostty config, or remove ours"
-  "Remove $term"
-  "Open .command and .tool files with Terminal again"
-  "Put Terminal back in the Dock"
   "Remove $dest"
 )
-confirm "Go back to Terminal as your everyday terminal:"
+confirm "Remove the YZKR terminal:"
 
 if ours; then rm $config; fi
 if [[ -e $backup/ghostty-config ]]; then
   [[ -e $config ]] && die "$config is not ours; your old one stays in $backup/ghostty-config"
   mv $backup/ghostty-config $config
 fi
-our_term && rm -rf $term
-our_term $old_term && rm -rf $old_term
-open_scripts_with $terminal || die ".command files still open in Ghostty; nothing else removed"
-dock restore || die "the Dock is unchanged; nothing else removed"
 rm -rf $dest
 print "Done."

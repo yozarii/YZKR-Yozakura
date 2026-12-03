@@ -1,5 +1,5 @@
 #!/bin/zsh -f
-# Makes this the everyday terminal. Safe to run again; run it again to update.
+# Makes plain Ghostty open this terminal. Safe to run again; run it again to update.
 name=install
 here=${0:A:h}
 source $here/setup.zsh
@@ -13,13 +13,10 @@ command -v cargo >/dev/null || needed+=(brew:rustup)
 plan=()
 (( $#needed )) && plan+=("Install with kaika: $needed")
 plan+=(
-  "Copy the terminal to $dest and build its two small programs"
+  "Copy the terminal to $dest and build its line counter"
   "Make plain Ghostty open it: $config (an existing file is kept in $backup)"
-  "Add $term, so Spotlight finds this terminal as \"Terminal\""
-  "Open .command and .tool files with Ghostty instead of Terminal (macOS may ask you)"
-  "Put Ghostty in Terminal's place in the Dock"
 )
-confirm "Make the YZKR terminal your everyday terminal:"
+confirm "Set up the YZKR terminal:"
 
 if (( $#needed )); then
   if [[ ! -x $kaika ]] || ! $kaika --version >/dev/null 2>&1; then
@@ -37,7 +34,7 @@ if [[ $here != ${dest:A}/terminal ]]; then
   rsync -a --delete --exclude /lines/target $here/ $dest/terminal/ || die "could not copy the terminal"
   cp $here/../bin/yzkr-home $dest/bin/ || die "could not copy the launcher"
 fi
-cargo build --release --locked --quiet --manifest-path $dest/terminal/lines/Cargo.toml || die "the helper programs did not build"
+cargo build --release --locked --quiet --manifest-path $dest/terminal/lines/Cargo.toml || die "the line counter did not build"
 
 if [[ -e $config ]] && ! ours; then
   mkdir -p $backup
@@ -50,32 +47,4 @@ print -r -- "$marker
 config-file = $dest/terminal/ghostty.conf
 command = direct:$dest/terminal/session.zsh" > $config
 
-[[ -e $term ]] && ! our_term && die "$term exists and is not ours; move it away first"
-rm -rf $term
-our_term $old_term && rm -rf $old_term
-mkdir -p ${term:h}
-mkdir -p $term/Contents/MacOS $term/Contents/Resources
-cp $dest/terminal/lines/target/release/yzkr-term $term/Contents/MacOS/Terminal || die "could not create $term"
-cp $ghostty/Contents/Resources/Ghostty.icns $term/Contents/Resources/Terminal.icns
-# LSUIElement: no Dock icon of its own, it only opens Ghostty.
-print -r -- '<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleName</key><string>Terminal</string>
-<key>CFBundleDisplayName</key><string>Terminal</string>
-<key>CFBundleExecutable</key><string>Terminal</string>
-<key>CFBundleIconFile</key><string>Terminal</string>
-<key>CFBundleIdentifier</key><string>'$term_id'</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
-<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
-<key>LSUIElement</key><true/>
-</dict></plist>' > $term/Contents/Info.plist
-codesign --force --sign - $term 2>/dev/null || die "could not sign $term"
-# Tell Spotlight about it now.
-mdimport $term 2>/dev/null
-
-open_scripts_with $ghostty || print -ru2 -- "$name: .command files still open in Terminal"
-dock swap || print -ru2 -- "$name: the Dock is unchanged"
-
-print "Done. Type \"term\" in Spotlight and pick the Terminal with the ghost. Undo with: $dest/terminal/uninstall"
+print "Done. Open Ghostty to use it. Undo with: $dest/terminal/uninstall"

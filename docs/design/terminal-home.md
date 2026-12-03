@@ -160,12 +160,12 @@ Terminal.app stays available throughout.
 
 ## Install script
 
-`terminal/install` makes every change needed to use the new setup in place of Terminal.app; `terminal/uninstall` undoes it.
+`terminal/install` sets the terminal up in Ghostty; `terminal/uninstall` undoes it. It does not replace Apple's Terminal: a launcher, the Dock and `.command` files were tried on 2026-12-03 and dropped by the owner.
 
 - All software (Ghostty, the Rust toolchain for the line counter, the font and anything added later) is installed through `kaika`, not by calling Homebrew or downloading directly.
 - If `kaika` is missing, the script builds it from `kaika/` and runs `kaika setup` first.
 - It follows `kaika`'s flags: `-n` prints the plan and changes nothing, `-y` skips the confirmation. By default it shows the plan and asks.
-- It puts the configuration in place, backing up any file it would replace, and makes Ghostty the everyday terminal: it takes Terminal's place in the Dock, opens `.command` files, and Spotlight finds it as an app also named "Terminal".
+- It puts the configuration in place, backing up any file it would replace, so that opening Ghostty gives this terminal.
 - Terminal.app is part of macOS and stays installed as a fallback.
 - Running it again is safe and brings an existing setup up to date.
 - `terminal/uninstall` restores the backups.
