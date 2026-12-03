@@ -46,7 +46,7 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
         step(ctx, &format!("Resolving \"{n}\""));
         let is_url = n.starts_with("https://") || n.starts_with("http://");
         let (resolution, explicit_source) = if is_url {
-            match store::from_url(ctx, n, act) {
+            match store::from_url(ctx, n) {
                 Some(found) => (Resolution::Addon(Box::new(found?)), true),
                 None => (from_url(ctx, n, act)?, false),
             }

@@ -63,7 +63,7 @@ pub(super) fn from_query(ctx: &Ctx, q: &Query, host: Host, act: Act) -> KResult<
 }
 
 /// A store page's address; `None` when the address is something else.
-pub(super) fn from_url(ctx: &Ctx, url: &str, act: Act) -> Option<KResult<Install>> {
+pub(super) fn from_url(ctx: &Ctx, url: &str) -> Option<KResult<Install>> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     if let Some(rest) = path.strip_prefix("https://addons.mozilla.org/") {
         let slug = rest.split_once("addon/")?.1.split('/').next()?.to_string();
