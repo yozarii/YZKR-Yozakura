@@ -2707,3 +2707,88 @@ fn yes_never_confirms_a_guess_at_a_typo_but_a_plan_can_and_a_word_match_may_proc
     s.cmd().args(["install", "chrome", "-y"]).assert().success();
     assert!(s.calls().contains("brew install --cask google-chrome"));
 }
+
+// ---------- bare programs in GitHub releases (installers such as Sine's) ----------
+
+/// A release shaped like Sine's: an archive that names no system next to bare per-system programs. The Mac program is
+/// a copy of kaika itself, so running it is harmless and recognisable.
+fn bare_release(s: &Sandbox, checksum: bool) -> std::path::PathBuf {
+    s.recipe("tool.toml", "name = \"tool\"\ngithub = \"o/tool\"\n");
+    let bin = s.root.path().join("tool-osx-arm64");
+    std::fs::copy(env!("CARGO_BIN_EXE_kaika"), &bin).unwrap();
+    let api = s.root.path().join("api");
+    let f = api.join("repos/o/tool/releases/latest");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let mut asset =
+        serde_json::json!({"name": "tool-osx-arm64", "browser_download_url": Sandbox::url(&bin)});
+    if checksum {
+        asset["digest"] = format!("sha256:{}", kaika::verify::sha256_file(&bin).unwrap()).into();
+    }
+    let body = serde_json::json!({
+        "tag_name": "v2.3.3",
+        "assets": [
+            {"name": "engine.zip", "browser_download_url": "file:///nonexistent/engine.zip"},
+            {"name": "tool-linux-arm64", "browser_download_url": "file:///nonexistent/linux"},
+            asset
+        ]
+    });
+    std::fs::write(&f, body.to_string()).unwrap();
+    api
+}
+
+const RAN: &str = "The universal package manager";
+
+#[test]
+fn a_bare_program_is_installed_but_never_run_by_yes_alone() {
+    let s = sandbox();
+    let api = bare_release(&s, true);
+    s.cmd()
+        .env("KAIKA_GITHUB_API", Sandbox::url(&api))
+        .args(["install", "direct:tool", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("only the published checksum")
+                .and(predicate::str::contains("not run"))
+                .and(predicate::str::contains(RAN).not()),
+        );
+    let link = s.data().join("bin/tool");
+    assert!(link.exists(), "{}", s.manifest());
+    use std::os::unix::fs::PermissionsExt;
+    assert!(std::fs::metadata(&link).unwrap().permissions().mode() & 0o111 != 0);
+    s.cmd().args(["uninstall", "tool", "-y"]).assert().success();
+    assert!(!link.exists());
+}
+
+#[test]
+fn a_bare_program_runs_only_after_its_own_yes() {
+    for (answer, ran) in [("n\n", false), ("", false), ("y\n", true)] {
+        let s = sandbox();
+        let api = bare_release(&s, true);
+        let out = s
+            .cmd()
+            .env("KAIKA_GITHUB_API", Sandbox::url(&api))
+            .env("KAIKA_ASSUME_TTY", "1")
+            .args(["install", "direct:tool", "-y"])
+            .write_stdin(answer)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(text.contains("Run tool now?"), "{text}");
+        assert_eq!(text.contains(RAN), ran, "{answer:?}: {text}");
+        assert!(s.data().join("bin/tool").exists());
+    }
+}
+
+#[test]
+fn a_bare_program_without_a_checksum_is_refused() {
+    let s = sandbox();
+    let api = bare_release(&s, false);
+    s.cmd()
+        .env("KAIKA_GITHUB_API", Sandbox::url(&api))
+        .args(["install", "direct:tool", "-y"])
+        .assert()
+        .code(3);
+    assert!(!s.data().join("bin/tool").exists());
+}

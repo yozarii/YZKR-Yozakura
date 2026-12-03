@@ -15,7 +15,11 @@ fn tty() -> bool {
 }
 
 fn prompt() -> bool {
-    print!("Proceed? [y/N] ");
+    ask("Proceed? [y/N] ")
+}
+
+fn ask(question: &str) -> bool {
+    print!("{question}");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     let _ = std::io::stdin().lock().read_line(&mut line);
@@ -166,7 +170,36 @@ fn install_direct(ctx: &Ctx, m: &mut Manifest, job: &Job) -> KResult {
         format!("at {}", inst.path)
     };
     say(ctx, &format!("installed {} {at}{team}", job.name));
+    if job.is_bare_program() {
+        offer_to_run(
+            ctx,
+            &job.name,
+            &std::path::Path::new(&inst.path).join(&job.name),
+        )?;
+    }
     Ok(())
+}
+
+/// A bare program is often an installer that changes other apps, so running it is its own question: asked only at a
+/// terminal, and never answered by `-y`.
+fn offer_to_run(ctx: &Ctx, name: &str, program: &std::path::Path) -> KResult {
+    let program = program.to_string_lossy().into_owned();
+    let question = format!(
+        "Run {name} now? It is an unsigned program and can change your Mac or other apps. [y/N] "
+    );
+    if !tty() || ctx.json || !ask(&question) {
+        say(
+            ctx,
+            &format!("{name} was not run. To run it yourself: {program}"),
+        );
+        return Ok(());
+    }
+    match ctx.r.run_live(std::slice::from_ref(&program))? {
+        0 => Ok(()),
+        code => Err(KErr::fail(format!(
+            "{name} is installed, but running it exited with {code}"
+        ))),
+    }
 }
 
 /// Record what the backend now reports: an App Store listing's name differs from the installed app's.

@@ -101,6 +101,11 @@ only if it is by far the most installed match. `-y` never confirms a guess at a 
 keeps the preference order and the plan shows each tied candidate with a one-line description, so you decide
 (`source:name` forces one).
 
+**A bare program in a release** (`tool-osx-arm64`, as Sine ships) is recognised on GitHub releases when nothing
+better is built for the Mac. It carries no signature, so its published checksum is required. It is kept like a
+command-line package, and running it is a separate question at the terminal that `-y` never answers.
+`kaika install sine` uses a built-in recipe for this.
+
 **An app no backend carries?** Wikidata records an official website for most notable software (search engines answer
 scripts with bot challenges, so kaika does not scrape them). Or give the page's https URL. Then kaika lists the page's
 download links (never plain HTTP, never unresolved `${version}` templates, never debug symbols or checksum files),

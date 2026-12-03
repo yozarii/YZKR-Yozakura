@@ -9,6 +9,7 @@
 //! | `.zip`, `.dmg` | the app is copied out, verified, then placed in the applications folder (`app`) |
 //! | `.pkg` | verified, then the system installer runs under `sudo`, announced in the plan |
 //! | `.tar.gz`, `.tgz` | a command-line package: unpacked whole, executables linked into `~/.kaika/bin` (`package`) |
+//! | a bare Mac program (`tool-osx-arm64`) | checksum required, kept like a command-line package; run only on a separate yes (`package`) |
 //! | `.gguf` | a model file: checksum required, moved into `~/.kaika/models` |
 
 mod app;
@@ -17,7 +18,7 @@ mod remove;
 
 pub use remove::uninstall;
 
-use crate::asset::file_name;
+use crate::asset::{file_name, is_bare_mac_program};
 use crate::net::ensure_https;
 use crate::paths::Dirs;
 use crate::recipe::{Asset, Recipe};
@@ -89,7 +90,12 @@ impl Job {
     /// none: for those the published checksum is the only check, so there is no signer to compare.
     pub fn is_signed_kind(&self) -> bool {
         let n = file_name(&self.url).to_lowercase();
-        !(n.ends_with(".tar.gz") || n.ends_with(".tgz"))
+        !(n.ends_with(".tar.gz") || n.ends_with(".tgz") || self.is_bare_program())
+    }
+
+    /// A program downloaded as is (no archive, no signature): installed like a command-line package.
+    pub fn is_bare_program(&self) -> bool {
+        is_bare_mac_program(&file_name(&self.url))
     }
 
     /// The plan line for this job: what will be downloaded from where, and how it will be trusted.
@@ -119,14 +125,22 @@ impl Job {
         } else {
             format!("{} v{}", self.name, self.version)
         };
+        let checks = if self.is_bare_program() {
+            "unsigned program: only the published checksum is checked; running it is asked separately"
+                .to_string()
+        } else {
+            format!(
+                "verifies signature, notarization{}; {trust}",
+                if self.sha256.is_some() {
+                    ", checksum"
+                } else {
+                    ""
+                }
+            )
+        };
         format!(
-            "{verb} {what} from {host} ({}; verifies signature, notarization{}; {trust}){}{admin}",
+            "{verb} {what} from {host} ({}; {checks}){}{admin}",
             self.resolved_by,
-            if self.sha256.is_some() {
-                ", checksum"
-            } else {
-                ""
-            },
             if self.force {
                 "  [-f: verification failures will be overridden]"
             } else {
@@ -258,6 +272,8 @@ fn install_downloaded(
         install_model(dirs, job, file, failures)
     } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         package::install_tarball(r, dirs, job, file, stage, failures)
+    } else if job.is_bare_program() && package::is_mach_o(file) {
+        package::install_program(r, dirs, job, file, stage, failures)
     } else {
         app::install_app(r, dirs, job, file, stage, &expect, failures)
     }

@@ -5,7 +5,7 @@
 //! Curated recipes are embedded; user recipes in `~/.kaika/recipes` override them, and so do the ones kaika learns
 //! when it finds an app online. A recipe is deterministic: it never involves a model.
 
-use crate::asset::{file_name, glob_match, norm_version, pick_asset};
+use crate::asset::{file_name, glob_match, norm_version, pick_asset, pick_release_asset};
 use crate::links::{Link, download_links, redirected_links};
 use crate::net::fetch;
 use crate::paths::Dirs;
@@ -62,6 +62,7 @@ pub struct Asset {
 const EMBEDDED: &[&str] = &[
     include_str!("../recipes/rectangle.toml"),
     include_str!("../recipes/h2o-lightning.toml"),
+    include_str!("../recipes/sine.toml"),
 ];
 
 /// The curated recipes compiled into kaika.
@@ -186,7 +187,7 @@ fn latest_on_github(r: &dyn Runner, rec: &Recipe, repo: &str) -> Result<Asset> {
         .iter()
         .map(|a| a["name"].as_str().unwrap_or("").to_string())
         .collect();
-    let i = pick_asset(&names, rec.asset_pattern.as_deref()).ok_or_else(|| {
+    let i = pick_release_asset(&names, rec.asset_pattern.as_deref()).ok_or_else(|| {
         anyhow!(
             "{repo} release {tag} has no macOS download matching {:?}",
             rec.asset_pattern

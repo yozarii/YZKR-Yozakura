@@ -7,6 +7,8 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **Bare installer programs.** A GitHub release that ships a plain Mac executable (`sine-osx-arm64`) installs it after
+  checking the published checksum; running it is asked separately, never by `-y`. `kaika install sine` is built in.
 - **One front door.** `kaika install | uninstall | upgrade | update | list | search | info | outdated | doctor |
   cleanup | schedule | config`. It picks the backend (Homebrew formula or cask, npm, uv, the App Store through `mas`),
   always preferring curated sources over open registries, and shows the plan before it changes anything.

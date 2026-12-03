@@ -34,6 +34,42 @@ pub(super) fn install_tarball(
     })
 }
 
+/// Does the file start like a Mac executable (thin 64-bit, or universal)?
+pub(super) fn is_mach_o(file: &Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    std::fs::File::open(file)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok()
+        && matches!(magic, [0xcf, 0xfa, 0xed, 0xfe] | [0xca, 0xfe, 0xba, 0xbe])
+}
+
+/// A bare program, kept as a one-file command-line package named after the job. Like a tarball it carries no
+/// signature kaika can check, so a published checksum is required. Nothing runs it here.
+pub(super) fn install_program(
+    r: &dyn Runner,
+    dirs: &Dirs,
+    job: &Job,
+    file: &Path,
+    stage: &Path,
+    mut failures: Vec<String>,
+) -> Result<Installed, DErr> {
+    use std::os::unix::fs::PermissionsExt;
+    if job.sha256.is_none() {
+        failures.push("bare program download has no published checksum to verify".into());
+    }
+    gate(&failures, job.force)?;
+    let exe = stage.join(&job.name);
+    std::fs::copy(file, &exe)?;
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
+    let dest = install_package(r, dirs, job, stage)?;
+    Ok(Installed {
+        path: path_str(&dest),
+        team_id: String::new(),
+        overridden: failures,
+    })
+}
+
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p)

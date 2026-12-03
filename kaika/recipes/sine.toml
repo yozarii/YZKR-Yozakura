@@ -1,0 +1,4 @@
+name = "sine"
+description = "Sine, a mod manager for Zen and Firefox (its own installer program)"
+domain = "github.com"
+github = "CosmoCreeper/Sine"
