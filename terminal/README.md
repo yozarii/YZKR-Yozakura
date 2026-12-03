@@ -3,15 +3,21 @@
 Ghostty with a pinned header split, a two-line prompt, and a closing line under each command.
 Design: [../docs/design/terminal-home.md](../docs/design/terminal-home.md).
 
-## Run
+## Install
 
 ```bash
-kaika install cask:ghostty
-cargo build --release --manifest-path terminal/lines/Cargo.toml
-bin/yzkr-home
+terminal/install
 ```
 
-It reads only the files in this folder (plus your own zsh files) and changes no settings. Terminal.app is untouched.
+It shows its plan and asks first (`-n` only shows it, `-y` does not ask). It installs what is missing through
+`kaika`, copies this folder to `~/.local/share/yzkr-terminal`, makes plain Ghostty open this terminal, adds
+`~/Applications/Term.app` so Spotlight finds it as "term", hands `.command` files to Ghostty and puts Ghostty in
+Terminal's place in the Dock. Run it again to update. `terminal/uninstall` undoes all of it except installed
+software. Terminal.app itself stays.
+
+To try a checkout without installing: build the counter with
+`cargo build --release --manifest-path terminal/lines/Cargo.toml`, then run `bin/yzkr-home` while no other
+Ghostty is running.
 
 | File | What it does |
 |---|---|
@@ -21,6 +27,7 @@ It reads only the files in this folder (plus your own zsh files) and changes no 
 | `ghostty.js` | The few things asked of Ghostty through its scripting |
 | `lines/` | `yzkr-lines`, a small Rust program that passes the shell through and counts its output |
 | `status.zsh` | Looks up `np`, `kaika` and `vpn` in the background, cached in `~/Library/Caches/yzkr-terminal` |
+| `install`, `uninstall`, `setup.zsh` | Set this up as the everyday terminal, or undo it |
 | `zsh/.zshrc` | Loads your `.zshrc`, then the prompt and closing line |
 
 ## Using it
@@ -34,7 +41,7 @@ It reads only the files in this folder (plus your own zsh files) and changes no 
 ## Not done yet
 
 - The `running` line (it comes with `miru`). Music is blank.
-- `miru` and the install script.
+- `miru`.
 
 ## Status lines
 

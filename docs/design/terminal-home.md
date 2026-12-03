@@ -1,6 +1,6 @@
 # Terminal home screen and `miru` (design, 2026-12-03)
 
-Status: **step 1 is built** in [`terminal/`](../../terminal/README.md) with Ghostty, started with `bin/yzkr-home`. The `np`, `kaika` and `vpn` lines are live; `miru` and the install script are not built.
+Status: **step 1 is built** in [`terminal/`](../../terminal/README.md) with Ghostty, started with `bin/yzkr-home`. The `np`, `kaika` and `vpn` lines are live; The install script is `terminal/install`; `miru` is not built.
 
 ## Intent
 
@@ -160,15 +160,15 @@ Terminal.app stays available throughout.
 
 ## Install script
 
-Written once the setup itself is finished. One command in `terminal/` makes every change needed to use the new setup in place of Terminal.app.
+`terminal/install` makes every change needed to use the new setup in place of Terminal.app; `terminal/uninstall` undoes it.
 
 - All software (Ghostty, the Rust toolchain for the line counter, the font and anything added later) is installed through `kaika`, not by calling Homebrew or downloading directly.
 - If `kaika` is missing, the script builds it from `kaika/` and runs `kaika setup` first.
 - It follows `kaika`'s flags: `-n` prints the plan and changes nothing, `-y` skips the confirmation. By default it shows the plan and asks.
-- It puts the configuration in place, backing up any file it would replace, and makes Ghostty the everyday terminal (proposed: takes Terminal's place in the Dock and opens `.command` files).
+- It puts the configuration in place, backing up any file it would replace, and makes Ghostty the everyday terminal: it takes Terminal's place in the Dock, opens `.command` files, and Spotlight finds it as "term".
 - Terminal.app is part of macOS and stays installed as a fallback.
 - Running it again is safe and brings an existing setup up to date.
-- Proposed: an uninstall option that restores the backups.
+- `terminal/uninstall` restores the backups.
 
 ## Constraints
 

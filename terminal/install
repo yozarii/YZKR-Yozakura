@@ -1,0 +1,70 @@
+#!/bin/zsh -f
+# Makes this the everyday terminal. Safe to run again; run it again to update.
+name=install
+here=${0:A:h}
+source $here/setup.zsh
+flags "$@"
+
+kaika=$(command -v kaika) || kaika=$here/../bin/kaika
+needed=()
+[[ -d $ghostty ]] || needed+=(cask:ghostty)
+command -v cargo >/dev/null || needed+=(brew:rustup)
+
+plan=()
+(( $#needed )) && plan+=("Install with kaika: $needed")
+plan+=(
+  "Copy the terminal to $dest and build its line counter"
+  "Make plain Ghostty open it: $config (an existing file is kept in $backup)"
+  "Add $term, so Spotlight finds the terminal as \"term\""
+  "Open .command and .tool files with Ghostty instead of Terminal (macOS may ask you)"
+  "Put Ghostty in Terminal's place in the Dock"
+)
+confirm "Make the YZKR terminal your everyday terminal:"
+
+if (( $#needed )); then
+  if [[ ! -x $kaika ]] || ! $kaika --version >/dev/null 2>&1; then
+    command -v cargo >/dev/null || die "kaika is not built and there is no cargo to build it with. See $here/../kaika/README.md"
+    cargo build --release --locked --manifest-path $here/../kaika/Cargo.toml || die "kaika did not build"
+    $here/../bin/kaika setup ${yes:+-y} || die "kaika setup failed"
+    kaika=$here/../bin/kaika
+  fi
+  $kaika install -y $needed || die "installing $needed failed"
+  rehash
+fi
+
+if [[ $here != ${dest:A}/terminal ]]; then
+  mkdir -p $dest/terminal $dest/bin
+  rsync -a --delete --exclude /lines/target $here/ $dest/terminal/ || die "could not copy the terminal"
+  cp $here/../bin/yzkr-home $dest/bin/ || die "could not copy the launcher"
+fi
+cargo build --release --locked --quiet --manifest-path $dest/terminal/lines/Cargo.toml || die "the line counter did not build"
+
+if [[ -e $config ]] && ! ours; then
+  mkdir -p $backup
+  [[ -e $backup/ghostty-config ]] && die "$config changed and $backup/ghostty-config is already taken"
+  mv $config $backup/ghostty-config
+fi
+mkdir -p ${config:h}
+print -r -- "$marker
+# Changes belong in the file it includes.
+config-file = $dest/terminal/ghostty.conf
+command = direct:$dest/terminal/session.zsh" > $config
+
+[[ -e $term ]] && ! our_term && die "$term exists and is not ours; move it away first"
+rm -rf $term
+mkdir -p ${term:h}
+osacompile -o $term -e 'do shell script "open -a Ghostty"' >/dev/null 2>&1 || die "could not create $term"
+cp $ghostty/Contents/Resources/Ghostty.icns $term/Contents/Resources/applet.icns
+rm -f $term/Contents/Resources/Assets.car
+info=$term/Contents/Info.plist
+/usr/libexec/PlistBuddy -c 'Delete :CFBundleIconName' $info 2>/dev/null
+/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string $term_id" $info 2>/dev/null ||
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $term_id" $info
+# No Dock icon of its own: it only opens Ghostty.
+/usr/libexec/PlistBuddy -c 'Add :LSUIElement bool true' $info
+codesign --force --sign - $term 2>/dev/null || die "could not sign $term"
+
+open_scripts_with $ghostty || print -ru2 -- "$name: .command files still open in Terminal"
+dock swap || print -ru2 -- "$name: the Dock is unchanged"
+
+print "Done. Type \"term\" in Spotlight. Undo with: $dest/terminal/uninstall"
