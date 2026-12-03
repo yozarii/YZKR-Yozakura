@@ -6,22 +6,29 @@
 //!
 //! | module | commands |
 //! |---|---|
+//! | `adopt` | apps installed without kaika, recorded before `list`, `info`, `outdated`, `upgrade`, `uninstall` |
 //! | `install` | `install`: resolving a name or URL to a backend or a vendor download |
 //! | `uninstall`, `upgrade` | `uninstall`, `upgrade`, `update` |
 //! | `query` | `search`, `info`; `rows` (what is installed) backs `list` and the others |
 //! | `outdated` | `outdated`, and its `--notify` daily check |
 //! | `schedule` | `schedule`: the launchd job that runs that check |
 //! | `housekeeping` | `doctor`, `cleanup`, `config` |
+//! | `setup` | `setup`: missing tools, Python, the Gemini key; runs by itself on a Mac without Homebrew |
 //! | `run` | the plan: confirm it, then carry it out |
 
+mod addons;
+mod adopt;
 mod housekeeping;
 mod install;
+mod lock;
+mod needs;
 mod outdated;
 mod query;
 mod rows;
 mod run;
 mod schedule;
 mod setup;
+mod store;
 mod uninstall;
 mod upgrade;
 
@@ -106,12 +113,49 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
             ),
         });
     }
+    // Every command first takes in what was installed without kaika; not under -n, and not `doctor` or `config`,
+    // which must work when kaika's records are broken. What changes things holds the lock for as long as it runs;
+    // what only reads skips adopting while someone else holds it.
+    let (adopts, changes) = match &cmd {
+        Cmd::Uninstall { act, .. } | Cmd::Upgrade { act, .. } => (!act.dry_run, !act.dry_run),
+        Cmd::List { .. }
+        | Cmd::Info { .. }
+        | Cmd::Outdated { .. }
+        | Cmd::Search { .. }
+        | Cmd::Update => (true, false),
+        Cmd::Cleanup { dry_run } => (!dry_run, false),
+        // These adopt on their own, after the first-run setup.
+        Cmd::Install { .. } | Cmd::Setup { .. } | Cmd::Doctor | Cmd::Config { .. } => {
+            (false, false)
+        }
+        Cmd::Schedule { .. } => (false, false),
+    };
+    let _held = if changes {
+        Some(lock::wait(ctx)?)
+    } else {
+        None
+    };
+    if changes {
+        adopt::adopt(ctx)?;
+    } else if adopts && let Some(_free) = lock::free(ctx)? {
+        adopt::adopt(ctx)?;
+    }
     match cmd {
-        Cmd::Install { names, act } => install::install(ctx, &names, act),
+        Cmd::Install { names, act } => {
+            setup::first_run(ctx, act)?;
+            let _held = if act.dry_run {
+                None
+            } else {
+                let held = lock::wait(ctx)?;
+                adopt::adopt(ctx)?;
+                Some(held)
+            };
+            install::install(ctx, &names, act)
+        }
         Cmd::Uninstall { names, zap, act } => uninstall::uninstall(ctx, &names, zap, act),
         Cmd::Upgrade { names, all, act } => upgrade::upgrade(ctx, &names, all, act),
         Cmd::Update => upgrade::update(ctx),
-        Cmd::List => rows::list(ctx),
+        Cmd::List { group, all } => rows::list(ctx, &group, all),
         Cmd::Search { query } => query::search(ctx, &query),
         Cmd::Info { name } => query::info(ctx, &name),
         Cmd::Outdated { notify } => outdated::outdated(ctx, notify),
@@ -122,14 +166,32 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
             at,
             dry_run,
         } => schedule::schedule(ctx, &action, &at, dry_run),
-        Cmd::Setup => setup::setup(ctx),
+        Cmd::Setup { act } => {
+            setup::setup(ctx, act)?;
+            if !act.dry_run {
+                let _held = lock::wait(ctx)?;
+                adopt::adopt(ctx)?;
+            }
+            Ok(())
+        }
         Cmd::Config { args } => housekeeping::config(ctx, &args),
+    }
+}
+
+/// Print a `==>` heading for what happens now (silenced by `-q`, and by `--json`, whose output is the plan).
+fn step(ctx: &Ctx, msg: &str) {
+    if !ctx.quiet && !ctx.json {
+        let line = crate::ui::fit(&format!("{} {msg}", crate::plan::ARROW));
+        println!(
+            "{}",
+            line.replacen(crate::plan::ARROW, crate::plan::arrow(), 1)
+        );
     }
 }
 
 /// Print a line of normal output (silenced by `-q`).
 fn say(ctx: &Ctx, msg: &str) {
     if !ctx.quiet {
-        println!("{msg}");
+        println!("{}", crate::ui::fit(msg));
     }
 }

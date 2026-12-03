@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// The preference order among backends when a name is carried by several (the user can change it with `config set order`).
 pub const DEFAULT_ORDER: [&str; 6] = ["brew", "cask", "uv", "npm", "mas", "direct"];
 /// The settings `kaika config` knows.
-pub const KEYS: [&str; 4] = ["order", "models", "key_command", "key_store"];
+pub const KEYS: [&str; 5] = ["order", "models", "key_command", "key_store", "adopt"];
 
 /// The contents of `~/.kaika/kaika.toml`.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -23,6 +23,9 @@ pub struct Config {
     /// "keychain" once `kaika setup` has stored the key in the macOS Keychain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_store: Option<String>,
+    /// "off" stops kaika from recording apps that were installed without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopt: Option<String>,
 }
 
 impl Config {
@@ -65,6 +68,7 @@ impl Config {
             }
             "key_command" => self.key_command.clone().unwrap_or_default(),
             "key_store" => self.key_store.clone().unwrap_or_default(),
+            "adopt" => if self.adopt_enabled() { "on" } else { "off" }.into(),
             _ => bail!("unknown key '{key}' (keys: {})", KEYS.join(", ")),
         })
     }
@@ -83,6 +87,10 @@ impl Config {
                 "on" | "off" => self.models = Some(value.into()),
                 _ => bail!("models must be 'on' or 'off'"),
             },
+            "adopt" => match value {
+                "on" | "off" => self.adopt = Some(value.into()),
+                _ => bail!("adopt must be 'on' or 'off'"),
+            },
             "key_store" => match value {
                 "keychain" => self.key_store = Some(value.into()),
                 "" | "none" => self.key_store = None,
@@ -94,6 +102,11 @@ impl Config {
             _ => bail!("unknown key '{key}' (keys: {})", KEYS.join(", ")),
         }
         Ok(())
+    }
+
+    /// Apps installed without kaika are recorded unless `kaika config set adopt off`.
+    pub fn adopt_enabled(&self) -> bool {
+        self.adopt.as_deref() != Some("off")
     }
 
     /// Models, and web discovery of vendor downloads, can be switched off: `KAIKA_MODELS=off`, or `kaika config set models off`.

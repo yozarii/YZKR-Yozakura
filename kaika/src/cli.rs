@@ -64,8 +64,14 @@ pub enum Cmd {
     },
     /// Refresh package indexes
     Update,
-    /// List installed packages from every backend
-    List,
+    /// Everything installed, in groups; name a group to see it in full
+    List {
+        /// A group to show, for example `developer`
+        group: Vec<String>,
+        /// Open every group
+        #[arg(long)]
+        all: bool,
+    },
     /// Search every backend and the recipes
     Search { query: String },
     /// Show details for a package
@@ -94,8 +100,11 @@ pub enum Cmd {
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
-    /// Store your Gemini API key in the macOS Keychain (typed at a hidden prompt)
-    Setup,
+    /// Get this Mac ready: Homebrew and the other missing tools, then your free Gemini key (kept in the Keychain)
+    Setup {
+        #[command(flatten)]
+        act: Act,
+    },
     /// Show or change configuration: `config`, `config get KEY`, `config set KEY VALUE`, `config path`
     Config { args: Vec<String> },
 }

@@ -1,34 +1,101 @@
 //! Showing a plan, getting the go-ahead, and carrying it out.
 
-use super::{Ctx, KErr, KResult, say};
+use super::addons;
+use super::{Ctx, KErr, KResult, say, step};
 use crate::backend;
 use crate::cli::Act;
 use crate::direct::{self, DErr, Job};
 use crate::manifest::{Entry, Manifest, now};
-use crate::plan::{Action, Decision, Plan, decide};
+use crate::plan::{ARROW, Action, Decision, Plan, arrow, decide};
 use crate::recipe;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 
 /// Is there a terminal to ask? `KAIKA_ASSUME_TTY=1` makes the prompt readable from stdin (tests).
-fn tty() -> bool {
+pub(super) fn tty() -> bool {
     std::env::var("KAIKA_ASSUME_TTY").as_deref() == Ok("1") || std::io::stdin().is_terminal()
 }
 
 fn prompt() -> bool {
-    print!("Proceed? [y/N] ");
+    ask("Proceed? [y/n] ")
+}
+
+/// A yes-or-no question answered by one keypress, as Homebrew asks it: no Return needed.
+pub(super) fn ask(question: &str) -> bool {
+    print!("{}", crate::ui::fit(question));
     let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
-    matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
+    let _keys = keys::Immediate::on_stdin();
+    read_answer(&mut std::io::stdin().lock(), &mut std::io::stdout())
+}
+
+/// `y` is yes; `n`, Escape, Ctrl-C, Ctrl-D and the end of input are no; any other key asks again.
+fn read_answer(input: &mut impl Read, out: &mut impl Write) -> bool {
+    loop {
+        let mut key = [0u8];
+        let answer = match input.read(&mut key) {
+            Ok(1) => match key[0].to_ascii_lowercase() {
+                b'y' => Some(true),
+                b'n' | 0x1b | 0x03 | 0x04 => Some(false),
+                _ => None,
+            },
+            _ => Some(false),
+        };
+        match answer {
+            Some(yes) => {
+                let _ = writeln!(out, "{}", if yes { "y" } else { "n" });
+                return yes;
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "\nInvalid input. Please press 'y' to proceed, or 'n' to abort."
+                );
+            }
+        }
+        let _ = out.flush();
+    }
+}
+
+mod keys {
+    /// While this lives, a terminal on stdin hands over each key as it is pressed, unechoed, and Ctrl-C arrives as a
+    /// key (so the terminal is always put back). Does nothing when stdin is not a terminal.
+    pub struct Immediate(Option<libc::termios>);
+
+    impl Immediate {
+        pub fn on_stdin() -> Immediate {
+            // SAFETY: `termios` is plain data that `tcgetattr` fills; both calls only touch file descriptor 0.
+            unsafe {
+                let mut old: libc::termios = std::mem::zeroed();
+                if libc::tcgetattr(0, &mut old) != 0 {
+                    return Immediate(None);
+                }
+                let mut new = old;
+                new.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
+                new.c_cc[libc::VMIN] = 1;
+                new.c_cc[libc::VTIME] = 0;
+                Immediate((libc::tcsetattr(0, libc::TCSANOW, &new) == 0).then_some(old))
+            }
+        }
+    }
+
+    impl Drop for Immediate {
+        fn drop(&mut self) {
+            if let Some(old) = &self.0 {
+                // SAFETY: restores the settings read from the same descriptor.
+                unsafe { libc::tcsetattr(0, libc::TCSANOW, old) };
+            }
+        }
+    }
 }
 
 /// Show the plan, ask for the go-ahead unless `-y`, and run it. `-n` shows it and stops; with no terminal and no
 /// `-y` nothing runs and the exit code is 4.
-pub(super) fn run_plan(ctx: &Ctx, plan: Plan, act: Act) -> KResult {
-    if confirm(ctx, &plan, act)? {
+/// Says whether the plan ran.
+pub(super) fn run_plan(ctx: &Ctx, plan: Plan, act: Act) -> KResult<bool> {
+    let go = confirm(ctx, &plan, act)?;
+    if go {
         execute(ctx, &plan)?;
     }
-    Ok(())
+    Ok(go)
 }
 
 /// Whether to run the plan. Prints it when it is shown.
@@ -41,7 +108,7 @@ fn confirm(ctx: &Ctx, plan: &Plan, act: Act) -> KResult<bool> {
         if ctx.json {
             println!("{}", plan.to_json());
         } else {
-            print!("{}", plan.render());
+            print_plan(plan);
         }
     };
     let d = decide(act.dry_run, act.yes, tty(), || {
@@ -65,34 +132,153 @@ fn confirm(ctx: &Ctx, plan: &Plan, act: Act) -> KResult<bool> {
         Decision::Cancelled => Err(KErr::fail("cancelled; nothing changed")),
         Decision::Run => {
             if act.yes && !ctx.quiet && !ctx.json {
-                print!("{}", plan.render());
+                print_plan(plan);
             }
             Ok(true)
         }
     }
 }
 
-/// Carry out each action in order, stopping at the first failure. The manifest is written after every change that
-/// touches it, so an interrupted plan leaves a manifest that matches what was done.
+fn print_plan(plan: &Plan) {
+    print!(
+        "{}",
+        crate::ui::fit(&plan.render()).replacen(ARROW, arrow(), 1)
+    );
+}
+
+/// What one finished action changed, for the summary.
+enum Done {
+    Installed {
+        name: String,
+        undo: bool,
+    },
+    Upgraded(String),
+    Removed(String),
+    HandedOver(String),
+    /// A browser extension, which the person still has to allow.
+    Added(String),
+}
+
+impl Done {
+    fn describe(&self) -> String {
+        match self {
+            Done::Installed { name, .. } => format!("installed {name}"),
+            Done::Upgraded(name) => format!("upgraded {name}"),
+            Done::Removed(name) => format!("removed {name}"),
+            Done::HandedOver(name) => format!("handed {name} to Homebrew"),
+            Done::Added(name) => format!("added {name} (switched off until you allow it)"),
+        }
+    }
+}
+
+/// What was done, and the command that takes back what was installed.
+fn summary(done: &[Done]) -> String {
+    let what: Vec<String> = done.iter().map(Done::describe).collect();
+    let undo: Vec<&str> = done
+        .iter()
+        .filter_map(|d| match d {
+            Done::Installed { name, undo: true } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut s = format!("Summary: {}", what.join(", "));
+    if !undo.is_empty() {
+        let names: Vec<String> = undo.iter().map(|n| shell_word(n)).collect();
+        s += &format!(". Undo: kaika uninstall {}", names.join(" "));
+    }
+    s
+}
+
+/// A name as it can be pasted into a shell.
+fn shell_word(s: &str) -> String {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_.@/:".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Carry out each action in order, stopping at the first failure, which also says what had been done by then.
 fn execute(ctx: &Ctx, plan: &Plan) -> KResult {
     let mut m = Manifest::load(&ctx.dirs)?;
+    let mut done = vec![];
     for a in &plan.actions {
-        match a {
-            Action::Cmd { argv, .. } => run_backend_command(ctx, argv)?,
-            Action::Direct(job) => install_direct(ctx, &mut m, job)?,
-            Action::Record {
-                source,
-                name,
-                reference,
-                resolved_by,
-            } => {
-                record_backend_install(ctx, &mut m, source, name, reference, resolved_by)?;
+        if let Err(mut e) = perform(ctx, &mut m, a, &mut done) {
+            if !done.is_empty() {
+                let what: Vec<String> = done.iter().map(Done::describe).collect();
+                e.msg += &format!("\nalready done before this: {}", what.join(", "));
             }
-            Action::Unrecord { source, name } => {
-                m.remove(source, name);
-                m.save()?;
-            }
-            Action::RemoveDirect { entry, zap } => remove_direct(ctx, &mut m, entry, *zap)?,
+            return Err(e);
+        }
+    }
+    if !done.is_empty() {
+        step(ctx, &summary(&done));
+    }
+    Ok(())
+}
+
+/// One action. The manifest is written after every change that touches it, so an interrupted plan leaves a manifest
+/// that matches what was done.
+fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KResult {
+    match a {
+        Action::Cmd { argv, .. } => {
+            step(ctx, &format!("Running {}", argv.join(" ")));
+            run_backend_command(ctx, argv)?;
+        }
+        Action::Direct(job) => install_direct(ctx, m, job, done)?,
+        Action::Record {
+            source,
+            name,
+            reference,
+            resolved_by,
+        } => {
+            let name = record_backend_install(ctx, m, source, name, reference, resolved_by)?;
+            done.push(Done::Installed { name, undo: true });
+        }
+        Action::Unrecord { source, name } => {
+            m.remove(source, name);
+            m.save()?;
+            done.push(Done::Removed(name.clone()));
+        }
+        Action::HandOver { name, token } => {
+            m.remove("direct", name);
+            record_backend_install(ctx, m, "cask", token, token, "adopted")?;
+            done.push(Done::HandedOver(name.clone()));
+        }
+        Action::Quit { browser } => addons::quit(ctx, browser)?,
+        Action::RemoveAddon {
+            source,
+            id,
+            name,
+            places,
+        } => {
+            step(ctx, &format!("Removing {name}"));
+            addons::remove(ctx, source, id, places)?;
+            done.push(Done::Removed(name.clone()));
+        }
+        Action::Reopen { browser } => addons::open(ctx, browser)?,
+        Action::AddFile {
+            name,
+            url,
+            sha256,
+            dest,
+            ..
+        } => {
+            step(ctx, &format!("Downloading and verifying {name}"));
+            addons::add_file(ctx, url, sha256, dest)?;
+            done.push(Done::Added(name.clone()));
+        }
+        Action::AddExternal { name, file } => {
+            step(ctx, &format!("Adding {name}"));
+            addons::add_external(file)?;
+            done.push(Done::Added(name.clone()));
+        }
+        Action::RemoveDirect { entry, zap } => {
+            step(ctx, &format!("Removing {}", entry.name));
+            remove_direct(ctx, m, entry, *zap)?;
+            done.push(Done::Removed(entry.name.clone()));
         }
     }
     Ok(())
@@ -115,8 +301,18 @@ fn run_backend_command(ctx: &Ctx, argv: &[String]) -> KResult {
 }
 
 /// Download, verify and install a vendor download, then record it (and the recipe it was found by).
-fn install_direct(ctx: &Ctx, m: &mut Manifest, job: &Job) -> KResult {
-    let inst = match direct::run(ctx.r, &ctx.dirs, job) {
+fn install_direct(ctx: &Ctx, m: &mut Manifest, job: &Job, done: &mut Vec<Done>) -> KResult {
+    let version = if job.version.is_empty() {
+        String::new()
+    } else {
+        format!(" v{}", job.version)
+    };
+    step(
+        ctx,
+        &format!("Downloading and verifying {}{version}", job.name),
+    );
+    let progress = std::io::stderr().is_terminal() && !ctx.quiet && !ctx.json;
+    let inst = match direct::run(ctx.r, &ctx.dirs, job, progress) {
         Ok(i) => i,
         Err(DErr::Verify(failures)) => {
             let list = failures
@@ -132,9 +328,13 @@ fn install_direct(ctx: &Ctx, m: &mut Manifest, job: &Job) -> KResult {
                 ),
             });
         }
-        Err(DErr::Other(e)) => return Err(e.into()),
+        Err(DErr::Other(e)) => {
+            return Err(KErr::fail(format!("installing {} failed: {e:#}", job.name)));
+        }
     };
-    if !inst.overridden.is_empty() {
+    if inst.overridden.is_empty() {
+        step(ctx, &format!("Verified: {}", verified(job, &inst.team_id)));
+    } else {
         eprintln!("WARNING: verification failed and was overridden with -f:");
         for f in &inst.overridden {
             eprintln!("  - {f}");
@@ -165,8 +365,64 @@ fn install_direct(ctx: &Ctx, m: &mut Manifest, job: &Job) -> KResult {
     } else {
         format!("at {}", inst.path)
     };
-    say(ctx, &format!("installed {} {at}{team}", job.name));
+    say(ctx, &format!("    installed {} {at}{team}", job.name));
+    done.push(if job.upgrade {
+        Done::Upgraded(job.name.clone())
+    } else {
+        Done::Installed {
+            name: job.name.clone(),
+            undo: !inst.path.is_empty(), // a `.pkg` has its own uninstaller
+        }
+    });
+    if job.is_bare_program() {
+        offer_to_run(
+            ctx,
+            &job.name,
+            &std::path::Path::new(&inst.path).join(&job.name),
+        )?;
+    }
     Ok(())
+}
+
+/// What the checks that passed cover, by kind of download.
+fn verified(job: &Job, team: &str) -> String {
+    let mut checks = vec![];
+    if job.is_signed_kind() {
+        let name = crate::asset::file_name(&job.url).to_lowercase();
+        if !name.ends_with(".gguf") {
+            checks.push("signature".to_string());
+            checks.push("notarization".to_string());
+        }
+    }
+    if job.sha256.is_some() {
+        checks.push("published checksum".to_string());
+    }
+    if !team.is_empty() {
+        checks.push(format!("Team ID {team}"));
+    }
+    checks.join(", ")
+}
+
+/// A bare program is often an installer that changes other apps, so running it is its own question: asked only at a
+/// terminal, and never answered by `-y`.
+fn offer_to_run(ctx: &Ctx, name: &str, program: &std::path::Path) -> KResult {
+    let program = program.to_string_lossy().into_owned();
+    let question = format!(
+        "Run {name} now? It is an unsigned program and can change your Mac or other apps. [y/N] "
+    );
+    if !tty() || ctx.json || !ask(&question) {
+        say(
+            ctx,
+            &format!("{name} was not run. To run it yourself: {program}"),
+        );
+        return Ok(());
+    }
+    match ctx.r.run_live(std::slice::from_ref(&program))? {
+        0 => Ok(()),
+        code => Err(KErr::fail(format!(
+            "{name} is installed, but running it exited with {code}"
+        ))),
+    }
 }
 
 /// Record what the backend now reports: an App Store listing's name differs from the installed app's.
@@ -177,7 +433,7 @@ fn record_backend_install(
     name: &str,
     reference: &str,
     resolved_by: &str,
-) -> KResult {
+) -> KResult<String> {
     let found = backend::by_id(source).and_then(|b| {
         b.installed(ctx.r)
             .into_iter()
@@ -189,7 +445,7 @@ fn record_backend_install(
         .unwrap_or_default();
     let name = found.map_or_else(|| name.to_string(), |p| p.name);
     m.upsert(Entry {
-        name,
+        name: name.clone(),
         source: source.into(),
         version,
         reference: reference.into(),
@@ -198,7 +454,7 @@ fn record_backend_install(
         ..Default::default()
     });
     m.save()?;
-    Ok(())
+    Ok(name)
 }
 
 fn remove_direct(ctx: &Ctx, m: &mut Manifest, entry: &Entry, zap: bool) -> KResult {
@@ -210,6 +466,43 @@ fn remove_direct(ctx: &Ctx, m: &mut Manifest, entry: &Entry, zap: bool) -> KResu
             say(ctx, &format!("removed {g}"));
         }
     }
-    say(ctx, &format!("removed {}", entry.name));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_answer;
+
+    fn answer(keys: &str) -> (bool, String, usize) {
+        let mut input = std::io::Cursor::new(keys.as_bytes());
+        let mut out = vec![];
+        let yes = read_answer(&mut input, &mut out);
+        (
+            yes,
+            String::from_utf8(out).unwrap(),
+            input.position() as usize,
+        )
+    }
+
+    #[test]
+    fn one_key_answers_and_nothing_more_is_read() {
+        for (keys, yes) in [("y\n", true), ("Y", true), ("n", false), ("N", false)] {
+            let (got, _, read) = answer(keys);
+            assert_eq!((got, read), (yes, 1), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn escape_interrupts_and_end_of_input_are_no() {
+        for keys in ["\x1b", "\x03", "\x04", ""] {
+            assert!(!answer(keys).0, "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn other_keys_ask_again_and_return_is_not_an_answer() {
+        let (yes, out, read) = answer("x\ny");
+        assert!(yes && read == 3, "{out}");
+        assert_eq!(out.matches("Invalid input").count(), 2);
+    }
 }

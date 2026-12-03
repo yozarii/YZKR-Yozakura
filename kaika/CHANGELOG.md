@@ -7,6 +7,34 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **Browser extensions can be installed** into Zen and Firefox from Mozilla's store (checksum verified) and into Chrome
+  from the Web Store, by name or store address.
+
+- **Browser add-ons can be uninstalled.** Firefox and Zen extensions and Sine mods go to the Trash, with the browser
+  quit and reopened around it; for Chrome, Brave and Edge kaika opens the extension's page.
+
+- **Adoption everywhere.** Every command adopts first, apps in subfolders of the applications folders included, and
+  `kaika schedule on` also adopts in the background as things appear. One kaika changes the records at a time.
+
+- **Missing tools come along.** An install that needs Homebrew, Node, `uv`, `mas`, `cargo` or an editor asks for it and
+  puts it in the same plan.
+- **A grouped list.** On a terminal `kaika list` shows groups in columns and folds runtimes, libraries and add-ons;
+  `kaika list <group>` or `--all` opens them. Gemini picks the groups from the names. Long lines wrap with an indent.
+- **Everything is taken in**: existing packages (also `pip` and `cargo`), hand-copied programs, browser extensions and
+  Sine mods, and macOS's own apps (listed, never removed).
+
+- **Plugin-style queries and editor extensions** for VS Code, Cursor and Windsurf (`prettier vscode ext`); mod
+  managers such as `sine mod mgr`.
+- **Adoption.** Apps installed without kaika are recorded as soon as it sees them, so they can be uninstalled and,
+  where a cask, recipe or app feed exists, upgraded.
+- **First-run setup.** `kaika setup` installs what is missing (Homebrew with its Command Line Tools, Node, `mas`, `uv`)
+  from one plan, offers Python, and walks you through a free Gemini key with a test call. A Mac without Homebrew gets it
+  before its first install.
+- **Homebrew-style output.** `==>` headings for resolving, the numbered plan, each step and what was verified, with a
+  progress bar for downloads and a closing summary that says how to undo an install. `-q` and `--json` stay terse.
+- **One-key confirmations.** As in Homebrew, press `y` or `n`; no Return needed.
+- **Bare installer programs.** A GitHub release that ships a plain Mac executable (`sine-osx-arm64`) installs it after
+  checking the published checksum; running it is asked separately, never by `-y`. `kaika install sine` is built in.
 - **One front door.** `kaika install | uninstall | upgrade | update | list | search | info | outdated | doctor |
   cleanup | schedule | config`. It picks the backend (Homebrew formula or cask, npm, uv, the App Store through `mas`),
   always preferring curated sources over open registries, and shows the plan before it changes anything.

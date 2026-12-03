@@ -4,8 +4,11 @@
 //! registries, ties shown to the person (`decision::decide_backend`), plain-text guesses by `names`. Discovery of
 //! vendor downloads (`discovery`) is only for names no backend carries.
 
+use super::addons;
+use super::needs;
 use super::run::run_plan;
-use super::{Ctx, KErr, KResult};
+use super::store;
+use super::{Ctx, KErr, KResult, step};
 use crate::asset::file_name;
 use crate::backend::{self, Candidate};
 use crate::cli::Act;
@@ -15,6 +18,7 @@ use crate::discovery;
 use crate::names;
 use crate::outcome::Outcome;
 use crate::plan::{Action, Plan};
+use crate::plugin::{self, Extension, Kind, Query};
 use crate::recipe::{self, Asset};
 use crate::select::{self, Choice, Target};
 
@@ -25,26 +29,52 @@ enum Resolution {
         note: Option<String>,
     },
     Direct(Box<Job>, Option<String>),
+    Addon(Box<store::Install>),
 }
 
 pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
+    let one = plugin::joined(names).map(|q| vec![q]);
+    let names = one.as_deref().unwrap_or(names);
     let mut plan = Plan {
         title: format!("install {}", names.join(", ")),
         actions: vec![],
         warnings: vec![],
     };
+    let mut sources = vec![];
+    let (mut browsers, mut extensions) = (vec![], vec![]);
     for n in names {
+        step(ctx, &format!("Resolving \"{n}\""));
         let is_url = n.starts_with("https://") || n.starts_with("http://");
         let (resolution, explicit_source) = if is_url {
-            (from_url(ctx, n, act)?, false)
+            match store::from_url(ctx, n) {
+                Some(found) => (Resolution::Addon(Box::new(found?)), true),
+                None => (from_url(ctx, n, act)?, false),
+            }
+        } else if let Some(q) = plugin::parse(n).filter(|_| !n.contains(':')) {
+            (resolve_plugin(ctx, &q, act)?, false)
         } else {
             let t = select::parse_target(n).map_err(KErr::usage)?;
             let explicit = t.source.is_some();
             (resolve_install(ctx, &t, act)?, explicit)
         };
-        add_to_plan(&mut plan, resolution, explicit_source)?;
+        if let Resolution::Backend { cand, .. } = &resolution {
+            sources.push(cand.source.clone());
+        }
+        match resolution {
+            Resolution::Addon(a) => {
+                plan.warnings.push(a.note);
+                browsers.push(a.browser);
+                extensions.push(a.action);
+            }
+            other => add_to_plan(&mut plan, other, explicit_source)?,
+        }
     }
-    run_plan(ctx, plan, act)
+    needs::add(ctx, &mut plan, &sources, act)?;
+    if !extensions.is_empty() {
+        addons::plan_around(ctx, &mut plan, &browsers, extensions);
+    }
+    run_plan(ctx, plan, act)?;
+    Ok(())
 }
 
 fn add_to_plan(plan: &mut Plan, resolution: Resolution, explicit_source: bool) -> KResult {
@@ -67,6 +97,9 @@ fn add_to_plan(plan: &mut Plan, resolution: Resolution, explicit_source: bool) -
             });
             plan.warnings
                 .extend(note.map(|n| format!("{}: {n}", cand.name)));
+        }
+        Resolution::Addon(_) => {
+            return Err(KErr::fail("extensions are planned with their browser"));
         }
         Resolution::Direct(job, note) => {
             plan.warnings
@@ -115,17 +148,27 @@ fn resolve_explicit(
     src: &str,
     act: Act,
 ) -> KResult<Resolution> {
+    if crate::browser::is_source(src) {
+        return Ok(Resolution::Addon(Box::new(store::named(
+            ctx, src, &t.name, act,
+        )?)));
+    }
     if src == "direct" {
         return Ok(Resolution::Direct(
             Box::new(direct_job_for(ctx, &t.name, act)?),
             None,
         ));
     }
-    let b = backends
-        .iter()
-        .find(|b| b.id() == src)
-        .ok_or_else(|| KErr::fail(format!("{src} is not available on this machine")))?;
+    let here = backends.iter().find(|b| b.id() == src);
+    if here.is_none() && !needs::can_get(src) {
+        return Err(KErr::fail(format!(
+            "{src} is not available on this machine"
+        )));
+    }
     let cand = if src == "mas" && !t.name.bytes().all(|c| c.is_ascii_digit()) {
+        let b = here.ok_or_else(|| {
+            KErr::fail("searching the App Store needs mas: run `kaika install brew:mas` first, or give the app's number")
+        })?;
         select::exact(&t.name, &b.search(ctx.r, &t.name), &ctx.cfg.order())
             .into_iter()
             .next()
@@ -279,6 +322,146 @@ fn resolution_for(ctx: &Ctx, c: Candidate, note: Option<String>, act: Act) -> KR
     } else {
         Ok(Resolution::Backend { cand: c, note })
     }
+}
+
+// ---------- plugin-style queries ----------
+
+fn resolve_plugin(ctx: &Ctx, q: &Query, act: Act) -> KResult<Resolution> {
+    let not_yet = |what: &str| {
+        Err(KErr::fail(format!(
+            "installing {what} is not built yet; nothing changed"
+        )))
+    };
+    match (q.kind, q.host) {
+        // A mod manager is a program of its own: a recipe, or its project's release.
+        (Kind::ModManager, _) => {
+            let t = Target {
+                source: None,
+                name: q.product.clone(),
+            };
+            match recipe::find(&ctx.dirs, &t.name) {
+                Some(_) => Ok(Resolution::Direct(
+                    Box::new(direct_job_for(ctx, &t.name, act)?),
+                    None,
+                )),
+                None => discover(ctx, &t.name, act),
+            }
+        }
+        (Kind::Mcp, _) => not_yet("MCP servers"),
+        (Kind::Skill, _) | (_, Some(plugin::Host::Claude)) => not_yet("AI skills and plugins"),
+        (_, Some(h)) if h.editor().is_none() => Ok(Resolution::Addon(Box::new(store::from_query(
+            ctx, q, h, act,
+        )?))),
+        (_, host) => resolve_extension(ctx, q, host.and_then(plugin::Host::editor), act),
+    }
+}
+
+/// The editor named, or the only one installed; with none at all, VS Code, which the plan then brings along.
+fn pick_editor(ctx: &Ctx, named: Option<&str>) -> KResult<&'static str> {
+    let all = crate::backend::editor::EDITORS;
+    let here: Vec<&str> = all
+        .iter()
+        .filter(|e| ctx.r.exists(e.tool))
+        .map(|e| e.id)
+        .collect();
+    let id = match (named, here.as_slice()) {
+        (Some(n), _) => n,
+        (None, []) => "vscode",
+        (None, [one]) => one,
+        (None, several) => {
+            return Err(KErr::fail(format!(
+                "several editors are installed ({}); say which one in the query; nothing changed",
+                several.join(", ")
+            )));
+        }
+    };
+    let editor = all
+        .iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| KErr::fail("unknown editor"))?;
+    // The app can be there without its command: installing it again would not help.
+    let app = match editor.id {
+        "vscode" => "Visual Studio Code.app",
+        "cursor" => "Cursor.app",
+        _ => "Windsurf.app",
+    };
+    if !ctx.r.exists(editor.tool) && ctx.dirs.apps.join(app).exists() {
+        return Err(KErr::fail(format!(
+            "{app} is installed but its `{}` command is not on PATH: open it, run \"Shell Command: Install '{}' command in PATH\" from the command palette, then try again; nothing changed",
+            editor.tool, editor.tool
+        )));
+    }
+    Ok(editor.id)
+}
+
+fn resolve_extension(ctx: &Ctx, q: &Query, named: Option<&str>, act: Act) -> KResult<Resolution> {
+    let editor = pick_editor(ctx, named)?;
+    let found = plugin::search(ctx.r, editor, &q.product)?;
+    if found.is_empty() {
+        return Err(KErr::fail(format!(
+            "the {editor} registry has nothing for '{}'; nothing changed",
+            q.product
+        )));
+    }
+    let (chosen, how, sure) = match plugin::obvious(&q.product, &found) {
+        Some(e) => (e.clone(), "the clear match by name".to_string(), true),
+        None => {
+            let (e, how) = ask_decider(ctx, editor, q, &found)?;
+            (e, how, false)
+        }
+    };
+    if !sure && act.yes {
+        return Err(KErr::fail(format!(
+            "'{}' was matched to {} by judgement ({how}), which -y would install unseen; nothing was installed. Run without -y to confirm, or: kaika install {editor}:{}",
+            q.product, chosen.id, chosen.id
+        )));
+    }
+    let note = format!("{how}: {}", chosen.describe());
+    Ok(Resolution::Backend {
+        cand: Candidate {
+            source: editor.into(),
+            name: chosen.id.clone(),
+            reference: chosen.id,
+            desc: chosen.title,
+        },
+        note: Some(note),
+    })
+}
+
+/// Several results could be meant: the decider chooses among them, or the person does.
+pub(super) fn ask_decider(
+    ctx: &Ctx,
+    editor: &str,
+    q: &Query,
+    found: &[Extension],
+) -> KResult<(Extension, String)> {
+    let cands = found
+        .iter()
+        .take(decision::MAX_CANDIDATES)
+        .map(|e| decision::Cand::new(e.id.clone(), e.describe()))
+        .collect();
+    let why =
+        match decision::decide(ctx.decider, decision::Task::Extension, &q.product, cands).outcome {
+            Outcome::Picked(p) => match found.iter().find(|e| e.id == p.id) {
+                Some(e) => return Ok((e.clone(), p.how)),
+                None => "the decider named no result".into(),
+            },
+            Outcome::Unsure(why) => why,
+        };
+    let list: String = found
+        .iter()
+        .take(5)
+        .map(|e| {
+            format!(
+                "\n  kaika install {editor}:{}   ({} downloads)",
+                e.id, e.downloads
+            )
+        })
+        .collect();
+    Err(KErr::fail(format!(
+        "not sure which extension '{}' means ({why}); nothing changed. Pick one:{list}",
+        q.product
+    )))
 }
 
 // ---------- vendor downloads ----------

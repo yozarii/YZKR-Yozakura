@@ -1,9 +1,12 @@
-//! `kaika uninstall`: remove packages through their own backend, or move a vendor download to the Trash.
+//! `kaika uninstall`: remove packages through their own backend, or move a vendor download or browser add-on to the
+//! Trash.
 
+use super::addons;
 use super::rows::find_installed;
 use super::run::run_plan;
 use super::{Ctx, KErr, KResult};
 use crate::backend;
+use crate::browser;
 use crate::cli::Act;
 use crate::manifest::Manifest;
 use crate::plan::{Action, Plan};
@@ -15,6 +18,8 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
         actions: vec![],
         warnings: vec![],
     };
+    let mut addons_found = vec![];
+    let mut by_hand = vec![];
     for n in names {
         let row = find_installed(ctx, n)?;
         match row.source.as_str() {
@@ -23,6 +28,25 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
                     "{} is managed by hand; kaika only lists it",
                     row.name
                 )));
+            }
+            "system" => {
+                return Err(KErr::fail(format!(
+                    "{} is part of macOS or of another app and is not removed on its own",
+                    row.name
+                )));
+            }
+            src if browser::is_source(src) => {
+                let places = browser::places(&ctx.dirs.home, src, &row.reference);
+                if places.is_empty() {
+                    by_hand.push(row);
+                } else {
+                    addons_found.push(Action::RemoveAddon {
+                        source: src.into(),
+                        id: row.reference,
+                        name: row.name,
+                        places,
+                    });
+                }
             }
             "direct" => {
                 let entry = m
@@ -50,5 +74,21 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
             }
         }
     }
-    run_plan(ctx, plan, act)
+    let browsers: Vec<&str> = addons_found
+        .iter()
+        .filter_map(|a| match a {
+            Action::RemoveAddon { places, .. } => Some(places),
+            _ => None,
+        })
+        .flatten()
+        .map(|p| p.browser)
+        .collect();
+    addons::plan_around(ctx, &mut plan, &browsers, addons_found);
+    if !plan.is_empty() && !run_plan(ctx, plan, act)? && !act.dry_run {
+        return Ok(());
+    }
+    for row in by_hand {
+        addons::in_browser(ctx, &row.source, &row.name, &row.reference, act)?;
+    }
+    Ok(())
 }

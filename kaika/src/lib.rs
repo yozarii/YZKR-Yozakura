@@ -14,9 +14,11 @@
 //! | decisions | `decision` (rules around the decider), `gemini` (the hosted decider and flash), `model` (the local fallback), `auto` (which one), `outcome` |
 //! | state and plumbing | `manifest`, `paths`, `plan`, `net` (the only place that fetches), `runner` (every external tool) |
 
+pub mod addon_store;
 pub mod asset;
 pub mod auto;
 pub mod backend;
+pub mod browser;
 pub mod cli;
 pub mod commands;
 pub mod config;
@@ -24,6 +26,7 @@ pub mod decision;
 pub mod direct;
 pub mod discovery;
 pub mod gemini;
+pub mod groups;
 pub mod html;
 pub mod links;
 pub mod manifest;
@@ -33,9 +36,11 @@ pub mod net;
 pub mod outcome;
 pub mod paths;
 pub mod plan;
+pub mod plugin;
 pub mod quarantine;
 pub mod recipe;
 pub mod render;
 pub mod runner;
 pub mod select;
+pub mod ui;
 pub mod verify;

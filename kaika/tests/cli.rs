@@ -184,7 +184,7 @@ fn a_failing_backend_surfaces_and_is_not_recorded() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("failed"));
-    assert!(s.manifest().is_empty());
+    assert!(!s.manifest().contains("backend lookup"), "{}", s.manifest());
 }
 
 #[test]
@@ -210,10 +210,10 @@ fn a_name_that_looks_like_an_option_is_a_usage_error_and_reaches_no_backend() {
 fn a_bad_source_prefix_is_a_usage_error() {
     sandbox()
         .cmd()
-        .args(["install", "pip:requests", "-n"])
+        .args(["install", "gem:requests", "-n"])
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("unknown source 'pip'"));
+        .stderr(predicate::str::contains("unknown source 'gem'"));
 }
 
 #[test]
@@ -372,6 +372,7 @@ fn upgrade_all_asks_every_available_backend() {
 fn a_backend_that_is_not_installed_is_skipped() {
     let s = Sandbox::new();
     s.stub("brew", 0, Match::Exact);
+    s.stub("curl", 0, Match::Any); // the connectivity probe must not reach the real network
     s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
     assert!(!s.calls().contains("npm") && s.calls().contains("brew upgrade"));
 }
@@ -2706,4 +2707,1028 @@ fn yes_never_confirms_a_guess_at_a_typo_but_a_plan_can_and_a_word_match_may_proc
         ));
     s.cmd().args(["install", "chrome", "-y"]).assert().success();
     assert!(s.calls().contains("brew install --cask google-chrome"));
+}
+
+// ---------- bare programs in GitHub releases (installers such as Sine's) ----------
+
+/// A release shaped like Sine's: an archive that names no system next to bare per-system programs. The Mac program is
+/// a copy of kaika itself, so running it is harmless and recognisable.
+fn bare_release(s: &Sandbox, checksum: bool) -> std::path::PathBuf {
+    s.recipe("tool.toml", "name = \"tool\"\ngithub = \"o/tool\"\n");
+    let bin = s.root.path().join("tool-osx-arm64");
+    std::fs::copy(env!("CARGO_BIN_EXE_kaika"), &bin).unwrap();
+    let api = s.root.path().join("api");
+    let f = api.join("repos/o/tool/releases/latest");
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    let mut asset =
+        serde_json::json!({"name": "tool-osx-arm64", "browser_download_url": Sandbox::url(&bin)});
+    if checksum {
+        asset["digest"] = format!("sha256:{}", kaika::verify::sha256_file(&bin).unwrap()).into();
+    }
+    let body = serde_json::json!({
+        "tag_name": "v2.3.3",
+        "assets": [
+            {"name": "engine.zip", "browser_download_url": "file:///nonexistent/engine.zip"},
+            {"name": "tool-linux-arm64", "browser_download_url": "file:///nonexistent/linux"},
+            asset
+        ]
+    });
+    std::fs::write(&f, body.to_string()).unwrap();
+    api
+}
+
+const RAN: &str = "The universal package manager";
+
+#[test]
+fn a_bare_program_is_installed_but_never_run_by_yes_alone() {
+    let s = sandbox();
+    let api = bare_release(&s, true);
+    s.cmd()
+        .env("KAIKA_GITHUB_API", Sandbox::url(&api))
+        .args(["install", "direct:tool", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("only the published checksum")
+                .and(predicate::str::contains("not run"))
+                .and(predicate::str::contains(RAN).not()),
+        );
+    let link = s.data().join("bin/tool");
+    assert!(link.exists(), "{}", s.manifest());
+    use std::os::unix::fs::PermissionsExt;
+    assert!(std::fs::metadata(&link).unwrap().permissions().mode() & 0o111 != 0);
+    s.cmd().args(["uninstall", "tool", "-y"]).assert().success();
+    assert!(!link.exists());
+}
+
+#[test]
+fn a_bare_program_runs_only_after_its_own_yes() {
+    for (answer, ran) in [("n\n", false), ("", false), ("y\n", true)] {
+        let s = sandbox();
+        let api = bare_release(&s, true);
+        let out = s
+            .cmd()
+            .env("KAIKA_GITHUB_API", Sandbox::url(&api))
+            .env("KAIKA_ASSUME_TTY", "1")
+            .args(["install", "direct:tool", "-y"])
+            .write_stdin(answer)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(text.contains("Run tool now?"), "{text}");
+        assert_eq!(text.contains(RAN), ran, "{answer:?}: {text}");
+        assert!(s.data().join("bin/tool").exists());
+    }
+}
+
+#[test]
+fn a_bare_program_without_a_checksum_is_refused() {
+    let s = sandbox();
+    let api = bare_release(&s, false);
+    s.cmd()
+        .env("KAIKA_GITHUB_API", Sandbox::url(&api))
+        .args(["install", "direct:tool", "-y"])
+        .assert()
+        .code(3);
+    assert!(!s.data().join("bin/tool").exists());
+}
+
+// ---------- Homebrew-style output ----------
+
+#[test]
+fn an_install_shows_each_step_and_ends_with_how_to_undo_it() {
+    let s = sandbox();
+    with_ripgrep(&s);
+    s.cmd()
+        .args(["install", "ripgrep", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("==> Resolving \"ripgrep\"\n")
+                .and(predicate::str::contains("==> Plan: install ripgrep\n    1. run: brew install ripgrep\n    2. record brew:ripgrep"))
+                .and(predicate::str::contains("==> Running brew install ripgrep\n"))
+                .and(predicate::str::contains(
+                    "==> Summary: installed ripgrep. Undo: kaika uninstall ripgrep\n",
+                )),
+        );
+    s.cmd()
+        .args(["uninstall", "ripgrep", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("==> Summary: removed ripgrep\n"));
+}
+
+#[test]
+fn quiet_and_json_print_no_steps() {
+    for flag in ["-q", "--json"] {
+        let s = sandbox();
+        with_ripgrep(&s);
+        s.cmd()
+            .args(["install", "ripgrep", "-y", flag])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("==>").not());
+    }
+}
+
+#[test]
+fn a_vendor_download_says_what_was_verified_only_when_it_was() {
+    let s = sandbox();
+    fixture_recipe(&s, "");
+    s.cmd()
+        .args(["install", "direct:fixture", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("==> Downloading and verifying fixture")
+                .and(predicate::str::contains(
+                    "==> Verified: signature, notarization, Team ID ABCDE12345",
+                ))
+                .and(predicate::str::contains("Undo: kaika uninstall fixture")),
+        );
+    let s = sandbox();
+    fixture_recipe(&s, "team_id = \"ZZZZZZZZZZ\"\n");
+    s.cmd()
+        .args(["install", "direct:fixture", "-y", "-f"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Verified").not());
+}
+
+#[test]
+fn a_failure_names_the_step_and_what_was_already_done() {
+    let s = sandbox();
+    with_ripgrep(&s);
+    fixture_recipe(&s, "team_id = \"ZZZZZZZZZZ\"\n");
+    s.cmd()
+        .args(["install", "ripgrep", "direct:fixture", "-y"])
+        .assert()
+        .code(3)
+        .stderr(
+            predicate::str::contains("verification failed for fixture").and(
+                predicate::str::contains("already done before this: installed ripgrep"),
+            ),
+        );
+}
+
+// ---------- first-run setup ----------
+
+const BREW_INSTALLER: &str = "Homebrew/install/HEAD/install.sh";
+
+/// A Mac with nothing: no brew, mas or uv. The stand-in installer (`bash -c ...`) puts a stand-in brew where
+/// Homebrew would, which kaika must then find although it is not on PATH.
+fn fresh_mac() -> Sandbox {
+    let s = sandbox();
+    for t in ["brew", "mas", "uv"] {
+        std::fs::remove_file(s.stubs.join(t)).unwrap();
+    }
+    let bin = s.root.path().join("brew/bin");
+    s.custom_stub(
+        "bash",
+        &format!(
+            "mkdir -p {b} && printf '#!/bin/sh\\necho \"brew $*\" >> \"$KAIKA_STUB_LOG\"\\n' > {b}/brew && chmod +x {b}/brew",
+            b = bin.display()
+        ),
+    );
+    s
+}
+
+#[test]
+fn setup_shows_one_plan_with_the_literal_homebrew_command_and_changes_nothing_with_n() {
+    let s = fresh_mac();
+    s.cmd().args(["setup", "-n"]).assert().success().stdout(
+        predicate::str::contains(BREW_INSTALLER)
+            .and(predicate::str::contains("(needs administrator rights)"))
+            .and(predicate::str::contains("brew install node mas uv")),
+    );
+    assert!(!s.calls().contains("bash -c"), "{}", s.calls());
+    assert!(!s.calls().contains("security"), "{}", s.calls());
+}
+
+#[test]
+fn setup_without_a_terminal_or_yes_exits_4() {
+    let s = fresh_mac();
+    s.cmd().arg("setup").assert().code(4);
+    assert!(!s.calls().contains("bash -c"));
+}
+
+#[test]
+fn setup_installs_homebrew_then_the_missing_tools_and_records_them() {
+    let s = fresh_mac();
+    s.cmd()
+        .args(["setup", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Undo: kaika uninstall node mas uv",
+        ));
+    let c = s.calls();
+    assert!(
+        c.contains("bash -c") && c.contains("brew install node mas uv"),
+        "{c}"
+    );
+    assert!(
+        !c.contains("python"),
+        "-y never answers the Python question: {c}"
+    );
+    assert!(s.manifest().contains("name = \"uv\""));
+}
+
+#[test]
+fn setup_with_every_tool_present_installs_nothing() {
+    let s = sandbox();
+    s.stub("node", 0, Match::Exact);
+    s.cmd()
+        .args(["setup", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("==> Tools: all present"));
+    assert!(!s.calls().contains("brew install"));
+}
+
+#[test]
+fn setup_at_a_terminal_asks_for_python_then_guides_the_key_and_tests_it() {
+    let s = sandbox();
+    s.stub("node", 0, Match::Exact);
+    s.stub("security", 0, Match::Exact);
+    s.reply(
+        "security find-generic-password -a kaika -s kaika-gemini-api-key -w",
+        "k\n",
+    );
+    s.custom_stub(
+        "curl",
+        "case \"$*\" in *-K*) cat >/dev/null; echo '{\"answers\":{\"q\":{\"probabilities\":{\"a\":0.9,\"b\":0.05,\"none\":0.05}}}}' ;; esac",
+    );
+    s.cmd()
+        .env("KAIKA_ASSUME_TTY", "1")
+        .arg("setup")
+        .write_stdin("yy")
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("click \"Create API key\"")
+                .and(predicate::str::contains("==> Gemini key: ready")),
+        );
+    let c = s.calls();
+    assert!(c.contains("uv python install"), "{c}");
+    assert!(
+        c.contains("open https://aistudio.google.com/api-keys"),
+        "{c}"
+    );
+}
+
+#[test]
+fn the_first_install_on_a_mac_without_homebrew_runs_setup_after_asking() {
+    let s = fresh_mac();
+    s.cmd().args(["install", "jq", "-y"]).assert().code(4);
+    assert!(
+        !s.calls().contains("bash -c"),
+        "-y does not consent to Homebrew"
+    );
+    let s = fresh_mac();
+    let out = s
+        .cmd()
+        .env("KAIKA_ASSUME_TTY", "1")
+        .args(["install", "jq"])
+        .write_stdin("ynn")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains("First run"), "{text}");
+    assert!(s.calls().contains("bash -c"), "{}", s.calls());
+}
+
+// ---------- adopting what was installed without kaika ----------
+
+/// An app someone dragged into the applications folder.
+fn outside_app(s: &Sandbox, name: &str, bundle_id: &str, extra: &str) -> std::path::PathBuf {
+    let app = s.apps.join(format!("{name}.app"));
+    std::fs::create_dir_all(app.join("Contents")).unwrap();
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        format!(
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{bundle_id}</string>\
+             <key>CFBundleShortVersionString</key><string>1.0</string>{extra}</dict></plist>"
+        ),
+    )
+    .unwrap();
+    app
+}
+
+#[test]
+fn an_outside_app_is_adopted_on_sight_and_can_be_uninstalled() {
+    let s = sandbox();
+    let app = outside_app(&s, "Wall Paper", "x.Wallpaper", "");
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("==> Adopted Wall Paper"));
+    let m = s.manifest();
+    assert!(
+        m.contains("name = \"Wall Paper\"")
+            && m.contains("resolved_by = \"adopted\"")
+            && m.contains("version = \"1.0\"")
+            && m.contains("team_id = \"ABCDE12345\""),
+        "{m}"
+    );
+    // Only once, and nothing about the app changed.
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Adopted").not());
+    assert!(app.exists());
+    s.cmd().args(["outdated"]).assert().success();
+    s.cmd()
+        .args(["upgrade", "Wall Paper", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("no update source"));
+    s.cmd()
+        .args(["uninstall", "Wall Paper", "-y"])
+        .assert()
+        .success();
+    assert!(!app.exists() && s.home.join(".Trash/Wall Paper.app").exists());
+}
+
+#[test]
+fn apples_own_apps_and_adoption_switched_off_are_left_alone() {
+    let s = sandbox();
+    outside_app(&s, "Safari", "com.apple.Safari", "");
+    s.cmd().arg("list").assert().success();
+    assert!(
+        s.manifest().contains("source = \"system\""),
+        "{}",
+        s.manifest()
+    );
+    s.cmd()
+        .args(["uninstall", "Safari", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("part of macOS"));
+    std::fs::remove_dir_all(s.apps.join("Safari.app")).unwrap();
+    s.cmd().arg("list").assert().success();
+    assert!(!s.manifest().contains("Safari"), "{}", s.manifest());
+    outside_app(&s, "Other", "x.other", "");
+    s.cmd()
+        .args(["config", "set", "adopt", "off"])
+        .assert()
+        .success();
+    s.cmd().arg("list").assert().success();
+    assert!(!s.manifest().contains("Other"), "{}", s.manifest());
+}
+
+#[test]
+fn a_dry_run_adopts_nothing() {
+    let s = sandbox();
+    outside_app(&s, "Other", "x.other", "");
+    s.cmd().args(["upgrade", "--all", "-n"]).assert().success();
+    assert!(s.manifest().is_empty(), "{}", s.manifest());
+}
+
+#[test]
+fn an_adopted_app_that_a_cask_carries_is_handed_to_homebrew_on_upgrade() {
+    let s = sandbox();
+    let app = outside_app(&s, "Claude", "com.anthropic.claude", "");
+    // A same-named cask for another product must not match.
+    outside_app(&s, "Gemini", "com.google.GeminiMacOS", "");
+    s.reply(
+        "brew info --cask --json=v2 claude",
+        r#"{"casks":[{"token":"claude","artifacts":[{"app":["Claude.app"]}]}]}"#,
+    )
+    .reply(
+        "brew info --cask --json=v2 gemini",
+        r#"{"casks":[{"token":"gemini","artifacts":[{"app":["Gemini 2.app"]}]}]}"#,
+    );
+    s.cmd().arg("list").assert().success();
+    let m = s.manifest();
+    assert!(m.contains("update_source = \"cask:claude\""), "{m}");
+    assert!(!m.contains("cask:gemini"), "{m}");
+    assert!(
+        !s.calls().contains("--adopt"),
+        "listing changes nothing in Homebrew"
+    );
+    s.cmd()
+        .args(["upgrade", "Claude", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Undo").not());
+    let c = s.calls();
+    assert!(
+        c.contains("brew install --cask --adopt claude")
+            && c.contains("brew upgrade --cask claude"),
+        "{c}"
+    );
+    assert!(
+        s.manifest().contains("source = \"cask\""),
+        "{}",
+        s.manifest()
+    );
+    assert!(app.exists());
+}
+
+#[test]
+fn an_adopted_app_with_an_update_feed_is_checked_against_it() {
+    let s = sandbox();
+    outside_app(
+        &s,
+        "Feedy",
+        "x.feedy",
+        "<key>SUFeedURL</key><string>https://feedy.example/appcast.xml</string>",
+    );
+    s.cmd().arg("list").assert().success();
+    assert!(
+        s.manifest()
+            .contains("update_source = \"appcast:https://feedy.example/appcast.xml\"")
+    );
+    let recipe = std::fs::read_to_string(s.config_dir().join("recipes/Feedy.toml")).unwrap();
+    assert!(
+        recipe.contains("appcast = ") && recipe.contains("Feedy.app"),
+        "{recipe}"
+    );
+}
+
+#[test]
+fn an_adopted_app_deleted_by_hand_is_forgotten() {
+    let s = sandbox();
+    let app = outside_app(&s, "Gone", "x.gone", "");
+    s.cmd().arg("list").assert().success();
+    std::fs::remove_dir_all(app).unwrap();
+    s.cmd().arg("list").assert().success();
+    assert!(!s.manifest().contains("Gone"), "{}", s.manifest());
+}
+
+// ---------- plugin-style queries ----------
+
+fn with_vscode(s: &Sandbox, results: &str) {
+    s.stub("code", 0, Match::Exact);
+    s.custom_stub(
+        "curl",
+        &format!("case \"$*\" in *extensionquery*) printf '%s' '{results}' ;; esac"),
+    );
+}
+
+const PRETTIER: &str = r#"{"results":[{"extensions":[{"publisher":{"publisherName":"esbenp","isDomainVerified":true},"extensionName":"prettier-vscode","displayName":"Prettier - Code formatter","statistics":[{"statisticName":"install","value":70000000}]},{"publisher":{"publisherName":"rvest","isDomainVerified":false},"extensionName":"vs-code-prettier-eslint","displayName":"Prettier ESLint","statistics":[{"statisticName":"install","value":4000000}]}]}]}"#;
+
+#[test]
+fn a_plugin_query_finds_the_editor_extension_and_installs_it() {
+    let s = sandbox();
+    with_vscode(&s, PRETTIER);
+    s.cmd()
+        .args(["install", "prettier vscode ext", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "code --install-extension esbenp.prettier-vscode",
+        ));
+    assert!(
+        s.calls()
+            .contains("code --install-extension esbenp.prettier-vscode")
+    );
+    assert!(
+        s.manifest().contains("source = \"vscode\""),
+        "{}",
+        s.manifest()
+    );
+}
+
+#[test]
+fn a_vague_extension_name_lists_the_choices_and_installs_nothing() {
+    let s = sandbox();
+    with_vscode(&s, PRETTIER);
+    s.cmd()
+        .args(["install", "formatter extension", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "kaika install vscode:esbenp.prettier-vscode",
+        ));
+    assert!(!s.calls().contains("--install-extension"));
+}
+
+#[test]
+fn an_editor_extension_can_be_named_listed_and_removed() {
+    let s = sandbox();
+    s.stub("code", 0, Match::Exact);
+    s.reply(
+        "code --list-extensions --show-versions",
+        "ms-python.python@1.2.3\n",
+    );
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ms-python.python"));
+    s.cmd()
+        .args(["uninstall", "ms-python.python", "-y"])
+        .assert()
+        .success();
+    assert!(
+        s.calls()
+            .contains("code --uninstall-extension ms-python.python")
+    );
+    s.cmd()
+        .args(["install", "vscode:ms-python.python", "-n"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "code --install-extension ms-python.python",
+        ));
+}
+
+#[test]
+fn unquoted_sine_mod_mgr_is_read_as_one_query() {
+    let s = sandbox();
+    let api = bare_release(&s, true);
+    s.recipe("sine.toml", "name = \"sine\"\ngithub = \"o/tool\"\n");
+    s.cmd()
+        .env("KAIKA_GITHUB_API", Sandbox::url(&api))
+        .args(["install", "sine", "mod", "mgr", "-n"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("==> Resolving \"sine mod mgr\"")
+                .and(predicate::str::contains("==> Plan: install sine mod mgr\n"))
+                .and(predicate::str::contains("download and install sine v2.3.3")),
+        );
+}
+
+#[test]
+fn plugin_kinds_that_are_not_built_yet_say_so_and_change_nothing() {
+    let s = sandbox();
+    s.cmd()
+        .args(["install", "gmail claude code mcp", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("not built yet"));
+}
+
+#[test]
+fn packages_hand_copied_programs_and_browser_add_ons_are_all_taken_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = sandbox();
+    s.reply("brew leaves", "jq\n")
+        .reply("brew list --formula --versions", "jq 1.7\n");
+    let bin = s.root.path().join("localbin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("handy"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(bin.join("handy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let profile = s
+        .home
+        .join("Library/Application Support/zen/Profiles/p.default");
+    std::fs::create_dir_all(profile.join("chrome/sine-mods")).unwrap();
+    std::fs::write(
+        profile.join("extensions.json"),
+        r#"{"addons":[{"id":"ub@x","location":"app-profile","version":"1","defaultLocale":{"name":"uBO Lite"}},{"id":"b@x","location":"app-builtin"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        profile.join("chrome/sine-mods/mods.json"),
+        r#"{"Nebula":{"name":"Nebula","version":"3"}}"#,
+    )
+    .unwrap();
+    s.cmd().arg("list").assert().success().stdout(
+        predicate::str::contains("uBO Lite")
+            .and(predicate::str::contains("Nebula"))
+            .and(predicate::str::contains("handy")),
+    );
+    let m = s.manifest();
+    assert!(
+        m.contains("name = \"jq\"") && m.contains("name = \"handy\""),
+        "{m}"
+    );
+    // Without a file in the profile there is nothing kaika may move: the browser has to do it.
+    s.cmd()
+        .args(["uninstall", "uBO Lite", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("about:addons"));
+    s.cmd()
+        .args(["uninstall", "handy", "-y"])
+        .assert()
+        .success();
+    assert!(!bin.join("handy").exists() && s.home.join(".Trash/handy").exists());
+    // A package removed behind kaika's back is forgotten.
+    s.reply("brew leaves", "")
+        .reply("brew list --formula --versions", "");
+    s.cmd().arg("list").assert().success();
+    assert!(!s.manifest().contains("name = \"jq\""), "{}", s.manifest());
+}
+
+#[test]
+fn on_a_terminal_the_list_is_grouped_by_gemini_and_folds_the_clutter() {
+    let s = sandbox();
+    s.reply("brew leaves", "node\nripgrep\n")
+        .reply("brew list --formula --versions", "node 26\nripgrep 14\n");
+    let answer = serde_json::json!({"candidates":[{"content":{"parts":[{"text": serde_json::json!([
+        {"item":"brew:node","group":"Runtimes & package managers"},
+        {"item":"brew:ripgrep","group":"Developer tools"}]).to_string()}]}}]});
+    s.custom_stub(
+        "curl",
+        &format!("case \"$*\" in *-K*) cat >/dev/null; printf '%s' '{answer}' ;; esac"),
+    );
+    let run = |args: &[&str]| {
+        s.cmd()
+            .env("COLUMNS", "80")
+            .env("KAIKA_MODELS", "on")
+            .env("GEMINI_API_KEY", "k")
+            .args(args.to_vec())
+            .assert()
+            .success()
+    };
+    run(&["list"]).stdout(
+        predicate::str::contains("==> Developer tools (1)\nripgrep")
+            .and(predicate::str::contains("Runtimes & package managers (1)"))
+            .and(predicate::str::contains("node\n").not()),
+    );
+    run(&["list", "runtimes"])
+        .stdout(predicate::str::contains("node").and(predicate::str::contains("26")));
+    // Remembered: asked only once.
+    assert_eq!(s.calls().matches("-K -").count(), 1, "{}", s.calls());
+}
+
+#[test]
+fn a_missing_tool_is_put_into_the_same_plan() {
+    let s = sandbox();
+    std::fs::remove_file(s.stubs.join("npm")).unwrap();
+    s.cmd()
+        .args(["install", "npm:cowsay", "-n"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::is_match("(?s)run: brew install node.*run: npm install -g cowsay")
+                .unwrap()
+                .and(predicate::str::contains("needs Node")),
+        );
+}
+
+#[test]
+fn at_a_terminal_the_missing_tool_is_asked_for_and_no_means_nothing_happens() {
+    let s = sandbox();
+    std::fs::remove_file(s.stubs.join("npm")).unwrap();
+    s.cmd()
+        .env("KAIKA_ASSUME_TTY", "1")
+        .args(["install", "npm:cowsay"])
+        .write_stdin("n")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("Install it too?"));
+    assert!(!s.calls().contains("brew install"), "{}", s.calls());
+}
+
+#[test]
+fn an_editor_that_is_missing_comes_along_with_its_extension() {
+    let s = sandbox();
+    s.cmd()
+        .args(["install", "vscode:eamodio.gitlens", "-n"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::is_match(
+                "(?s)run: brew install --cask visual-studio-code.*run: code --install-extension eamodio.gitlens",
+            )
+            .unwrap(),
+        );
+}
+
+#[test]
+fn long_lines_wrap_under_their_text_when_the_width_is_known() {
+    let s = sandbox();
+    let out = s
+        .cmd()
+        .env("COLUMNS", "50")
+        .args(["install", "npm:a-rather-long-package-name-here", "-n"])
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    assert!(text.lines().all(|l| l.chars().count() <= 50), "{text}");
+    assert!(text.contains("\n       "), "{text}");
+}
+
+#[test]
+fn long_names_in_an_opened_group_keep_their_columns_apart_and_fit() {
+    let s = sandbox();
+    let name = "a-formula-with-a-remarkably-long-name-indeed";
+    s.reply("brew leaves", &format!("{name}\n"))
+        .reply("brew list --formula --versions", &format!("{name} 1.0\n"));
+    let out = s
+        .cmd()
+        .env("COLUMNS", "50")
+        .args(["list", "developer"])
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    let row = text.lines().find(|l| l.starts_with("brew")).unwrap();
+    assert!(
+        row.chars().count() <= 50 && row.contains("… ") && row.contains("1.0"),
+        "{text}"
+    );
+}
+
+#[test]
+fn installing_and_searching_take_in_outside_apps_too() {
+    for args in [
+        vec!["install", "npm:cowsay", "-y"],
+        vec!["search", "cowsay"],
+    ] {
+        let s = sandbox();
+        outside_app(&s, "Other", "x.other", "");
+        let _ = s.cmd().args(&args).assert();
+        assert!(
+            s.manifest().contains("name = \"Other\""),
+            "{args:?}: {}",
+            s.manifest()
+        );
+    }
+}
+
+#[test]
+fn apps_in_folders_inside_applications_are_found() {
+    let s = sandbox();
+    let app = outside_app(&s, "Nested", "x.nested", "");
+    let folder = s.apps.join("Web Apps");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::rename(&app, folder.join("Nested.app")).unwrap();
+    s.cmd().arg("list").assert().success();
+    assert!(
+        s.manifest().contains("Web Apps/Nested.app"),
+        "{}",
+        s.manifest()
+    );
+}
+
+#[test]
+fn a_command_that_only_reads_does_not_write_while_another_kaika_is_at_work() {
+    let s = sandbox();
+    outside_app(&s, "Other", "x.other", "");
+    std::fs::create_dir_all(s.kaika_home()).unwrap();
+    let lock = std::fs::File::create(s.kaika_home().join("lock")).unwrap();
+    lock.lock().unwrap();
+    s.cmd().arg("list").assert().success();
+    assert!(s.manifest().is_empty(), "{}", s.manifest());
+    drop(lock);
+    s.cmd().arg("list").assert().success();
+    assert!(s.manifest().contains("Other"), "{}", s.manifest());
+}
+
+#[test]
+fn the_schedule_also_adopts_in_the_background_whenever_something_is_added() {
+    let s = sandbox();
+    let file = s.home.join("Library/LaunchAgents/io.kaika.adopt.plist");
+    s.cmd().args(["schedule", "on"]).assert().success();
+    let plist = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        plist.contains("<key>WatchPaths</key>")
+            && plist.contains(&s.apps.display().to_string())
+            && plist.contains("/Cellar</string>")
+            && plist.contains("<string>list</string>")
+            && plist.contains("<key>RunAtLoad</key><true/>"),
+        "{plist}"
+    );
+    s.cmd().args(["schedule", "off"]).assert().success();
+    assert!(!file.exists());
+}
+
+/// A Zen profile with one extension and one Sine mod; returns the profile folder.
+fn zen_profile(s: &Sandbox) -> std::path::PathBuf {
+    let p = s
+        .home
+        .join("Library/Application Support/zen/Profiles/p.default");
+    std::fs::create_dir_all(p.join("extensions")).unwrap();
+    std::fs::create_dir_all(p.join("chrome/sine-mods/Nebula")).unwrap();
+    let xpi = p.join("extensions/ub@x.xpi");
+    std::fs::write(&xpi, "zip").unwrap();
+    let json = serde_json::json!({"addons":[{"id":"ub@x","location":"app-profile","version":"1",
+        "path": xpi.display().to_string(), "defaultLocale":{"name":"uBO Lite"}}]});
+    std::fs::write(p.join("extensions.json"), json.to_string()).unwrap();
+    std::fs::write(
+        p.join("chrome/sine-mods/mods.json"),
+        r#"{"Nebula":{"name":"Nebula","version":"3"},"Other":{"name":"Other","version":"1"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("chrome/sine-mods/chrome.css"),
+        "@import \"file:///x/sine-mods/Nebula/userChrome.css\";\n@import \"file:///x/sine-mods/Other/a.css\";\n",
+    )
+    .unwrap();
+    p
+}
+
+#[test]
+fn a_zen_extension_is_moved_to_the_trash_and_leaves_the_list() {
+    let s = sandbox();
+    let p = zen_profile(&s);
+    s.cmd()
+        .args(["uninstall", "uBO Lite", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("removed uBO Lite"));
+    assert!(!p.join("extensions/ub@x.xpi").exists());
+    assert!(s.home.join(".Trash/ub@x.xpi").exists());
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("uBO Lite").not());
+    assert!(!s.calls().contains("osascript"), "{}", s.calls());
+}
+
+#[test]
+fn an_open_browser_is_quit_for_the_removal_and_opened_again() {
+    let s = sandbox();
+    let p = zen_profile(&s);
+    s.custom_stub(
+        "pgrep",
+        "if [ -f \"$KAIKA_STUB_DIR/quit\" ]; then exit 1; fi; echo 123",
+    );
+    s.custom_stub("osascript", "touch \"$KAIKA_STUB_DIR/quit\"");
+    s.cmd()
+        .args(["uninstall", "uBO Lite", "-n"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("quit Zen"));
+    assert!(!s.calls().contains("osascript"));
+    s.cmd()
+        .args(["uninstall", "uBO Lite", "-y"])
+        .assert()
+        .success();
+    let c = s.calls();
+    assert!(
+        c.contains("tell application \"Zen\" to quit") && c.contains("open -a Zen"),
+        "{c}"
+    );
+    assert!(!p.join("extensions/ub@x.xpi").exists());
+}
+
+#[test]
+fn nothing_is_removed_while_the_browser_will_not_quit() {
+    let s = sandbox();
+    let p = zen_profile(&s);
+    s.custom_stub("pgrep", "echo 123");
+    s.cmd()
+        .args(["uninstall", "uBO Lite", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("still open"));
+    assert!(p.join("extensions/ub@x.xpi").exists());
+}
+
+#[test]
+fn a_sine_mod_is_removed_with_its_entry_and_its_style_import() {
+    let s = sandbox();
+    let p = zen_profile(&s);
+    s.cmd()
+        .args(["uninstall", "Nebula", "-y"])
+        .assert()
+        .success();
+    assert!(!p.join("chrome/sine-mods/Nebula").exists());
+    let mods = std::fs::read_to_string(p.join("chrome/sine-mods/mods.json")).unwrap();
+    assert!(!mods.contains("Nebula") && mods.contains("Other"), "{mods}");
+    let css = std::fs::read_to_string(p.join("chrome/sine-mods/chrome.css")).unwrap();
+    assert!(!css.contains("Nebula") && css.contains("Other"), "{css}");
+}
+
+#[test]
+fn a_chrome_extension_opens_its_page_for_the_last_click() {
+    let s = sandbox();
+    let id = "abcdefghijklmnopabcdefghijklmnop";
+    let d = s
+        .home
+        .join("Library/Application Support/Google/Chrome/Default/Extensions")
+        .join(id)
+        .join("1.0");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("manifest.json"), r#"{"name":"Birds","version":"1"}"#).unwrap();
+    s.cmd()
+        .env("KAIKA_ASSUME_TTY", "1")
+        .args(["uninstall", "Birds"])
+        .write_stdin("y")
+        .assert()
+        .success();
+    assert!(
+        s.calls().contains(&format!("chrome://extensions/?id={id}")),
+        "{}",
+        s.calls()
+    );
+    assert!(d.exists(), "kaika must not delete inside Chrome's profile");
+}
+
+/// Zen is installed, has run once, and Mozilla's store answers with uBO Lite and a lookalike.
+fn zen_and_the_store(s: &Sandbox) -> std::path::PathBuf {
+    std::fs::create_dir_all(s.apps.join("Zen.app")).unwrap();
+    let zen = s.home.join("Library/Application Support/zen");
+    let profile = zen.join("Profiles/p.main");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::create_dir_all(zen.join("Profiles/p.old")).unwrap();
+    std::fs::write(
+        zen.join("installs.ini"),
+        "[ABC]\nDefault=Profiles/p.main\nLocked=1\n",
+    )
+    .unwrap();
+    let xpi = s.root.path().join("ubol.xpi");
+    std::fs::write(&xpi, "a signed zip").unwrap();
+    let sum = std::process::Command::new("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(&xpi)
+        .output()
+        .unwrap();
+    let sum = String::from_utf8_lossy(&sum.stdout)[..64].to_string();
+    let found = serde_json::json!({"results": [
+        {"guid":"ubol@x","slug":"ubol","name":{"en-US":"uBO Lite"},"average_daily_users":30000,
+         "promoted":[{"category":"recommended"}],
+         "current_version":{"version":"2.0","file":{"url": Sandbox::url(&xpi),"hash": format!("sha256:{sum}")}}},
+        {"guid":"fake@x","slug":"fake","name":{"en-US":"uBO Lite Pro"},"average_daily_users":5,"promoted":[],
+         "current_version":{"version":"1","file":{"url": Sandbox::url(&xpi),"hash":"sha256:00"}}}
+    ]});
+    std::fs::write(s.resp.join("amo.json"), found.to_string()).unwrap();
+    s.custom_stub(
+        "curl",
+        r#"case "$*" in
+*file://*) exec /usr/bin/curl "$@" ;;
+*addons.mozilla.org/api*) cat "$KAIKA_STUB_DIR/amo.json" ;;
+*chromewebstore.google.com/search*) printf '<a href="./detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh"></a><a href="./detail/dark-theme/aaaabbbbccccddddeeeeffffgggghhhh"></a>' ;;
+esac"#,
+    );
+    profile
+}
+
+#[test]
+fn an_extension_is_installed_into_zens_own_profile() {
+    let s = sandbox();
+    let profile = zen_and_the_store(&s);
+    s.cmd()
+        .args(["install", "ubo lite zen ext", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("added uBO Lite")
+                .and(predicate::str::contains("switched off")),
+        );
+    assert!(profile.join("extensions/ubol@x.xpi").exists());
+}
+
+#[test]
+fn a_download_that_does_not_match_the_stores_checksum_is_not_installed() {
+    let s = sandbox();
+    let profile = zen_and_the_store(&s);
+    std::fs::write(s.root.path().join("ubol.xpi"), "tampered").unwrap();
+    s.cmd()
+        .args(["install", "ubo lite zen ext", "-y"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("checksum"));
+    assert!(!profile.join("extensions/ubol@x.xpi").exists());
+}
+
+#[test]
+fn a_chrome_extension_is_installed_through_chromes_external_extensions_and_removed_again() {
+    let s = sandbox();
+    zen_and_the_store(&s);
+    std::fs::create_dir_all(s.apps.join("Google Chrome.app")).unwrap();
+    let chrome = s.home.join("Library/Application Support/Google/Chrome");
+    let id = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
+    let file = chrome.join(format!("External Extensions/{id}.json"));
+    // A name alone is never installed unseen: the Web Store gives no way to tell a lookalike.
+    s.cmd()
+        .args(["install", "dark reader chrome ext", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(id));
+    assert!(!file.exists());
+    s.cmd()
+        .args(["install", &format!("chrome:{id}"), "-y"])
+        .assert()
+        .success();
+    let json = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        json.contains("clients2.google.com/service/update2/crx"),
+        "{json}"
+    );
+    // Once Chrome has installed it, kaika can take it out again.
+    let d = chrome.join("Default/Extensions").join(id).join("1.0");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("manifest.json"),
+        r#"{"name":"Dark Reader","version":"1"}"#,
+    )
+    .unwrap();
+    s.cmd()
+        .args(["uninstall", "Dark Reader", "-y"])
+        .assert()
+        .success();
+    assert!(!file.exists());
+}
+
+#[test]
+fn an_extension_for_an_unnamed_browser_asks_which() {
+    let s = sandbox();
+    zen_and_the_store(&s);
+    std::fs::create_dir_all(s.apps.join("Google Chrome.app")).unwrap();
+    s.cmd()
+        .args(["install", "ubo lite browser ext", "-n"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("zen, chrome"));
 }

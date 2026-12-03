@@ -102,6 +102,27 @@ pub fn asset_score(name: &str) -> Option<i32> {
     Some(s)
 }
 
+/// A program offered as is, with no archive and no extension, for this Mac: `jq-macos-arm64`, `sine-osx-arm64`. The
+/// name must say the product, the Mac and a processor this Mac runs; `darwin-arm64` alone is an address, not a product.
+pub fn is_bare_mac_program(name: &str) -> bool {
+    let n = name.to_lowercase();
+    let words: Vec<&str> = n.split(['-', '_']).collect();
+    let has = |set: &[&str]| words.iter().any(|w| set.contains(w));
+    // A dot after the last separator is an extension (`.sha256`, `.exe`); version dots come earlier.
+    !words.last().is_some_and(|w| w.contains('.'))
+        && has(&["darwin", "macos", "osx", "mac"])
+        && has(&["arm64", "aarch64", "universal"])
+        && !product_stem(&n).is_empty()
+}
+
+/// Best asset of a release: [`pick_asset`], with bare programs for this Mac also in the running. A bare program ranks
+/// above an archive that names no system, and below an app archive or image that is built for the Mac.
+pub fn pick_release_asset(names: &[String], pattern: Option<&str>) -> Option<usize> {
+    best_of(names, pattern, |n| {
+        asset_score(n).or_else(|| is_bare_mac_program(n).then_some(27))
+    })
+}
+
 /// A link whose own words say it is for another system: "Download for Windows", "Linux (x64)". File names often carry
 /// no system at all (`putty-0.81.zip`), so the words around the link are the evidence. A text that also names the
 /// Mac ("Windows, macOS, Linux") is kept.
@@ -187,12 +208,20 @@ pub fn product_stem(name: &str) -> String {
 
 /// Index of the best download among `names`, honouring an optional glob. First wins ties.
 pub fn pick_asset(names: &[String], pattern: Option<&str>) -> Option<usize> {
+    best_of(names, pattern, asset_score)
+}
+
+fn best_of(
+    names: &[String],
+    pattern: Option<&str>,
+    score: impl Fn(&str) -> Option<i32>,
+) -> Option<usize> {
     let mut best: Option<(usize, i32)> = None;
     for (i, n) in names.iter().enumerate() {
         if pattern.is_some_and(|p| !glob_match(p, n)) {
             continue;
         }
-        let Some(s) = asset_score(n) else { continue };
+        let Some(s) = score(n) else { continue };
         if best.is_none_or(|(_, b)| s > b) {
             best = Some((i, s));
         }
@@ -202,6 +231,16 @@ pub fn pick_asset(names: &[String], pattern: Option<&str>) -> Option<usize> {
 
 /// Generalise a download's file name so the next version still matches: `Ghost-1.2-arm64.dmg` becomes `Ghost-*.dmg`.
 pub fn link_pattern(filename: &str) -> String {
+    // A bare program keeps its platform words, which follow the version: only the version varies.
+    if is_bare_mac_program(filename) {
+        return match version_of(filename) {
+            Some(v) => {
+                let run: Vec<String> = v.iter().map(u32::to_string).collect();
+                filename.replacen(&run.join("."), "*", 1)
+            }
+            None => filename.to_string(),
+        };
+    }
     let lower = filename.to_lowercase();
     let ext = [".tar.gz", ".dmg", ".zip", ".pkg", ".tgz"]
         .into_iter()
@@ -282,6 +321,49 @@ mod tests {
             pick_asset(&["Ghost-nightly-arm64.dmg".to_string()], None),
             Some(0)
         );
+    }
+
+    #[test]
+    fn a_bare_apple_silicon_program_beats_an_archive_that_names_no_system() {
+        let names = s(&[
+            "engine.zip",
+            "sine-linux-arm64",
+            "sine-osx-arm64",
+            "sine-osx-x64",
+            "sine-win-arm64.exe",
+            "updater.sh",
+        ]);
+        assert_eq!(pick_release_asset(&names, None), Some(2));
+    }
+
+    #[test]
+    fn an_app_for_the_mac_still_beats_a_bare_program() {
+        let names = s(&["tool-darwin-arm64", "Tool-mac-arm64.zip"]);
+        assert_eq!(pick_release_asset(&names, None), Some(1));
+    }
+
+    #[test]
+    fn only_a_product_named_for_this_mac_is_a_bare_program() {
+        assert!(is_bare_mac_program("jq-macos-arm64"));
+        assert!(is_bare_mac_program("tool_1.2.3_darwin_universal"));
+        for n in [
+            "darwin-arm64",
+            "sine-osx-x64",
+            "sine-linux-arm64",
+            "tool-arm64",
+            "tool-macos",
+            "tool-macos-arm64.sha256",
+            "download",
+        ] {
+            assert!(!is_bare_mac_program(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn the_pattern_of_a_bare_program_matches_its_next_release() {
+        let p = link_pattern("tool-1.2.3-darwin-arm64");
+        assert!(glob_match(&p, "tool-2.0-darwin-arm64"), "{p}");
+        assert!(!glob_match(&p, "tool-2.0-linux-arm64"), "{p}");
     }
 
     #[test]

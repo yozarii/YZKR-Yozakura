@@ -160,6 +160,8 @@ esac"#,
             .env("PATH", format!("{}:/usr/bin:/bin", self.stubs.display()))
             .env("HOME", &self.home)
             .env("KAIKA_APPS_DIR", &self.apps)
+            .env("KAIKA_LOCAL_BIN", self.root.path().join("localbin"))
+            .env("KAIKA_BREW_PREFIX", self.root.path().join("brew"))
             .env("KAIKA_MODELS", "off")
             .env("KAIKA_BROWSER", "off")
             .env("KAIKA_TEST_MODE", "1")
@@ -188,7 +190,16 @@ esac"#,
 
     /// Standard stubs: package managers answer nothing; verification tools pass.
     pub fn standard(&self) -> &Sandbox {
-        for t in ["brew", "npm", "uv", "mas", "launchctl", "osascript"] {
+        for t in [
+            "brew",
+            "npm",
+            "uv",
+            "mas",
+            "pip3",
+            "cargo",
+            "launchctl",
+            "osascript",
+        ] {
             self.stub(t, 0, Match::Exact);
         }
         self.stub("curl", 22, Match::Exact);
@@ -197,6 +208,12 @@ esac"#,
         self.stub("defaults", 0, Match::Any);
         self.stub("hdiutil", 0, Match::Exact);
         self.stub("sudo", 0, Match::Exact);
+        // Never the real ones: they would open dialogs, the browser or the Keychain.
+        self.stub("xcode-select", 0, Match::Any);
+        self.stub("security", 44, Match::Exact);
+        self.stub("open", 0, Match::Any);
+        // Never ask the real process list: no browser is open unless a test says so.
+        self.stub("pgrep", 1, Match::Any);
         self.good_signature("ABCDE12345");
         self.reply(Sandbox::PROBE, "");
         self

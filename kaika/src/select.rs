@@ -1,9 +1,13 @@
 //! Naming a target and choosing the backend that carries it.
 
 use crate::backend::Candidate;
+use crate::decision;
 
 /// The source ids that can prefix a name: `cask:zen`.
-pub const SOURCES: [&str; 6] = ["brew", "cask", "uv", "npm", "mas", "direct"];
+pub const SOURCES: [&str; 17] = [
+    "brew", "cask", "uv", "npm", "mas", "direct", "vscode", "cursor", "windsurf", "pip", "cargo",
+    "chrome", "brave", "edge", "firefox", "zen", "sine",
+];
 
 /// A name from the command line, with the backend the user forced, if any.
 #[derive(Debug, PartialEq, Clone)]
@@ -59,7 +63,8 @@ pub fn norm(s: &str) -> String {
         .collect()
 }
 
-/// Keep exact-name hits, order them by preference, drop repeats from one source.
+/// Keep exact-name hits, curated sources before open registries and each group by preference, drop repeats from one
+/// source.
 pub fn exact(name: &str, hits: &[Candidate], order: &[String]) -> Vec<Candidate> {
     let rank = |c: &Candidate| {
         order
@@ -72,7 +77,7 @@ pub fn exact(name: &str, hits: &[Candidate], order: &[String]) -> Vec<Candidate>
         .filter(|c| norm(&c.name) == norm(name))
         .cloned()
         .collect();
-    v.sort_by_key(|c| rank(c));
+    v.sort_by_key(|c| (decision::tier(&format!("{}:", c.source)), rank(c)));
     v.dedup_by(|a, b| a.source == b.source);
     v
 }
@@ -126,6 +131,12 @@ mod tests {
     }
 
     #[test]
+    fn a_curated_source_comes_before_an_open_registry_whatever_the_order_says() {
+        let hits = [c("uv", "sine"), c("npm", "sine"), c("direct", "sine")];
+        assert_eq!(exact("sine", &hits, &order())[0].source, "direct");
+    }
+
+    #[test]
     fn plain_name_has_no_source() {
         assert_eq!(
             parse_target("jq").unwrap(),
@@ -161,7 +172,7 @@ mod tests {
 
     #[test]
     fn unknown_source_is_an_error() {
-        assert!(parse_target("pip:requests").is_err());
+        assert!(parse_target("gem:requests").is_err());
     }
 
     #[test]

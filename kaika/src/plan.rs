@@ -1,8 +1,10 @@
 //! A plan is what kaika is about to do. It is always printed before anything changes.
 
+use crate::browser::{self, Place};
 use crate::direct::Job;
 use crate::manifest::Entry;
 use serde_json::json;
+use std::path::PathBuf;
 
 /// One step of a plan.
 pub enum Action {
@@ -22,9 +24,40 @@ pub enum Action {
         source: String,
         name: String,
     },
+    /// An adopted app now belongs to a cask: the manifest says so.
+    HandOver {
+        name: String,
+        token: String,
+    },
     RemoveDirect {
         entry: Entry,
         zap: bool,
+    },
+    /// A browser must be closed while its profile changes.
+    Quit {
+        browser: &'static str,
+    },
+    RemoveAddon {
+        source: String,
+        id: String,
+        name: String,
+        places: Vec<Place>,
+    },
+    Reopen {
+        browser: &'static str,
+    },
+    /// Put a browser extension's signed file into a profile.
+    AddFile {
+        name: String,
+        version: String,
+        url: String,
+        sha256: String,
+        dest: PathBuf,
+    },
+    /// Name a Chrome extension in Chrome's External Extensions folder.
+    AddExternal {
+        name: String,
+        file: PathBuf,
     },
 }
 
@@ -50,6 +83,38 @@ impl Action {
             Action::Unrecord { source, name } => {
                 format!("remove {source}:{name} from the manifest")
             }
+            Action::Quit { browser } => {
+                format!(
+                    "quit {} (it must be closed for this)",
+                    browser::app(browser).0
+                )
+            }
+            Action::RemoveAddon { name, places, .. } => format!(
+                "move {name} to the Trash: {}",
+                places
+                    .iter()
+                    .map(|p| p.file.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Action::Reopen { browser } => format!("open {} again", browser::app(browser).0),
+            Action::AddFile {
+                name,
+                version,
+                url,
+                dest,
+                ..
+            } => format!(
+                "download {name} {version} from {url}, check its SHA-256, and put it at {}",
+                dest.display()
+            ),
+            Action::AddExternal { name, file } => format!(
+                "write {}, so that Chrome installs {name} from the Web Store",
+                file.display()
+            ),
+            Action::HandOver { name, token } => {
+                format!("record cask:{token} in the manifest in place of the adopted {name}")
+            }
             Action::RemoveDirect { entry, zap } => format!(
                 "move {} to the Trash{}",
                 if entry.path.is_empty() {
@@ -67,6 +132,19 @@ impl Action {
     }
 }
 
+/// What starts every heading, as in Homebrew.
+pub const ARROW: &str = "==>";
+
+/// The arrow as printed: bold blue on a terminal, plain in a pipe or with `NO_COLOR`.
+pub fn arrow() -> &'static str {
+    use std::io::IsTerminal;
+    if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+        "\x1b[1;34m==>\x1b[0m"
+    } else {
+        ARROW
+    }
+}
+
 /// What kaika is about to do; always shown before anything changes.
 pub struct Plan {
     pub title: String,
@@ -77,12 +155,12 @@ pub struct Plan {
 impl Plan {
     /// The plan as text.
     pub fn render(&self) -> String {
-        let mut s = format!("plan: {}\n", self.title);
-        for a in &self.actions {
-            s += &format!("  {}\n", a.describe());
+        let mut s = format!("{ARROW} Plan: {}\n", self.title);
+        for (i, a) in self.actions.iter().enumerate() {
+            s += &format!("    {}. {}\n", i + 1, a.describe());
         }
         for w in &self.warnings {
-            s += &format!("  warning: {w}\n");
+            s += &format!("    warning: {w}\n");
         }
         s
     }
@@ -165,8 +243,8 @@ mod tests {
         };
         let t = p.render();
         assert!(
-            t.contains("plan: install jq")
-                && t.contains("run: brew install jq")
+            t.contains("==> Plan: install jq\n")
+                && t.contains("    1. run: brew install jq")
                 && t.contains("warning: w")
         );
     }

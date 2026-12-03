@@ -2,7 +2,7 @@
 name = "kaika"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Universal package manager for macOS (Apple silicon)"
 license = "MIT"
 repository = "https://github.com/yozarii/YZKR-Yozakura"
@@ -20,6 +20,7 @@ panic = "abort"
 [dependencies]
 anyhow = "1.0.104"
 clap = { version = "4.6.9", features = ["derive"] }
+libc = "0.2.191"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.1"

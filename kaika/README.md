@@ -21,13 +21,18 @@ Release notes and the known limits of this version are in [CHANGELOG.md](CHANGEL
 
 ## Install
 
-kaika is a Rust program for Apple-silicon Macs (Rust 1.88 or newer to build it). From a checkout:
+kaika is a Rust program for Apple-silicon Macs (Rust 1.89 or newer to build it). From a checkout:
 
 ```bash
 cd kaika
 cargo install --path .       # puts kaika in ~/.cargo/bin
+kaika setup                  # missing tools (Homebrew, Node, mas, uv), then Python and your free Gemini key
 kaika doctor                 # backends, state, browser, decision model
 ```
+
+`setup` shows one plan and asks once; Homebrew's installer script is shown literally. Python (through uv) and the
+key are separate questions at a terminal. On a Mac without Homebrew, the first `kaika install` runs it by itself and
+asks even with `-y`. `-n` only shows the plan; `setup -f` enters a new key.
 
 `packaging/` has the Homebrew formula and the release steps.
 
@@ -75,6 +80,60 @@ App Store apps go through `mas`, which uses the Apple ID signed in to the App St
 account has already obtained once, and asks for your administrator password itself. kaika never handles Apple ID
 credentials and explains this when `mas` fails.
 
+## Plugins and extensions
+
+A name that says what kind of thing it is gets looked up as such: `kaika install "prettier vscode ext"`,
+`kaika install sine mod mgr`. Editor extensions come from the VS Code Marketplace (`code`) or Open VSX (`cursor`,
+`windsurf`); without a host word the only installed editor is used. The only match of that name, or a verified one with
+ten times the downloads of any namesake, is taken; otherwise Gemini or you choose, and `-y` never confirms a judgement
+call. `vscode:publisher.name` names one directly, and installed extensions show up in `list`. MCP
+servers and AI skills are not built yet.
+
+## Browser extensions
+
+`kaika install "ublock origin zen ext"`, `kaika install chrome:<name or id>`, or a store page's address.
+
+- **Zen and Firefox:** found through Mozilla's add-on API, downloaded, checked against the store's SHA-256 and put into
+  the profile the browser starts with (quit and reopened around it). The browser adds it switched off; you allow it
+  there.
+- **Chrome:** kaika writes the extension's id into Chrome's External Extensions folder, Chrome's documented way. Chrome
+  installs it at its next start and asks you to enable it. Removing such an extension with `kaika uninstall` removes
+  that file, and Chrome uninstalls it. The Web Store has no API, so a match by name is never confirmed by `-y`.
+
+The browsers keep extensions up to date themselves.
+
+## Apps installed without kaika
+
+Every command (except `doctor`, `config` and dry runs) first adopts everything kaika has not recorded: apps, also in
+folders inside the applications folders, packages
+that `brew`, `npm`, `uv`, `mas`, `pip`, `cargo` or an editor already has, and programs copied into `/usr/local/bin`,
+`~/.local/bin` or `~/bin`. Browser extensions and Sine mods are listed too. `uninstall` moves a Firefox or Zen
+extension, or a Sine mod, to the Trash; an open browser is quit first and opened again, as the plan says. Chrome, Brave
+and Edge put a deleted extension back, so for those kaika opens the extension's page and you click Remove. Only kaika's records
+change. Each gets the best update source found: the recipe of that name, the cask that installs exactly that bundle
+(handed to Homebrew at its first `upgrade`, shown in the plan), or the app's own Sparkle feed. An app with none can
+still be uninstalled (to the Trash). Apple's apps and other programs' helpers are listed as part of macOS and are not
+removed. `kaika config set adopt off` turns this off.
+
+`kaika schedule on` also adopts in the background: a launchd agent (`io.kaika.adopt`) runs `kaika list --json` when
+something appears in an applications or package folder, at login and hourly. `kaika schedule off` removes it.
+
+## The list
+
+On a terminal `kaika list` groups what is installed and lays the names out in columns. Runtimes, libraries, browser
+add-ons, editor extensions and parts of macOS are folded to a count; `kaika list developer` (any part of a group's
+name) shows one group with sources and versions, `kaika list --all` opens everything. In a pipe it stays one row per
+package, and `--json` is unchanged.
+
+With a Gemini key the groups are chosen by `gemini-3.8-flash` from `source:name` pairs, once per item, remembered in
+`~/.kaika/groups.toml`. That sends the names of your installed software to Google. Browser and editor extensions are
+never sent. Without a key, or with models off, the grouping goes by source.
+
+## Missing tools
+
+If an install needs a tool that is not there (Homebrew, Node, `uv`, `mas`, `cargo`, or the editor an extension is
+for), kaika asks whether to install it too and puts it first in the same plan.
+
 ## Where things live
 
 Everything kaika owns is in one folder, `~/.kaika` (move it with `KAIKA_HOME`):
@@ -100,6 +159,11 @@ only if it is by far the most installed match. `-y` never confirms a guess at a 
 (npm, uv), whose names can be squatted. A name that is both a formula and a cask, or a tie between open registries,
 keeps the preference order and the plan shows each tied candidate with a one-line description, so you decide
 (`source:name` forces one).
+
+**A bare program in a release** (`tool-osx-arm64`, as Sine ships) is recognised on GitHub releases when nothing
+better is built for the Mac. It carries no signature, so its published checksum is required. It is kept like a
+command-line package, and running it is a separate question at the terminal that `-y` never answers.
+`kaika install sine` uses a built-in recipe for this.
 
 **An app no backend carries?** Wikidata records an official website for most notable software (search engines answer
 scripts with bot challenges, so kaika does not scrape them). Or give the page's https URL. Then kaika lists the page's

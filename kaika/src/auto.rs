@@ -27,6 +27,12 @@ impl Decider for Auto<'_> {
             Auto::Local(l) => l.preload(),
         }
     }
+    fn group(&self, items: &[String], groups: &[&str]) -> Result<Vec<(String, String)>, String> {
+        match self {
+            Auto::Gemini(g) => g.group(items, groups),
+            Auto::Local(l) => l.group(items, groups),
+        }
+    }
     fn choose(&self, task: Task, query: &str, cands: &[Cand]) -> Outcome<Pick> {
         match self {
             Auto::Gemini(g) => g.choose(task, query, cands),
