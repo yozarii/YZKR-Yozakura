@@ -30,7 +30,9 @@ _yzkr_count() {
 _yzkr_close() {
   local code=$1 took lines= word=done color='#ffe680' note=
   local -F secs=$(( EPOCHREALTIME - _yzkr_start ))
-  if (( secs < 60 )); then took=$(printf '%.1fs' $secs)
+  local -i ms='secs * 1000 + 0.5'
+  if (( ms < 1000 )); then took=${ms}ms
+  elif (( secs < 60 )); then took=$(printf '%.1fs' $secs)
   else took="$(( int(secs) / 60 ))m $(( int(secs) % 60 ))s"; fi
   if _yzkr_count; then
     # `clear` gets no closing line.

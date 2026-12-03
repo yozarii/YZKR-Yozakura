@@ -76,7 +76,7 @@ Battery was suggested and not added. Other ideas, undecided: free disk space, ne
 
 - Each command gets a two-line prompt: `╭─` with the user name, a middle dot `·`, the folder path (`~` for home) ending in `/`, and git details, then `╰─❯` with the command. The prompt scrolls with the output; the folder line is not pinned.
 - Output prints plainly, with no side lines.
-- A command that prints something ends with a closing line, `─❯` in the same columns as in `╰─❯`: `done` or `failed`, the line count and the run time.
+- A command that prints something ends with a closing line, `─❯` in the same columns as in `╰─❯`: `done` or `failed`, the line count and the run time (in milliseconds under a second).
 - A command that prints nothing (such as `cd`) gets no closing line.
 - A command that fails without printing anything still gets `─❯ failed`, so the failure is visible.
 - Interactive and full-screen programs take over normally.
