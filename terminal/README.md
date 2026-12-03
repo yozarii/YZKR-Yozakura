@@ -28,7 +28,8 @@ It reads only the files in this folder (plus your own zsh files) and changes no 
 - Scrolling, selecting, copying and ⌘K are Ghostty's own.
 - Clicking the header or moving the divider is undone at once.
 - A new Ghostty window or tab gets its own header and shell.
-- Closing a window ends its shell.
+- ⌘W closes the tab with its header, and `exit` does the same. Ghostty asks first only while a command runs.
+- ⌘↑ and ⌘↓ jump between prompts.
 
 ## Not done yet
 

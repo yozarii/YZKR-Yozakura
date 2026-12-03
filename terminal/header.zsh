@@ -64,7 +64,8 @@ draw() {
     ""
     ""
   )
-  print -n '\e[?25l\e[?7l\e[H'
+  # No scrollback: wipe it whenever something pushed lines up there.
+  print -n '\e[?25l\e[?7l\e[3J\e[H'
   if (( size[1] < 7 )); then
     print -n -- " $rows[1]$off\e[K\e[J"
   else
@@ -72,8 +73,11 @@ draw() {
     for i in {1..7}; print -n -- "\n $sun[i]$off   $rows[i]$off\e[K"
     print -n '\e[J'
   fi
+  # Tells Ghostty nothing is running here, so closing a window does not ask on its account.
+  print -n '\e]133;A;redraw=0\a\e]133;B\a'
 }
 
+state() { print -r -- "$(stty size) $(( EPOCHSECONDS / 60 )) $(cached np) $(cached kaika) $(cached vpn)" }
 ghostty() { osascript -l JavaScript $YZKR_TERMINAL/ghostty.js do "$@" &>/dev/null }
 rows() { local -a size=(${=$(stty size)}); print $size[1] }
 # Eight rows, or only the title in a short window.
@@ -104,15 +108,19 @@ zsleep() { zselect -t $(( int($1 * 100) )) }
 give_back() { ghostty $own_tty goto_split:down }
 
 stty -echo -icanon
-# The alternate screen has no scrollback; 1004 reports when the header gets focus.
-print -n '\e[?1049h\e[?1004h'
-give_back
+# 1004 reports when the header gets focus.
+print -n '\e[?1004h'
+settled=$(rows)
+seen=$(state)
+draw
+# session.zsh sizes the split; wait until it is done.
+if [[ -n $ready ]]; then
+  for i in {1..150}; do [[ -e $ready ]] && break; zsleep 0.02; done
+  rm -f $ready
+fi
 fit
-[[ -n $ready ]] && : >| $ready
 settled=$(rows)
 
-state() { print -r -- "$(stty size) $(( EPOCHSECONDS / 60 )) $(cached np) $(cached kaika) $(cached vpn)" }
-seen=
 while kill -0 $shell_pid 2>/dev/null; do
   refresh_all
   now=$(state)
