@@ -67,6 +67,19 @@ impl Action {
     }
 }
 
+/// What starts every heading, as in Homebrew.
+pub const ARROW: &str = "==>";
+
+/// The arrow as printed: bold blue on a terminal, plain in a pipe or with `NO_COLOR`.
+pub fn arrow() -> &'static str {
+    use std::io::IsTerminal;
+    if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+        "\x1b[1;34m==>\x1b[0m"
+    } else {
+        ARROW
+    }
+}
+
 /// What kaika is about to do; always shown before anything changes.
 pub struct Plan {
     pub title: String,
@@ -77,12 +90,12 @@ pub struct Plan {
 impl Plan {
     /// The plan as text.
     pub fn render(&self) -> String {
-        let mut s = format!("plan: {}\n", self.title);
-        for a in &self.actions {
-            s += &format!("  {}\n", a.describe());
+        let mut s = format!("{ARROW} Plan: {}\n", self.title);
+        for (i, a) in self.actions.iter().enumerate() {
+            s += &format!("    {}. {}\n", i + 1, a.describe());
         }
         for w in &self.warnings {
-            s += &format!("  warning: {w}\n");
+            s += &format!("    warning: {w}\n");
         }
         s
     }
@@ -165,8 +178,8 @@ mod tests {
         };
         let t = p.render();
         assert!(
-            t.contains("plan: install jq")
-                && t.contains("run: brew install jq")
+            t.contains("==> Plan: install jq\n")
+                && t.contains("    1. run: brew install jq")
                 && t.contains("warning: w")
         );
     }

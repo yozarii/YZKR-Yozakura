@@ -5,7 +5,7 @@
 //! vendor downloads (`discovery`) is only for names no backend carries.
 
 use super::run::run_plan;
-use super::{Ctx, KErr, KResult};
+use super::{Ctx, KErr, KResult, step};
 use crate::asset::file_name;
 use crate::backend::{self, Candidate};
 use crate::cli::Act;
@@ -34,6 +34,7 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
         warnings: vec![],
     };
     for n in names {
+        step(ctx, &format!("Resolving \"{n}\""));
         let is_url = n.starts_with("https://") || n.starts_with("http://");
         let (resolution, explicit_source) = if is_url {
             (from_url(ctx, n, act)?, false)

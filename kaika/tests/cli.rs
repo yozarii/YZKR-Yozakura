@@ -2792,3 +2792,81 @@ fn a_bare_program_without_a_checksum_is_refused() {
         .code(3);
     assert!(!s.data().join("bin/tool").exists());
 }
+
+// ---------- Homebrew-style output ----------
+
+#[test]
+fn an_install_shows_each_step_and_ends_with_how_to_undo_it() {
+    let s = sandbox();
+    with_ripgrep(&s);
+    s.cmd()
+        .args(["install", "ripgrep", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("==> Resolving \"ripgrep\"\n")
+                .and(predicate::str::contains("==> Plan: install ripgrep\n    1. run: brew install ripgrep\n    2. record brew:ripgrep"))
+                .and(predicate::str::contains("==> Running brew install ripgrep\n"))
+                .and(predicate::str::contains(
+                    "==> Summary: installed ripgrep. Undo: kaika uninstall ripgrep\n",
+                )),
+        );
+    s.cmd()
+        .args(["uninstall", "ripgrep", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("==> Summary: removed ripgrep\n"));
+}
+
+#[test]
+fn quiet_and_json_print_no_steps() {
+    for flag in ["-q", "--json"] {
+        let s = sandbox();
+        with_ripgrep(&s);
+        s.cmd()
+            .args(["install", "ripgrep", "-y", flag])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("==>").not());
+    }
+}
+
+#[test]
+fn a_vendor_download_says_what_was_verified_only_when_it_was() {
+    let s = sandbox();
+    fixture_recipe(&s, "");
+    s.cmd()
+        .args(["install", "direct:fixture", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("==> Downloading and verifying fixture")
+                .and(predicate::str::contains(
+                    "==> Verified: signature, notarization, Team ID ABCDE12345",
+                ))
+                .and(predicate::str::contains("Undo: kaika uninstall fixture")),
+        );
+    let s = sandbox();
+    fixture_recipe(&s, "team_id = \"ZZZZZZZZZZ\"\n");
+    s.cmd()
+        .args(["install", "direct:fixture", "-y", "-f"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Verified").not());
+}
+
+#[test]
+fn a_failure_names_the_step_and_what_was_already_done() {
+    let s = sandbox();
+    with_ripgrep(&s);
+    fixture_recipe(&s, "team_id = \"ZZZZZZZZZZ\"\n");
+    s.cmd()
+        .args(["install", "ripgrep", "direct:fixture", "-y"])
+        .assert()
+        .code(3)
+        .stderr(
+            predicate::str::contains("verification failed for fixture").and(
+                predicate::str::contains("already done before this: installed ripgrep"),
+            ),
+        );
+}

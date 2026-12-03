@@ -204,7 +204,8 @@ fn ensure_folder_name(what: &str, s: &str) -> Result<()> {
 }
 
 /// Run the job: download, verify, install. Nothing is installed if a check fails (unless `force`).
-pub fn run(r: &dyn Runner, dirs: &Dirs, job: &Job) -> Result<Installed, DErr> {
+/// `progress` leaves curl's progress bar on the terminal instead of capturing its output.
+pub fn run(r: &dyn Runner, dirs: &Dirs, job: &Job, progress: bool) -> Result<Installed, DErr> {
     ensure_https(&job.url)?;
     ensure_folder_name("the package name", &job.name)?;
     if !job.version.is_empty() {
@@ -213,20 +214,7 @@ pub fn run(r: &dyn Runner, dirs: &Dirs, job: &Job) -> Result<Installed, DErr> {
     let dl = dirs.cache.join("downloads");
     std::fs::create_dir_all(&dl)?;
     let file = dl.join(file_name(&job.url));
-    let o = r.run(&argv(&[
-        "curl",
-        "-fSL",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "900",
-        "-o",
-        &path_str(&file),
-        &job.url,
-    ]))?;
-    if !o.ok() {
-        return Err(anyhow!("download failed: {}", o.stderr.trim()).into());
-    }
+    download(r, &job.url, &file, progress)?;
     let mut failures = vec![];
     if let Some(f) = verify::check_checksum(&file, job.sha256.as_deref())? {
         failures.push(f);
@@ -240,6 +228,34 @@ pub fn run(r: &dyn Runner, dirs: &Dirs, job: &Job) -> Result<Installed, DErr> {
     let result = install_downloaded(r, dirs, job, &file, &stage, failures);
     let _ = std::fs::remove_dir_all(&stage);
     result
+}
+
+fn download(r: &dyn Runner, url: &str, file: &Path, progress: bool) -> Result<()> {
+    let file = path_str(file);
+    let mut cmd = argv(&[
+        "curl",
+        "-fSL",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        "900",
+        "-o",
+        &file,
+        url,
+    ]);
+    if progress {
+        cmd.insert(1, "--progress-bar".into());
+        let code = r.run_live(&cmd)?;
+        if code != 0 {
+            bail!("download failed (curl exit {code})");
+        }
+    } else {
+        let o = r.run(&cmd)?;
+        if !o.ok() {
+            bail!("download failed: {}", o.stderr.trim());
+        }
+    }
+    Ok(())
 }
 
 /// Stop with the failures unless `force` says to go on.
@@ -368,10 +384,18 @@ mod tests {
             sha256: None,
         };
         let r = crate::runner::Fake::default();
-        let _ = run(&r, &dirs, &Job::from_asset(&rec, a, false, false, None));
+        for progress in [false, true] {
+            let job = Job::from_asset(&rec, a.clone(), false, false, None);
+            let _ = run(&r, &dirs, &job, progress);
+        }
         let log = r.log.borrow();
         assert!(
             log[0].starts_with("curl -fSL") && log[0].contains("--proto-redir =https"),
+            "{log:?}"
+        );
+        assert!(
+            log[1].starts_with("curl --progress-bar -fSL")
+                && log[1].contains("--proto-redir =https"),
             "{log:?}"
         );
     }

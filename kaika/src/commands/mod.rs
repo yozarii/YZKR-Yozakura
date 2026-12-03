@@ -127,6 +127,13 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
     }
 }
 
+/// Print a `==>` heading for what happens now (silenced by `-q`, and by `--json`, whose output is the plan).
+fn step(ctx: &Ctx, msg: &str) {
+    if !ctx.quiet && !ctx.json {
+        println!("{} {msg}", crate::plan::arrow());
+    }
+}
+
 /// Print a line of normal output (silenced by `-q`).
 fn say(ctx: &Ctx, msg: &str) {
     if !ctx.quiet {

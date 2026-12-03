@@ -7,6 +7,8 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **Homebrew-style output.** `==>` headings for resolving, the numbered plan, each step and what was verified, with a
+  progress bar for downloads and a closing summary that says how to undo an install. `-q` and `--json` stay terse.
 - **One-key confirmations.** As in Homebrew, press `y` or `n`; no Return needed.
 - **Bare installer programs.** A GitHub release that ships a plain Mac executable (`sine-osx-arm64`) installs it after
   checking the published checksum; running it is asked separately, never by `-y`. `kaika install sine` is built in.

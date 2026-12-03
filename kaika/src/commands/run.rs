@@ -1,11 +1,11 @@
 //! Showing a plan, getting the go-ahead, and carrying it out.
 
-use super::{Ctx, KErr, KResult, say};
+use super::{Ctx, KErr, KResult, say, step};
 use crate::backend;
 use crate::cli::Act;
 use crate::direct::{self, DErr, Job};
 use crate::manifest::{Entry, Manifest, now};
-use crate::plan::{Action, Decision, Plan, decide};
+use crate::plan::{ARROW, Action, Decision, Plan, arrow, decide};
 use crate::recipe;
 use std::io::{IsTerminal, Read, Write};
 
@@ -105,7 +105,7 @@ fn confirm(ctx: &Ctx, plan: &Plan, act: Act) -> KResult<bool> {
         if ctx.json {
             println!("{}", plan.to_json());
         } else {
-            print!("{}", plan.render());
+            print_plan(plan);
         }
     };
     let d = decide(act.dry_run, act.yes, tty(), || {
@@ -129,34 +129,109 @@ fn confirm(ctx: &Ctx, plan: &Plan, act: Act) -> KResult<bool> {
         Decision::Cancelled => Err(KErr::fail("cancelled; nothing changed")),
         Decision::Run => {
             if act.yes && !ctx.quiet && !ctx.json {
-                print!("{}", plan.render());
+                print_plan(plan);
             }
             Ok(true)
         }
     }
 }
 
-/// Carry out each action in order, stopping at the first failure. The manifest is written after every change that
-/// touches it, so an interrupted plan leaves a manifest that matches what was done.
+fn print_plan(plan: &Plan) {
+    print!("{}", plan.render().replacen(ARROW, arrow(), 1));
+}
+
+/// What one finished action changed, for the summary.
+enum Done {
+    Installed { name: String, undo: bool },
+    Upgraded(String),
+    Removed(String),
+}
+
+impl Done {
+    fn describe(&self) -> String {
+        match self {
+            Done::Installed { name, .. } => format!("installed {name}"),
+            Done::Upgraded(name) => format!("upgraded {name}"),
+            Done::Removed(name) => format!("removed {name}"),
+        }
+    }
+}
+
+/// What was done, and the command that takes back what was installed.
+fn summary(done: &[Done]) -> String {
+    let what: Vec<String> = done.iter().map(Done::describe).collect();
+    let undo: Vec<&str> = done
+        .iter()
+        .filter_map(|d| match d {
+            Done::Installed { name, undo: true } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut s = format!("Summary: {}", what.join(", "));
+    if !undo.is_empty() {
+        let names: Vec<String> = undo.iter().map(|n| shell_word(n)).collect();
+        s += &format!(". Undo: kaika uninstall {}", names.join(" "));
+    }
+    s
+}
+
+/// A name as it can be pasted into a shell.
+fn shell_word(s: &str) -> String {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_.@/:".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Carry out each action in order, stopping at the first failure, which also says what had been done by then.
 fn execute(ctx: &Ctx, plan: &Plan) -> KResult {
     let mut m = Manifest::load(&ctx.dirs)?;
+    let mut done = vec![];
     for a in &plan.actions {
-        match a {
-            Action::Cmd { argv, .. } => run_backend_command(ctx, argv)?,
-            Action::Direct(job) => install_direct(ctx, &mut m, job)?,
-            Action::Record {
-                source,
-                name,
-                reference,
-                resolved_by,
-            } => {
-                record_backend_install(ctx, &mut m, source, name, reference, resolved_by)?;
+        if let Err(mut e) = perform(ctx, &mut m, a, &mut done) {
+            if !done.is_empty() {
+                let what: Vec<String> = done.iter().map(Done::describe).collect();
+                e.msg += &format!("\nalready done before this: {}", what.join(", "));
             }
-            Action::Unrecord { source, name } => {
-                m.remove(source, name);
-                m.save()?;
-            }
-            Action::RemoveDirect { entry, zap } => remove_direct(ctx, &mut m, entry, *zap)?,
+            return Err(e);
+        }
+    }
+    if !done.is_empty() {
+        step(ctx, &summary(&done));
+    }
+    Ok(())
+}
+
+/// One action. The manifest is written after every change that touches it, so an interrupted plan leaves a manifest
+/// that matches what was done.
+fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KResult {
+    match a {
+        Action::Cmd { argv, .. } => {
+            step(ctx, &format!("Running {}", argv.join(" ")));
+            run_backend_command(ctx, argv)?;
+        }
+        Action::Direct(job) => install_direct(ctx, m, job, done)?,
+        Action::Record {
+            source,
+            name,
+            reference,
+            resolved_by,
+        } => {
+            let name = record_backend_install(ctx, m, source, name, reference, resolved_by)?;
+            done.push(Done::Installed { name, undo: true });
+        }
+        Action::Unrecord { source, name } => {
+            m.remove(source, name);
+            m.save()?;
+            done.push(Done::Removed(name.clone()));
+        }
+        Action::RemoveDirect { entry, zap } => {
+            step(ctx, &format!("Removing {}", entry.name));
+            remove_direct(ctx, m, entry, *zap)?;
+            done.push(Done::Removed(entry.name.clone()));
         }
     }
     Ok(())
@@ -179,8 +254,18 @@ fn run_backend_command(ctx: &Ctx, argv: &[String]) -> KResult {
 }
 
 /// Download, verify and install a vendor download, then record it (and the recipe it was found by).
-fn install_direct(ctx: &Ctx, m: &mut Manifest, job: &Job) -> KResult {
-    let inst = match direct::run(ctx.r, &ctx.dirs, job) {
+fn install_direct(ctx: &Ctx, m: &mut Manifest, job: &Job, done: &mut Vec<Done>) -> KResult {
+    let version = if job.version.is_empty() {
+        String::new()
+    } else {
+        format!(" v{}", job.version)
+    };
+    step(
+        ctx,
+        &format!("Downloading and verifying {}{version}", job.name),
+    );
+    let progress = std::io::stderr().is_terminal() && !ctx.quiet && !ctx.json;
+    let inst = match direct::run(ctx.r, &ctx.dirs, job, progress) {
         Ok(i) => i,
         Err(DErr::Verify(failures)) => {
             let list = failures
@@ -196,9 +281,13 @@ fn install_direct(ctx: &Ctx, m: &mut Manifest, job: &Job) -> KResult {
                 ),
             });
         }
-        Err(DErr::Other(e)) => return Err(e.into()),
+        Err(DErr::Other(e)) => {
+            return Err(KErr::fail(format!("installing {} failed: {e:#}", job.name)));
+        }
     };
-    if !inst.overridden.is_empty() {
+    if inst.overridden.is_empty() {
+        step(ctx, &format!("Verified: {}", verified(job, &inst.team_id)));
+    } else {
         eprintln!("WARNING: verification failed and was overridden with -f:");
         for f in &inst.overridden {
             eprintln!("  - {f}");
@@ -229,7 +318,15 @@ fn install_direct(ctx: &Ctx, m: &mut Manifest, job: &Job) -> KResult {
     } else {
         format!("at {}", inst.path)
     };
-    say(ctx, &format!("installed {} {at}{team}", job.name));
+    say(ctx, &format!("    installed {} {at}{team}", job.name));
+    done.push(if job.upgrade {
+        Done::Upgraded(job.name.clone())
+    } else {
+        Done::Installed {
+            name: job.name.clone(),
+            undo: !inst.path.is_empty(), // a `.pkg` has its own uninstaller
+        }
+    });
     if job.is_bare_program() {
         offer_to_run(
             ctx,
@@ -238,6 +335,25 @@ fn install_direct(ctx: &Ctx, m: &mut Manifest, job: &Job) -> KResult {
         )?;
     }
     Ok(())
+}
+
+/// What the checks that passed cover, by kind of download.
+fn verified(job: &Job, team: &str) -> String {
+    let mut checks = vec![];
+    if job.is_signed_kind() {
+        let name = crate::asset::file_name(&job.url).to_lowercase();
+        if !name.ends_with(".gguf") {
+            checks.push("signature".to_string());
+            checks.push("notarization".to_string());
+        }
+    }
+    if job.sha256.is_some() {
+        checks.push("published checksum".to_string());
+    }
+    if !team.is_empty() {
+        checks.push(format!("Team ID {team}"));
+    }
+    checks.join(", ")
 }
 
 /// A bare program is often an installer that changes other apps, so running it is its own question: asked only at a
@@ -270,7 +386,7 @@ fn record_backend_install(
     name: &str,
     reference: &str,
     resolved_by: &str,
-) -> KResult {
+) -> KResult<String> {
     let found = backend::by_id(source).and_then(|b| {
         b.installed(ctx.r)
             .into_iter()
@@ -282,7 +398,7 @@ fn record_backend_install(
         .unwrap_or_default();
     let name = found.map_or_else(|| name.to_string(), |p| p.name);
     m.upsert(Entry {
-        name,
+        name: name.clone(),
         source: source.into(),
         version,
         reference: reference.into(),
@@ -291,7 +407,7 @@ fn record_backend_install(
         ..Default::default()
     });
     m.save()?;
-    Ok(())
+    Ok(name)
 }
 
 fn remove_direct(ctx: &Ctx, m: &mut Manifest, entry: &Entry, zap: bool) -> KResult {
@@ -303,7 +419,6 @@ fn remove_direct(ctx: &Ctx, m: &mut Manifest, entry: &Entry, zap: bool) -> KResu
             say(ctx, &format!("removed {g}"));
         }
     }
-    say(ctx, &format!("removed {}", entry.name));
     Ok(())
 }
 
