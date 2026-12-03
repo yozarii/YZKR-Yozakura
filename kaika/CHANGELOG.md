@@ -7,6 +7,8 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **Plugin-style queries and editor extensions** for VS Code, Cursor and Windsurf (`prettier vscode ext`); mod
+  managers such as `sine mod mgr`.
 - **Adoption.** Apps installed without kaika are recorded as soon as it sees them, so they can be uninstalled and,
   where a cask, recipe or app feed exists, upgraded.
 - **First-run setup.** `kaika setup` installs what is missing (Homebrew with its Command Line Tools, Node, `mas`, `uv`)

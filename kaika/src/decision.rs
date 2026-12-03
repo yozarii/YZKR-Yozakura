@@ -42,6 +42,7 @@ impl Cand {
 pub enum Task {
     Site,
     Download,
+    Extension,
 }
 
 impl Task {
@@ -50,6 +51,7 @@ impl Task {
         match self {
             Task::Site => "pick the official vendor site for this app",
             Task::Download => "pick the download for macOS on Apple silicon",
+            Task::Extension => "pick the editor extension the person asked for",
         }
     }
 }

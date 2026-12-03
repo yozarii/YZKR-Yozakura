@@ -3146,3 +3146,115 @@ fn an_adopted_app_deleted_by_hand_is_forgotten() {
     s.cmd().arg("list").assert().success();
     assert!(!s.manifest().contains("Gone"), "{}", s.manifest());
 }
+
+// ---------- plugin-style queries ----------
+
+fn with_vscode(s: &Sandbox, results: &str) {
+    s.stub("code", 0, Match::Exact);
+    s.custom_stub(
+        "curl",
+        &format!("case \"$*\" in *extensionquery*) printf '%s' '{results}' ;; esac"),
+    );
+}
+
+const PRETTIER: &str = r#"{"results":[{"extensions":[{"publisher":{"publisherName":"esbenp","isDomainVerified":true},"extensionName":"prettier-vscode","displayName":"Prettier - Code formatter","statistics":[{"statisticName":"install","value":70000000}]},{"publisher":{"publisherName":"rvest","isDomainVerified":false},"extensionName":"vs-code-prettier-eslint","displayName":"Prettier ESLint","statistics":[{"statisticName":"install","value":4000000}]}]}]}"#;
+
+#[test]
+fn a_plugin_query_finds_the_editor_extension_and_installs_it() {
+    let s = sandbox();
+    with_vscode(&s, PRETTIER);
+    s.cmd()
+        .args(["install", "prettier vscode ext", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "code --install-extension esbenp.prettier-vscode",
+        ));
+    assert!(
+        s.calls()
+            .contains("code --install-extension esbenp.prettier-vscode")
+    );
+    assert!(
+        s.manifest().contains("source = \"vscode\""),
+        "{}",
+        s.manifest()
+    );
+}
+
+#[test]
+fn a_vague_extension_name_lists_the_choices_and_installs_nothing() {
+    let s = sandbox();
+    with_vscode(&s, PRETTIER);
+    s.cmd()
+        .args(["install", "formatter extension", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "kaika install vscode:esbenp.prettier-vscode",
+        ));
+    assert!(!s.calls().contains("--install-extension"));
+}
+
+#[test]
+fn an_editor_extension_can_be_named_listed_and_removed() {
+    let s = sandbox();
+    s.stub("code", 0, Match::Exact);
+    s.reply(
+        "code --list-extensions --show-versions",
+        "ms-python.python@1.2.3\n",
+    );
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ms-python.python"));
+    s.cmd()
+        .args(["uninstall", "ms-python.python", "-y"])
+        .assert()
+        .success();
+    assert!(
+        s.calls()
+            .contains("code --uninstall-extension ms-python.python")
+    );
+    s.cmd()
+        .args(["install", "vscode:ms-python.python", "-n"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "code --install-extension ms-python.python",
+        ));
+}
+
+#[test]
+fn unquoted_sine_mod_mgr_is_read_as_one_query() {
+    let s = sandbox();
+    let api = bare_release(&s, true);
+    s.recipe("sine.toml", "name = \"sine\"\ngithub = \"o/tool\"\n");
+    s.cmd()
+        .env("KAIKA_GITHUB_API", Sandbox::url(&api))
+        .args(["install", "sine", "mod", "mgr", "-n"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("==> Resolving \"sine mod mgr\"")
+                .and(predicate::str::contains("==> Plan: install sine mod mgr\n"))
+                .and(predicate::str::contains("download and install sine v2.3.3")),
+        );
+}
+
+#[test]
+fn plugin_kinds_that_are_not_built_yet_say_so_and_change_nothing() {
+    let s = sandbox();
+    s.cmd()
+        .args(["install", "nordpass browser ext", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "chromewebstore.google.com/search/nordpass",
+        ));
+    s.cmd()
+        .args(["install", "gmail claude code mcp", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("not built yet"));
+}

@@ -80,6 +80,15 @@ App Store apps go through `mas`, which uses the Apple ID signed in to the App St
 account has already obtained once, and asks for your administrator password itself. kaika never handles Apple ID
 credentials and explains this when `mas` fails.
 
+## Plugins and extensions
+
+A name that says what kind of thing it is gets looked up as such: `kaika install "prettier vscode ext"`,
+`kaika install sine mod mgr`. Editor extensions come from the VS Code Marketplace (`code`) or Open VSX (`cursor`,
+`windsurf`); without a host word the only installed editor is used. The only match of that name, or a verified one with
+ten times the downloads of any namesake, is taken; otherwise Gemini or you choose, and `-y` never confirms a judgement
+call. `vscode:publisher.name` names one directly, and installed extensions show up in `list`. Browser extensions, MCP
+servers and AI skills are not built yet.
+
 ## Apps installed without kaika
 
 `list`, `info`, `outdated`, `upgrade` and `uninstall` first adopt every app nothing manages yet. Only kaika's records

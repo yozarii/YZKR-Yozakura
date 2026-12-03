@@ -130,10 +130,13 @@ pub(super) fn upgrade(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
 fn plan_everything(ctx: &Ctx, plan: &mut Plan, act: Act) -> KResult {
     let m = Manifest::load(&ctx.dirs)?;
     for b in backend::available(ctx.r) {
-        plan.actions.push(Action::Cmd {
-            argv: b.upgrade_argv(None),
-            admin: b.needs_admin(),
-        });
+        let argv = b.upgrade_argv(None);
+        if !argv.is_empty() {
+            plan.actions.push(Action::Cmd {
+                argv,
+                admin: b.needs_admin(),
+            });
+        }
     }
     for e in m.packages.iter().filter(|e| e.source == "direct") {
         if without_recipe(e) {

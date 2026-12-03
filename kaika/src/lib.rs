@@ -33,6 +33,7 @@ pub mod net;
 pub mod outcome;
 pub mod paths;
 pub mod plan;
+pub mod plugin;
 pub mod quarantine;
 pub mod recipe;
 pub mod render;

@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod brew;
+pub mod editor;
 pub mod mas;
 pub mod npm;
 pub mod uv;
@@ -56,16 +57,20 @@ pub trait Backend {
 
 /// Every backend kaika knows, in no particular order (the user's preference order is applied by `select`).
 pub fn all() -> Vec<Box<dyn Backend>> {
-    vec![
+    let mut v: Vec<Box<dyn Backend>> = vec![
         Box::new(brew::Brew { cask: false }),
         Box::new(brew::Brew { cask: true }),
         Box::new(uv::Uv),
         Box::new(npm::Npm),
         Box::new(mas::Mas),
-    ]
+    ];
+    for e in editor::EDITORS {
+        v.push(Box::new(e));
+    }
+    v
 }
 
-/// The backend with this source id (`brew`, `cask`, `uv`, `npm`, `mas`).
+/// The backend with this source id (`brew`, `cask`, `uv`, `npm`, `mas`, `vscode`, `cursor`, `windsurf`).
 pub fn by_id(id: &str) -> Option<Box<dyn Backend>> {
     all().into_iter().find(|b| b.id() == id)
 }
