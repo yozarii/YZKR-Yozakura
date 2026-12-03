@@ -19,6 +19,7 @@
 mod adopt;
 mod housekeeping;
 mod install;
+mod lock;
 mod needs;
 mod outdated;
 mod query;
@@ -110,18 +111,43 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
             ),
         });
     }
-    // Whatever reads or changes what is installed first takes in what was installed without kaika. Not under -n.
-    let reads_installed = match &cmd {
-        Cmd::List { .. } | Cmd::Info { .. } | Cmd::Outdated { .. } => true,
-        Cmd::Uninstall { act, .. } | Cmd::Upgrade { act, .. } => !act.dry_run,
-        _ => false,
+    // Every command first takes in what was installed without kaika; not under -n, and not `doctor` or `config`,
+    // which must work when kaika's records are broken. What changes things holds the lock for as long as it runs;
+    // what only reads skips adopting while someone else holds it.
+    let (adopts, changes) = match &cmd {
+        Cmd::Uninstall { act, .. } | Cmd::Upgrade { act, .. } => (!act.dry_run, !act.dry_run),
+        Cmd::List { .. }
+        | Cmd::Info { .. }
+        | Cmd::Outdated { .. }
+        | Cmd::Search { .. }
+        | Cmd::Update => (true, false),
+        Cmd::Cleanup { dry_run } => (!dry_run, false),
+        // These adopt on their own, after the first-run setup.
+        Cmd::Install { .. } | Cmd::Setup { .. } | Cmd::Doctor | Cmd::Config { .. } => {
+            (false, false)
+        }
+        Cmd::Schedule { .. } => (false, false),
     };
-    if reads_installed {
+    let _held = if changes {
+        Some(lock::wait(ctx)?)
+    } else {
+        None
+    };
+    if changes {
+        adopt::adopt(ctx)?;
+    } else if adopts && let Some(_free) = lock::free(ctx)? {
         adopt::adopt(ctx)?;
     }
     match cmd {
         Cmd::Install { names, act } => {
             setup::first_run(ctx, act)?;
+            let _held = if act.dry_run {
+                None
+            } else {
+                let held = lock::wait(ctx)?;
+                adopt::adopt(ctx)?;
+                Some(held)
+            };
             install::install(ctx, &names, act)
         }
         Cmd::Uninstall { names, zap, act } => uninstall::uninstall(ctx, &names, zap, act),
@@ -138,7 +164,14 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
             at,
             dry_run,
         } => schedule::schedule(ctx, &action, &at, dry_run),
-        Cmd::Setup { act } => setup::setup(ctx, act),
+        Cmd::Setup { act } => {
+            setup::setup(ctx, act)?;
+            if !act.dry_run {
+                let _held = lock::wait(ctx)?;
+                adopt::adopt(ctx)?;
+            }
+            Ok(())
+        }
         Cmd::Config { args } => housekeeping::config(ctx, &args),
     }
 }

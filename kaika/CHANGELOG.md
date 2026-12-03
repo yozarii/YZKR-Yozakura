@@ -7,6 +7,9 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **Adoption everywhere.** Every command adopts first, apps in subfolders of the applications folders included, and
+  `kaika schedule on` also adopts in the background as things appear. One kaika changes the records at a time.
+
 - **Missing tools come along.** An install that needs Homebrew, Node, `uv`, `mas`, `cargo` or an editor asks for it and
   puts it in the same plan.
 - **A grouped list.** On a terminal `kaika list` shows groups in columns and folds runtimes, libraries and add-ons;

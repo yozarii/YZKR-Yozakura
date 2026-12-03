@@ -184,7 +184,7 @@ fn a_failing_backend_surfaces_and_is_not_recorded() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("failed"));
-    assert!(s.manifest().is_empty());
+    assert!(!s.manifest().contains("backend lookup"), "{}", s.manifest());
 }
 
 #[test]
@@ -372,6 +372,7 @@ fn upgrade_all_asks_every_available_backend() {
 fn a_backend_that_is_not_installed_is_skipped() {
     let s = Sandbox::new();
     s.stub("brew", 0, Match::Exact);
+    s.stub("curl", 0, Match::Any); // the connectivity probe must not reach the real network
     s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
     assert!(!s.calls().contains("npm") && s.calls().contains("brew upgrade"));
 }
@@ -3430,4 +3431,68 @@ fn long_names_in_an_opened_group_keep_their_columns_apart_and_fit() {
         row.chars().count() <= 50 && row.contains("… ") && row.contains("1.0"),
         "{text}"
     );
+}
+
+#[test]
+fn installing_and_searching_take_in_outside_apps_too() {
+    for args in [
+        vec!["install", "npm:cowsay", "-y"],
+        vec!["search", "cowsay"],
+    ] {
+        let s = sandbox();
+        outside_app(&s, "Other", "x.other", "");
+        let _ = s.cmd().args(&args).assert();
+        assert!(
+            s.manifest().contains("name = \"Other\""),
+            "{args:?}: {}",
+            s.manifest()
+        );
+    }
+}
+
+#[test]
+fn apps_in_folders_inside_applications_are_found() {
+    let s = sandbox();
+    let app = outside_app(&s, "Nested", "x.nested", "");
+    let folder = s.apps.join("Web Apps");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::rename(&app, folder.join("Nested.app")).unwrap();
+    s.cmd().arg("list").assert().success();
+    assert!(
+        s.manifest().contains("Web Apps/Nested.app"),
+        "{}",
+        s.manifest()
+    );
+}
+
+#[test]
+fn a_command_that_only_reads_does_not_write_while_another_kaika_is_at_work() {
+    let s = sandbox();
+    outside_app(&s, "Other", "x.other", "");
+    std::fs::create_dir_all(s.kaika_home()).unwrap();
+    let lock = std::fs::File::create(s.kaika_home().join("lock")).unwrap();
+    lock.lock().unwrap();
+    s.cmd().arg("list").assert().success();
+    assert!(s.manifest().is_empty(), "{}", s.manifest());
+    drop(lock);
+    s.cmd().arg("list").assert().success();
+    assert!(s.manifest().contains("Other"), "{}", s.manifest());
+}
+
+#[test]
+fn the_schedule_also_adopts_in_the_background_whenever_something_is_added() {
+    let s = sandbox();
+    let file = s.home.join("Library/LaunchAgents/io.kaika.adopt.plist");
+    s.cmd().args(["schedule", "on"]).assert().success();
+    let plist = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        plist.contains("<key>WatchPaths</key>")
+            && plist.contains(&s.apps.display().to_string())
+            && plist.contains("/Cellar</string>")
+            && plist.contains("<string>list</string>")
+            && plist.contains("<key>RunAtLoad</key><true/>"),
+        "{plist}"
+    );
+    s.cmd().args(["schedule", "off"]).assert().success();
+    assert!(!file.exists());
 }

@@ -1,10 +1,13 @@
-//! `kaika schedule`: the daily update check as one launchd user agent that runs `kaika outdated --notify`.
+//! `kaika schedule`: two launchd user agents. One is the daily update check (`kaika outdated --notify`); the other
+//! adopts in the background: it runs `kaika list` when something appears in an applications or package folder, at
+//! login and hourly.
 //!
 //! Like macOS Software Update it only suggests: it refreshes the indexes, and when there are new updates it posts
 //! one notification ("Run: kaika upgrade --all"). It never installs anything; you decide. It is a plain
 //! LaunchAgent in `~/Library/LaunchAgents` (no daemon of kaika's own, nothing resident between runs); offline runs
 //! exit 69 and stay quiet; everything it prints goes to `~/.kaika/logs/upgrade.log`.
 
+use super::rows::app_folders;
 use super::{Ctx, KErr, KResult, say};
 use crate::runner::argv;
 use std::path::PathBuf;
@@ -12,12 +15,32 @@ use std::path::PathBuf;
 /// The launchd label, and the agent file's name.
 pub(super) const LABEL: &str = "io.kaika.upgrade";
 
+/// The background adoption's label.
+const ADOPT_LABEL: &str = "io.kaika.adopt";
+
 /// Where the agent's plist lives; also how `doctor` knows whether the check is scheduled.
 pub(super) fn agent_path(ctx: &Ctx) -> PathBuf {
+    plist_path(ctx, LABEL)
+}
+
+fn plist_path(ctx: &Ctx, label: &str) -> PathBuf {
     ctx.dirs
         .home
         .join("Library/LaunchAgents")
-        .join(format!("{LABEL}.plist"))
+        .join(format!("{label}.plist"))
+}
+
+/// The folders whose contents change when something is installed.
+fn watched(ctx: &Ctx) -> Vec<PathBuf> {
+    let home = &ctx.dirs.home;
+    let brew = PathBuf::from(
+        std::env::var_os("KAIKA_BREW_PREFIX").unwrap_or_else(|| "/opt/homebrew".into()),
+    );
+    let mut v = app_folders(ctx);
+    v.extend(["Cellar", "Caskroom", "lib/node_modules"].map(|d| brew.join(d)));
+    v.push(ctx.dirs.local_bin.clone());
+    v.extend([".local/bin", "bin", ".cargo/bin", ".local/share/uv/tools"].map(|d| home.join(d)));
+    v
 }
 
 pub(super) fn schedule(ctx: &Ctx, action: &str, at: &str, dry_run: bool) -> KResult {
@@ -35,7 +58,12 @@ fn status(ctx: &Ctx) -> KResult {
             say(
                 ctx,
                 &format!(
-                    "scheduled: kaika checks for updates every day at {h:02}:{m:02} and notifies you; it installs nothing (log: {})",
+                    "scheduled: kaika checks for updates every day at {h:02}:{m:02} and notifies you; it installs nothing{} (log: {})",
+                    if plist_path(ctx, ADOPT_LABEL).exists() {
+                        "; what you install without it is adopted as it appears"
+                    } else {
+                        ""
+                    },
                     log_path(ctx).display()
                 ),
             );
@@ -50,7 +78,6 @@ fn log_path(ctx: &Ctx) -> PathBuf {
 }
 
 fn turn_on(ctx: &Ctx, at: &str, dry_run: bool) -> KResult {
-    let file = agent_path(ctx);
     let (h, m) = parse_time(at).map_err(KErr::usage)?;
     let exe = std::env::current_exe()
         .map_err(anyhow::Error::from)?
@@ -58,73 +85,98 @@ fn turn_on(ctx: &Ctx, at: &str, dry_run: bool) -> KResult {
         .to_string();
     let log = log_path(ctx);
     let path = format!(
-        "{}:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        ctx.dirs.bin.display()
+        "{}:{}:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        ctx.dirs.bin.display(),
+        ctx.dirs.home.join(".cargo/bin").display()
     );
-    let body = plist(&exe, &log.display().to_string(), &path, h, m);
+    let jobs = [
+        (LABEL, plist(&exe, &log.display().to_string(), &path, h, m)),
+        (
+            ADOPT_LABEL,
+            adopt_plist(&exe, &log.display().to_string(), &path, &watched(ctx)),
+        ),
+    ];
+    let verb = if dry_run { "would " } else { "" };
     say(
         ctx,
         &format!(
-            "{}schedule: write {} and load it with launchctl; checks for updates daily at {h:02}:{m:02} and notifies you (it installs nothing)",
-            if dry_run { "would " } else { "" },
-            file.display()
+            "{verb}schedule: write {} and load it with launchctl; checks for updates daily at {h:02}:{m:02} and notifies you (it installs nothing)",
+            plist_path(ctx, LABEL).display()
+        ),
+    );
+    say(
+        ctx,
+        &format!(
+            "{verb}schedule: write {} and load it; adopts whatever you install without kaika, as it appears",
+            plist_path(ctx, ADOPT_LABEL).display()
         ),
     );
     if dry_run {
         return Ok(());
     }
-    for dir in [file.parent(), log.parent()].into_iter().flatten() {
-        std::fs::create_dir_all(dir).map_err(anyhow::Error::from)?;
-    }
-    // Reload cleanly: an older copy is unloaded first, and not being loaded is fine.
     let target = launchd_target(ctx);
-    let _ = ctx.r.run(&argv(&[
-        "launchctl",
-        "bootout",
-        &format!("{target}/{LABEL}"),
-    ]));
-    std::fs::write(&file, body).map_err(anyhow::Error::from)?;
-    let code = ctx.r.run_live(&argv(&[
-        "launchctl",
-        "bootstrap",
-        &target,
-        &file.display().to_string(),
-    ]))?;
-    if code != 0 {
-        let _ = std::fs::remove_file(&file); // `status` and `doctor` would claim a job that never loaded
-        return Err(KErr::fail(format!(
-            "launchctl could not load {} (exit {code})",
-            file.display()
-        )));
+    for (label, body) in jobs {
+        let file = plist_path(ctx, label);
+        for dir in [file.parent(), log.parent()].into_iter().flatten() {
+            std::fs::create_dir_all(dir).map_err(anyhow::Error::from)?;
+        }
+        // Reload cleanly: an older copy is unloaded first, and not being loaded is fine.
+        let _ = ctx.r.run(&argv(&[
+            "launchctl",
+            "bootout",
+            &format!("{target}/{label}"),
+        ]));
+        std::fs::write(&file, body).map_err(anyhow::Error::from)?;
+        let code = ctx.r.run_live(&argv(&[
+            "launchctl",
+            "bootstrap",
+            &target,
+            &file.display().to_string(),
+        ]))?;
+        if code != 0 {
+            let _ = std::fs::remove_file(&file); // `status` and `doctor` would claim a job that never loaded
+            return Err(KErr::fail(format!(
+                "launchctl could not load {} (exit {code})",
+                file.display()
+            )));
+        }
     }
     say(ctx, &format!("scheduled daily at {h:02}:{m:02}"));
     Ok(())
 }
 
 fn turn_off(ctx: &Ctx, dry_run: bool) -> KResult {
-    let file = agent_path(ctx);
-    if !file.exists() {
+    let there: Vec<&str> = [LABEL, ADOPT_LABEL]
+        .into_iter()
+        .filter(|l| plist_path(ctx, l).exists())
+        .collect();
+    if there.is_empty() {
         say(ctx, "not scheduled");
         return Ok(());
     }
-    say(
-        ctx,
-        &format!(
-            "{}schedule: unload and remove {}",
-            if dry_run { "would " } else { "" },
-            file.display()
-        ),
-    );
-    if dry_run {
-        return Ok(());
+    for label in there {
+        let file = plist_path(ctx, label);
+        say(
+            ctx,
+            &format!(
+                "{}schedule: unload and remove {}",
+                if dry_run { "would " } else { "" },
+                file.display()
+            ),
+        );
+        if dry_run {
+            continue;
+        }
+        let _ = ctx.r.run(&argv(&[
+            "launchctl",
+            "bootout",
+            &format!("{}/{label}", launchd_target(ctx)),
+        ]));
+        std::fs::remove_file(&file).map_err(anyhow::Error::from)?;
     }
-    let _ = ctx.r.run(&argv(&[
-        "launchctl",
-        "bootout",
-        &format!("{}/{LABEL}", launchd_target(ctx)),
-    ]));
-    std::fs::remove_file(&file).map_err(anyhow::Error::from)?;
-    say(ctx, "schedule removed");
+    if !dry_run {
+        say(ctx, "schedule removed");
+    }
     Ok(())
 }
 
@@ -182,6 +234,49 @@ fn plist(exe: &str, log: &str, path: &str, hour: u8, minute: u8) -> String {
   <key>StartCalendarInterval</key>
   <dict><key>Hour</key><integer>{hour}</integer><key>Minute</key><integer>{minute}</integer></dict>
   <key>StandardOutPath</key><string>{log}</string>
+  <key>StandardErrorPath</key><string>{log}</string>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+</dict>
+</plist>
+"#,
+        exe = xml_escape(exe),
+        log = xml_escape(log),
+        path = xml_escape(path),
+    )
+}
+
+/// The background adoption: `list --json` adopts without a word and without asking Gemini for groups.
+fn adopt_plist(exe: &str, log: &str, path: &str, watch: &[PathBuf]) -> String {
+    let watch: String = watch
+        .iter()
+        .map(|p| {
+            format!(
+                "    <string>{}</string>\n",
+                xml_escape(&p.display().to_string())
+            )
+        })
+        .collect();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{ADOPT_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe}</string>
+    <string>list</string>
+    <string>--json</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>{path}</string></dict>
+  <key>WatchPaths</key>
+  <array>
+{watch}  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>3600</integer>
+  <key>StandardOutPath</key><string>/dev/null</string>
   <key>StandardErrorPath</key><string>{log}</string>
   <key>ProcessType</key><string>Background</string>
   <key>LowPriorityIO</key><true/>

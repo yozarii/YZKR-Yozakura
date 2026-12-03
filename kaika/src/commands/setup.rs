@@ -5,10 +5,12 @@
 //! without echo, and the Keychain stores it encrypted under the login. kaika afterwards reads it by name when a
 //! decision needs it (see `gemini::KeySource`). Nothing is echoed, logged or written to a file.
 
+use super::adopt::ADOPTED;
 use super::run::{ask, run_plan, tty};
 use super::{Ctx, KErr, KResult, say, step};
 use crate::cli::Act;
 use crate::gemini::{GeminiDecider, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE, KeySource};
+use crate::manifest::Manifest;
 use crate::plan::{Action, Plan};
 use crate::runner::argv;
 
@@ -37,7 +39,13 @@ pub(super) fn setup(ctx: &Ctx, act: Act) -> KResult {
 /// Before the first install on a Mac that has no Homebrew and no kaika folder yet: run setup, asking even with `-y`,
 /// because Homebrew's installer goes well beyond the thing that was named.
 pub(super) fn first_run(ctx: &Ctx, act: Act) -> KResult {
-    if ctx.r.exists("brew") || ctx.dirs.root.exists() {
+    // kaika's folder alone says nothing: adopting what is already there creates it too.
+    let used = ctx.dirs.root.join("kaika.toml").exists()
+        || Manifest::load(&ctx.dirs)?
+            .packages
+            .iter()
+            .any(|e| e.resolved_by != ADOPTED);
+    if ctx.r.exists("brew") || used {
         return Ok(());
     }
     step(ctx, "First run: setting up this Mac");

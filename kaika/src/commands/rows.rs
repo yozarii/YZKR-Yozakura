@@ -9,7 +9,7 @@ use crate::select;
 use crate::ui;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One installed package, as `kaika list` shows it.
 #[derive(Serialize, Clone, Debug)]
@@ -62,7 +62,7 @@ pub(super) fn live_rows(ctx: &Ctx) -> KResult<Vec<Row>> {
         });
     }
     let from_store = rows.iter().any(|r| r.source == "mas");
-    for dir in [ctx.dirs.apps.clone(), ctx.dirs.home.join("Applications")] {
+    for dir in app_folders(ctx) {
         for a in app::unowned(&dir, &owned) {
             let path = dir.join(format!("{a}.app"));
             // An App Store app is already listed under `mas`, often with a longer name.
@@ -91,6 +91,24 @@ pub(super) fn live_rows(ctx: &Ctx) -> KResult<Vec<Row>> {
         (&a.source, a.name.to_lowercase()).cmp(&(&b.source, b.name.to_lowercase()))
     });
     Ok(rows)
+}
+
+/// The applications folders and the folders directly inside them, where people sort their apps.
+pub(super) fn app_folders(ctx: &Ctx) -> Vec<PathBuf> {
+    let mut v = vec![];
+    for top in [ctx.dirs.apps.clone(), ctx.dirs.home.join("Applications")] {
+        let mut inside: Vec<PathBuf> = std::fs::read_dir(&top)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && p.extension().is_none_or(|x| x != "app"))
+            .collect();
+        inside.sort();
+        v.push(top);
+        v.append(&mut inside);
+    }
+    v
 }
 
 /// On a terminal the list is grouped and laid out in columns; in a pipe it stays one table row per package.
