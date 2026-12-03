@@ -7,7 +7,7 @@ use crate::direct::{self, DErr, Job};
 use crate::manifest::{Entry, Manifest, now};
 use crate::plan::{Action, Decision, Plan, decide};
 use crate::recipe;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 
 /// Is there a terminal to ask? `KAIKA_ASSUME_TTY=1` makes the prompt readable from stdin (tests).
 fn tty() -> bool {
@@ -15,15 +15,75 @@ fn tty() -> bool {
 }
 
 fn prompt() -> bool {
-    ask("Proceed? [y/N] ")
+    ask("Proceed? [y/n] ")
 }
 
+/// A yes-or-no question answered by one keypress, as Homebrew asks it: no Return needed.
 fn ask(question: &str) -> bool {
     print!("{question}");
     let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
-    matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
+    let _keys = keys::Immediate::on_stdin();
+    read_answer(&mut std::io::stdin().lock(), &mut std::io::stdout())
+}
+
+/// `y` is yes; `n`, Escape, Ctrl-C, Ctrl-D and the end of input are no; any other key asks again.
+fn read_answer(input: &mut impl Read, out: &mut impl Write) -> bool {
+    loop {
+        let mut key = [0u8];
+        let answer = match input.read(&mut key) {
+            Ok(1) => match key[0].to_ascii_lowercase() {
+                b'y' => Some(true),
+                b'n' | 0x1b | 0x03 | 0x04 => Some(false),
+                _ => None,
+            },
+            _ => Some(false),
+        };
+        match answer {
+            Some(yes) => {
+                let _ = writeln!(out, "{}", if yes { "y" } else { "n" });
+                return yes;
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "\nInvalid input. Please press 'y' to proceed, or 'n' to abort."
+                );
+            }
+        }
+        let _ = out.flush();
+    }
+}
+
+mod keys {
+    /// While this lives, a terminal on stdin hands over each key as it is pressed, unechoed, and Ctrl-C arrives as a
+    /// key (so the terminal is always put back). Does nothing when stdin is not a terminal.
+    pub struct Immediate(Option<libc::termios>);
+
+    impl Immediate {
+        pub fn on_stdin() -> Immediate {
+            // SAFETY: `termios` is plain data that `tcgetattr` fills; both calls only touch file descriptor 0.
+            unsafe {
+                let mut old: libc::termios = std::mem::zeroed();
+                if libc::tcgetattr(0, &mut old) != 0 {
+                    return Immediate(None);
+                }
+                let mut new = old;
+                new.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG);
+                new.c_cc[libc::VMIN] = 1;
+                new.c_cc[libc::VTIME] = 0;
+                Immediate((libc::tcsetattr(0, libc::TCSANOW, &new) == 0).then_some(old))
+            }
+        }
+    }
+
+    impl Drop for Immediate {
+        fn drop(&mut self) {
+            if let Some(old) = &self.0 {
+                // SAFETY: restores the settings read from the same descriptor.
+                unsafe { libc::tcsetattr(0, libc::TCSANOW, old) };
+            }
+        }
+    }
 }
 
 /// Show the plan, ask for the go-ahead unless `-y`, and run it. `-n` shows it and stops; with no terminal and no
@@ -245,4 +305,42 @@ fn remove_direct(ctx: &Ctx, m: &mut Manifest, entry: &Entry, zap: bool) -> KResu
     }
     say(ctx, &format!("removed {}", entry.name));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_answer;
+
+    fn answer(keys: &str) -> (bool, String, usize) {
+        let mut input = std::io::Cursor::new(keys.as_bytes());
+        let mut out = vec![];
+        let yes = read_answer(&mut input, &mut out);
+        (
+            yes,
+            String::from_utf8(out).unwrap(),
+            input.position() as usize,
+        )
+    }
+
+    #[test]
+    fn one_key_answers_and_nothing_more_is_read() {
+        for (keys, yes) in [("y\n", true), ("Y", true), ("n", false), ("N", false)] {
+            let (got, _, read) = answer(keys);
+            assert_eq!((got, read), (yes, 1), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn escape_interrupts_and_end_of_input_are_no() {
+        for keys in ["\x1b", "\x03", "\x04", ""] {
+            assert!(!answer(keys).0, "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn other_keys_ask_again_and_return_is_not_an_answer() {
+        let (yes, out, read) = answer("x\ny");
+        assert!(yes && read == 3, "{out}");
+        assert_eq!(out.matches("Invalid input").count(), 2);
+    }
 }
