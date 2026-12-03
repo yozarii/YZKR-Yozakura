@@ -1,5 +1,5 @@
 #!/bin/zsh -f
-# Makes plain Ghostty open this terminal. Safe to run again; run it again to update.
+# Makes this the everyday terminal. Safe to run again; run it again to update.
 name=install
 here=${0:A:h}
 source $here/setup.zsh
@@ -15,8 +15,10 @@ plan=()
 plan+=(
   "Copy the terminal to $dest and build its line counter"
   "Make plain Ghostty open it: $config (an existing file is kept in $backup)"
+  "Open .command and .tool files with Ghostty instead of Terminal (macOS may ask you)"
+  "Put Ghostty in Terminal's place in the Dock"
 )
-confirm "Set up the YZKR terminal:"
+confirm "Make the YZKR terminal your everyday terminal:"
 
 if (( $#needed )); then
   if [[ ! -x $kaika ]] || ! $kaika --version >/dev/null 2>&1; then
@@ -46,5 +48,8 @@ print -r -- "$marker
 # Changes belong in the file it includes.
 config-file = $dest/terminal/ghostty.conf
 command = direct:$dest/terminal/session.zsh" > $config
+
+open_scripts_with $ghostty || print -ru2 -- "$name: .command files still open in Terminal"
+dock swap || print -ru2 -- "$name: the Dock is unchanged"
 
 print "Done. Open Ghostty to use it. Undo with: $dest/terminal/uninstall"

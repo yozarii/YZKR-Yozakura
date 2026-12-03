@@ -10,8 +10,9 @@ terminal/install
 ```
 
 It shows its plan and asks first (`-n` only shows it, `-y` does not ask). It installs what is missing through
-`kaika`, copies this folder to `~/.local/share/yzkr-terminal` and makes plain Ghostty open this terminal. Run it
-again to update. `terminal/uninstall` undoes it, except for installed software. Apple's Terminal is left as it is.
+`kaika`, copies this folder to `~/.local/share/yzkr-terminal`, makes plain Ghostty open this terminal, hands
+`.command` files to Ghostty and puts Ghostty in Terminal's place in the Dock. Run it again to update.
+`terminal/uninstall` undoes all of it except installed software. Terminal.app itself stays.
 
 To try a checkout without installing: build the counter with
 `cargo build --release --manifest-path terminal/lines/Cargo.toml`, then run `bin/yzkr-home` while no other
@@ -25,7 +26,7 @@ Ghostty is running.
 | `ghostty.js` | The few things asked of Ghostty through its scripting |
 | `lines/` | `yzkr-lines`, a small Rust program that passes the shell through and counts its output |
 | `status.zsh` | Looks up `np`, `kaika` and `vpn` in the background, cached in `~/Library/Caches/yzkr-terminal` |
-| `install`, `uninstall`, `setup.zsh` | Set this up in Ghostty, or undo it |
+| `install`, `uninstall`, `setup.zsh` | Set this up as the everyday terminal, or undo it |
 | `zsh/.zshrc` | Loads your `.zshrc`, then the prompt and closing line |
 
 ## Using it
