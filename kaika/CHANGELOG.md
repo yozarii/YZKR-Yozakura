@@ -7,6 +7,8 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **Adoption.** Apps installed without kaika are recorded as soon as it sees them, so they can be uninstalled and,
+  where a cask, recipe or app feed exists, upgraded.
 - **First-run setup.** `kaika setup` installs what is missing (Homebrew with its Command Line Tools, Node, `mas`, `uv`)
   from one plan, offers Python, and walks you through a free Gemini key with a test call. A Mac without Homebrew gets it
   before its first install.

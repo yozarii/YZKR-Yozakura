@@ -22,6 +22,11 @@ pub enum Action {
         source: String,
         name: String,
     },
+    /// An adopted app now belongs to a cask: the manifest says so.
+    HandOver {
+        name: String,
+        token: String,
+    },
     RemoveDirect {
         entry: Entry,
         zap: bool,
@@ -49,6 +54,9 @@ impl Action {
             }
             Action::Unrecord { source, name } => {
                 format!("remove {source}:{name} from the manifest")
+            }
+            Action::HandOver { name, token } => {
+                format!("record cask:{token} in the manifest in place of the adopted {name}")
             }
             Action::RemoveDirect { entry, zap } => format!(
                 "move {} to the Trash{}",

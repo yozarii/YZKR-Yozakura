@@ -2997,3 +2997,152 @@ fn the_first_install_on_a_mac_without_homebrew_runs_setup_after_asking() {
     assert!(text.contains("First run"), "{text}");
     assert!(s.calls().contains("bash -c"), "{}", s.calls());
 }
+
+// ---------- adopting what was installed without kaika ----------
+
+/// An app someone dragged into the applications folder.
+fn outside_app(s: &Sandbox, name: &str, bundle_id: &str, extra: &str) -> std::path::PathBuf {
+    let app = s.apps.join(format!("{name}.app"));
+    std::fs::create_dir_all(app.join("Contents")).unwrap();
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        format!(
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{bundle_id}</string>\
+             <key>CFBundleShortVersionString</key><string>1.0</string>{extra}</dict></plist>"
+        ),
+    )
+    .unwrap();
+    app
+}
+
+#[test]
+fn an_outside_app_is_adopted_on_sight_and_can_be_uninstalled() {
+    let s = sandbox();
+    let app = outside_app(&s, "Wall Paper", "x.Wallpaper", "");
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("==> Adopted Wall Paper"));
+    let m = s.manifest();
+    assert!(
+        m.contains("name = \"Wall Paper\"")
+            && m.contains("resolved_by = \"adopted\"")
+            && m.contains("version = \"1.0\"")
+            && m.contains("team_id = \"ABCDE12345\""),
+        "{m}"
+    );
+    // Only once, and nothing about the app changed.
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Adopted").not());
+    assert!(app.exists());
+    s.cmd().args(["outdated"]).assert().success();
+    s.cmd()
+        .args(["upgrade", "Wall Paper", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("no update source"));
+    s.cmd()
+        .args(["uninstall", "Wall Paper", "-y"])
+        .assert()
+        .success();
+    assert!(!app.exists() && s.home.join(".Trash/Wall Paper.app").exists());
+}
+
+#[test]
+fn apples_own_apps_and_adoption_switched_off_are_left_alone() {
+    let s = sandbox();
+    outside_app(&s, "Safari", "com.apple.Safari", "");
+    s.cmd().arg("list").assert().success();
+    assert!(s.manifest().is_empty(), "{}", s.manifest());
+    outside_app(&s, "Other", "x.other", "");
+    s.cmd()
+        .args(["config", "set", "adopt", "off"])
+        .assert()
+        .success();
+    s.cmd().arg("list").assert().success();
+    assert!(s.manifest().is_empty(), "{}", s.manifest());
+}
+
+#[test]
+fn a_dry_run_adopts_nothing() {
+    let s = sandbox();
+    outside_app(&s, "Other", "x.other", "");
+    s.cmd().args(["upgrade", "--all", "-n"]).assert().success();
+    assert!(s.manifest().is_empty(), "{}", s.manifest());
+}
+
+#[test]
+fn an_adopted_app_that_a_cask_carries_is_handed_to_homebrew_on_upgrade() {
+    let s = sandbox();
+    let app = outside_app(&s, "Claude", "com.anthropic.claude", "");
+    // A same-named cask for another product must not match.
+    outside_app(&s, "Gemini", "com.google.GeminiMacOS", "");
+    s.reply(
+        "brew info --cask --json=v2 claude",
+        r#"{"casks":[{"token":"claude","artifacts":[{"app":["Claude.app"]}]}]}"#,
+    )
+    .reply(
+        "brew info --cask --json=v2 gemini",
+        r#"{"casks":[{"token":"gemini","artifacts":[{"app":["Gemini 2.app"]}]}]}"#,
+    );
+    s.cmd().arg("list").assert().success();
+    let m = s.manifest();
+    assert!(m.contains("update_source = \"cask:claude\""), "{m}");
+    assert!(!m.contains("cask:gemini"), "{m}");
+    assert!(
+        !s.calls().contains("--adopt"),
+        "listing changes nothing in Homebrew"
+    );
+    s.cmd()
+        .args(["upgrade", "Claude", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Undo").not());
+    let c = s.calls();
+    assert!(
+        c.contains("brew install --cask --adopt claude")
+            && c.contains("brew upgrade --cask claude"),
+        "{c}"
+    );
+    assert!(
+        s.manifest().contains("source = \"cask\""),
+        "{}",
+        s.manifest()
+    );
+    assert!(app.exists());
+}
+
+#[test]
+fn an_adopted_app_with_an_update_feed_is_checked_against_it() {
+    let s = sandbox();
+    outside_app(
+        &s,
+        "Feedy",
+        "x.feedy",
+        "<key>SUFeedURL</key><string>https://feedy.example/appcast.xml</string>",
+    );
+    s.cmd().arg("list").assert().success();
+    assert!(
+        s.manifest()
+            .contains("update_source = \"appcast:https://feedy.example/appcast.xml\"")
+    );
+    let recipe = std::fs::read_to_string(s.config_dir().join("recipes/Feedy.toml")).unwrap();
+    assert!(
+        recipe.contains("appcast = ") && recipe.contains("Feedy.app"),
+        "{recipe}"
+    );
+}
+
+#[test]
+fn an_adopted_app_deleted_by_hand_is_forgotten() {
+    let s = sandbox();
+    let app = outside_app(&s, "Gone", "x.gone", "");
+    s.cmd().arg("list").assert().success();
+    std::fs::remove_dir_all(app).unwrap();
+    s.cmd().arg("list").assert().success();
+    assert!(!s.manifest().contains("Gone"), "{}", s.manifest());
+}

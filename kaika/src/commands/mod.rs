@@ -6,6 +6,7 @@
 //!
 //! | module | commands |
 //! |---|---|
+//! | `adopt` | apps installed without kaika, recorded before `list`, `info`, `outdated`, `upgrade`, `uninstall` |
 //! | `install` | `install`: resolving a name or URL to a backend or a vendor download |
 //! | `uninstall`, `upgrade` | `uninstall`, `upgrade`, `update` |
 //! | `query` | `search`, `info`; `rows` (what is installed) backs `list` and the others |
@@ -15,6 +16,7 @@
 //! | `setup` | `setup`: missing tools, Python, the Gemini key; runs by itself on a Mac without Homebrew |
 //! | `run` | the plan: confirm it, then carry it out |
 
+mod adopt;
 mod housekeeping;
 mod install;
 mod outdated;
@@ -106,6 +108,15 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
                 net::PROBE
             ),
         });
+    }
+    // Whatever reads or changes what is installed first takes in what was installed without kaika. Not under -n.
+    let reads_installed = match &cmd {
+        Cmd::List | Cmd::Info { .. } | Cmd::Outdated { .. } => true,
+        Cmd::Uninstall { act, .. } | Cmd::Upgrade { act, .. } => !act.dry_run,
+        _ => false,
+    };
+    if reads_installed {
+        adopt::adopt(ctx)?;
     }
     match cmd {
         Cmd::Install { names, act } => {

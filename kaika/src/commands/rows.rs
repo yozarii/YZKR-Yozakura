@@ -54,14 +54,22 @@ pub(super) fn live_rows(ctx: &Ctx) -> KResult<Vec<Row>> {
             managed: true,
         });
     }
-    for a in app::unowned(&ctx.dirs.apps, &owned) {
-        rows.push(Row {
-            source: "app".into(),
-            name: a,
-            version: String::new(),
-            reference: String::new(),
-            managed: false,
-        });
+    let from_store = rows.iter().any(|r| r.source == "mas");
+    for dir in [ctx.dirs.apps.clone(), ctx.dirs.home.join("Applications")] {
+        for a in app::unowned(&dir, &owned) {
+            let path = dir.join(format!("{a}.app"));
+            // An App Store app is already listed under `mas`, often with a longer name.
+            if from_store && path.join("Contents/_MASReceipt/receipt").exists() {
+                continue;
+            }
+            rows.push(Row {
+                source: "app".into(),
+                name: a,
+                version: String::new(),
+                reference: path.to_string_lossy().into_owned(),
+                managed: false,
+            });
+        }
     }
     rows.sort_by(|a, b| {
         (&a.source, a.name.to_lowercase()).cmp(&(&b.source, b.name.to_lowercase()))

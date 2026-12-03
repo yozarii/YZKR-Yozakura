@@ -1,6 +1,7 @@
 //! `kaika upgrade` and `kaika update`: refresh the indexes, and upgrade packages through their backend or, for vendor
 //! downloads, through the recipe's release feed.
 
+use super::adopt::{ADOPTED, cask_for};
 use super::rows::find_installed;
 use super::run::run_plan;
 use super::{Ctx, KErr, KResult, say};
@@ -65,6 +66,42 @@ fn require_known_signer(e: &Entry, job: &Job) -> KResult {
     Ok(())
 }
 
+/// An adopted app that no recipe covers: it is upgraded through a cask, or not by kaika at all.
+pub(super) fn without_recipe(e: &Entry) -> bool {
+    e.resolved_by == ADOPTED && recipe_source(&e.update_source).is_none()
+}
+
+fn recipe_source(update_source: &str) -> Option<&str> {
+    ["recipe:", "appcast:"]
+        .iter()
+        .find_map(|p| update_source.strip_prefix(p))
+}
+
+/// Plan the hand-over of an adopted app to its cask, then the cask's own upgrade. False when no cask carries it. A
+/// cask that was not found at adoption (kaika may have been offline) is looked for again.
+fn hand_to_homebrew(ctx: &Ctx, plan: &mut Plan, e: &Entry) -> bool {
+    let token = match e.update_source.strip_prefix("cask:") {
+        Some(t) => t.to_string(),
+        None => match cask_for(ctx, &e.name, "") {
+            Some(t) => t,
+            None => return false,
+        },
+    };
+    plan.actions.push(Action::Cmd {
+        argv: argv(&["brew", "install", "--cask", "--adopt", &token]),
+        admin: false,
+    });
+    plan.actions.push(Action::HandOver {
+        name: e.name.clone(),
+        token: token.clone(),
+    });
+    plan.actions.push(Action::Cmd {
+        argv: argv(&["brew", "upgrade", "--cask", &token]),
+        admin: false,
+    });
+    true
+}
+
 pub(super) fn upgrade(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResult {
     if names.is_empty() && !all {
         return Err(KErr::usage("name the packages to upgrade, or pass --all"));
@@ -99,6 +136,10 @@ fn plan_everything(ctx: &Ctx, plan: &mut Plan, act: Act) -> KResult {
         });
     }
     for e in m.packages.iter().filter(|e| e.source == "direct") {
+        if without_recipe(e) {
+            hand_to_homebrew(ctx, plan, e);
+            continue;
+        }
         match direct_upgrade_job(ctx, e, act.force) {
             Ok(Some(j)) => match require_known_signer(e, &j) {
                 Ok(()) => plan.actions.push(Action::Direct(Box::new(j))),
@@ -124,6 +165,18 @@ fn plan_one(ctx: &Ctx, plan: &mut Plan, raw: &str, act: Act) -> KResult {
                 .get("direct", &row.name)
                 .cloned()
                 .ok_or_else(|| KErr::fail("manifest entry missing"))?;
+            if without_recipe(&e) {
+                if !hand_to_homebrew(ctx, plan, &e) {
+                    say(
+                        ctx,
+                        &format!(
+                            "{}: no update source is known (it may update itself); kaika can still uninstall it",
+                            e.name
+                        ),
+                    );
+                }
+                return Ok(());
+            }
             match direct_upgrade_job(ctx, &e, act.force)? {
                 Some(j) => {
                     require_known_signer(&e, &j)?;

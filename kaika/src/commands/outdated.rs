@@ -4,7 +4,7 @@
 //! updates is new since the last notice, posts one notification ("Run: kaika upgrade --all"). It never installs.
 
 use super::rows::{Row, live_rows};
-use super::upgrade::{direct_upgrade_job, update};
+use super::upgrade::{direct_upgrade_job, update, without_recipe};
 use super::{Ctx, KResult, say};
 use crate::backend;
 use crate::manifest::Manifest;
@@ -41,7 +41,11 @@ fn outdated_lines(ctx: &Ctx) -> KResult<(Vec<Update>, Vec<String>)> {
     }
     let m = Manifest::load(&ctx.dirs)?;
     let mut warnings = vec![];
-    for e in m.packages.iter().filter(|e| e.source == "direct") {
+    for e in m
+        .packages
+        .iter()
+        .filter(|e| e.source == "direct" && !without_recipe(e))
+    {
         match direct_upgrade_job(ctx, e, false) {
             Ok(Some(j)) => lines.push(Update {
                 package: format!("direct:{}", e.name),

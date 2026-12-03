@@ -147,6 +147,7 @@ enum Done {
     Installed { name: String, undo: bool },
     Upgraded(String),
     Removed(String),
+    HandedOver(String),
 }
 
 impl Done {
@@ -155,6 +156,7 @@ impl Done {
             Done::Installed { name, .. } => format!("installed {name}"),
             Done::Upgraded(name) => format!("upgraded {name}"),
             Done::Removed(name) => format!("removed {name}"),
+            Done::HandedOver(name) => format!("handed {name} to Homebrew"),
         }
     }
 }
@@ -229,6 +231,11 @@ fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KRe
             m.remove(source, name);
             m.save()?;
             done.push(Done::Removed(name.clone()));
+        }
+        Action::HandOver { name, token } => {
+            m.remove("direct", name);
+            record_backend_install(ctx, m, "cask", token, token, "adopted")?;
+            done.push(Done::HandedOver(name.clone()));
         }
         Action::RemoveDirect { entry, zap } => {
             step(ctx, &format!("Removing {}", entry.name));

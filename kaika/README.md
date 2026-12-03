@@ -80,6 +80,13 @@ App Store apps go through `mas`, which uses the Apple ID signed in to the App St
 account has already obtained once, and asks for your administrator password itself. kaika never handles Apple ID
 credentials and explains this when `mas` fails.
 
+## Apps installed without kaika
+
+`list`, `info`, `outdated`, `upgrade` and `uninstall` first adopt every app nothing manages yet. Only kaika's records
+change. Each gets the best update source found: the recipe of that name, the cask that installs exactly that bundle
+(handed to Homebrew at its first `upgrade`, shown in the plan), or the app's own Sparkle feed. An app with none can
+still be uninstalled (to the Trash). Apple's apps are left alone. `kaika config set adopt off` turns this off.
+
 ## Where things live
 
 Everything kaika owns is in one folder, `~/.kaika` (move it with `KAIKA_HOME`):
