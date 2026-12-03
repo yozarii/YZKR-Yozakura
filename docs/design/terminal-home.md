@@ -155,7 +155,20 @@ Terminal.app stays available throughout.
 1. Window, colors, pinned header, prompt and closing lines.
 2. Real values for `np`, `kaika`, `vpn` and `running`.
 3. `miru`.
-4. Later pieces, each with its own design: shortcuts for apps, installs and passwords; files; notes; GitHub; YouTube Music.
+4. The install script.
+5. Later pieces, each with its own design: shortcuts for apps, installs and passwords; files; notes; GitHub; YouTube Music.
+
+## Install script
+
+Written once the setup itself is finished. One command in `terminal/` makes every change needed to use the new setup in place of Terminal.app.
+
+- All software (Ghostty, `tmux`, the font and anything added later) is installed through `kaika`, not by calling Homebrew or downloading directly.
+- If `kaika` is missing, the script builds it from `kaika/` and runs `kaika setup` first.
+- It follows `kaika`'s flags: `-n` prints the plan and changes nothing, `-y` skips the confirmation. By default it shows the plan and asks.
+- It puts the configuration in place, backing up any file it would replace, and makes Ghostty the everyday terminal (proposed: takes Terminal's place in the Dock and opens `.command` files).
+- Terminal.app is part of macOS and stays installed as a fallback.
+- Running it again is safe and brings an existing setup up to date.
+- Proposed: an uninstall option that restores the backups.
 
 ## Constraints
 
