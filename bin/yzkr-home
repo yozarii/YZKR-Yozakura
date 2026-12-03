@@ -1,0 +1,8 @@
+#!/bin/sh
+# Opens the YZKR terminal home screen in a new Ghostty window (see terminal/).
+# It reads only the config in terminal/ and changes no settings of yours.
+root=$(cd "$(dirname "$0")/.." && pwd)/terminal
+app=/Applications/Ghostty.app
+[ -d "$app" ] || { echo "yzkr-home: Ghostty is missing. Run: kaika install cask:ghostty" >&2; exit 127; }
+exec open -na "$app" --args --config-default-files=false \
+  --config-file="$root/ghostty.conf" --command="direct:$root/session.zsh"

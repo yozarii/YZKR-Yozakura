@@ -1,6 +1,6 @@
 # Terminal home screen and `miru` (design, 2026-12-03)
 
-Status: **the look is agreed. Nothing is built.** The build approach is proposed, not confirmed (see Approaches). The code will live in a top-level `terminal/` folder, next to `kaika/`, with a launcher in `bin/`.
+Status: **step 1 is built** in [`terminal/`](../../terminal/README.md) with Ghostty and `tmux`, started with `bin/yzkr-home`. Real status values, `miru` and the install script are not built.
 
 ## Intent
 
@@ -78,7 +78,7 @@ Battery was suggested and not added. Other ideas, undecided: free disk space, ne
 - Output prints plainly, with no side lines.
 - A command that prints something ends with a closing line, `─❯` in the same columns as in `╰─❯`: `done` or `failed`, the line count and the run time.
 - A command that prints nothing (such as `cd`) gets no closing line.
-- Proposed: a command that fails without printing anything still gets `─❯ failed`, so the failure is visible.
+- A command that fails without printing anything still gets `─❯ failed`, so the failure is visible.
 - Interactive and full-screen programs take over normally.
 
 ## Long-running processes and `miru`
@@ -129,14 +129,14 @@ Picked by eye from a small preview of the wallpaper; sample exact shades when bu
 
 ## Approaches
 
-| | Ghostty + `tmux` (proposed) | WezTerm | Own program or app | Fork of a terminal |
+| | Ghostty + `tmux` (chosen) | WezTerm | Own program or app | Fork of a terminal |
 |---|---|---|---|---|
 | Pinned top | A `tmux` pane running a script | A WezTerm pane set up in Lua | Drawn by us | Drawn by the changed terminal |
 | `miru` | `tmux` keeps processes alive after the window closes | Needs its own setup | Ours to build | Ours to build |
 | Updates | Both tools update normally | Last stable release was February 2024 | Ours plus its libraries | Upstream changes must be merged |
 | Risk | Copying and scrolling differ from other Mac apps unless configured | A header pane can be clicked or resized | Much more work | Most upkeep |
 
-**Why the proposal:** the agreed look no longer needs output to be wrapped in brackets, so existing tools can draw it, with the least code to maintain. None of this setup has been tested yet.
+**Why this choice:** the agreed look no longer needs output to be wrapped in brackets, so existing tools can draw it, with the least code to maintain.
 
 An earlier design wrapped all output in a continuous bracket with a pinned folder line. A throwaway Rust test showed that this could be built as an own program; the simpler prompt replaced it.
 
@@ -178,9 +178,8 @@ Written once the setup itself is finished. One command in `terminal/` makes ever
 
 ## Open questions
 
-1. Confirm the build approach.
-2. Do background processes survive closing the window? (Proposed: yes.)
-3. Font (needs Japanese characters to line up; a Nerd Font if icons are used).
+1. Do background processes survive closing the window? (Proposed: yes.)
+2. Font (needs Japanese characters to line up; a Nerd Font if icons are used).
 
 ## Left to the builder
 

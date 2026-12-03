@@ -15,7 +15,7 @@ All design documents live here.
 
 ## Terminal home screen
 
-- [terminal-home.md](terminal-home.md): terminal home screen design (2026-12-03), the synthwave look with a pinned header, simple prompt and `miru`. Look agreed, nothing built.
+- [terminal-home.md](terminal-home.md): terminal home screen design (2026-12-03). Step 1 built in `terminal/`.
 
 ## AI OS
 
