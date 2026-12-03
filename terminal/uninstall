@@ -20,6 +20,7 @@ if [[ -e $backup/ghostty-config ]]; then
   mv $backup/ghostty-config $config
 fi
 our_term && rm -rf $term
+our_term $old_term && rm -rf $old_term
 open_scripts_with $terminal || die ".command files still open in Ghostty; nothing else removed"
 dock restore || die "the Dock is unchanged; nothing else removed"
 rm -rf $dest

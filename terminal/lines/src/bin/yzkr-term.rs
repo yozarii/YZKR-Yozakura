@@ -1,4 +1,4 @@
-//! The program inside Term.app, so that Spotlight finds the terminal as "term". It only asks
+//! The program inside ~/Applications/Terminal.app, so that Spotlight finds this terminal. It only asks
 //! macOS for Ghostty: a window comes forward, or opens if Ghostty has none.
 
 use std::os::unix::process::CommandExt;

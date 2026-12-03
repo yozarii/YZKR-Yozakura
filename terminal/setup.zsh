@@ -3,7 +3,9 @@ dest=$HOME/.local/share/yzkr-terminal
 backup=$dest/backup
 config=$HOME/.config/ghostty/config
 marker='# Written by YZKR terminal/install.'
-term=$HOME/Applications/Term.app
+term=$HOME/Applications/Terminal.app
+# The name an earlier install used.
+old_term=$HOME/Applications/Term.app
 term_id=local.yzkr.term
 ghostty=${YZKR_GHOSTTY:-/Applications/Ghostty.app}
 terminal=/System/Applications/Utilities/Terminal.app
@@ -41,7 +43,8 @@ confirm() {
 }
 
 ours() { [[ -r $config && $(head -n 1 $config) == $marker ]] }
-our_term() { [[ $(defaults read $term/Contents/Info CFBundleIdentifier 2>/dev/null) == $term_id ]] }
+# Is the app at $1 (default: the current one) the one we made?
+our_term() { [[ $(defaults read ${1:-$term}/Contents/Info CFBundleIdentifier 2>/dev/null) == $term_id ]] }
 
 # Opens .command and .tool files with the app at $1. macOS may ask you to confirm.
 open_scripts_with() {

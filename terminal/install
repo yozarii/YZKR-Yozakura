@@ -15,7 +15,7 @@ plan=()
 plan+=(
   "Copy the terminal to $dest and build its two small programs"
   "Make plain Ghostty open it: $config (an existing file is kept in $backup)"
-  "Add $term, so Spotlight finds the terminal as \"term\""
+  "Add $term, so Spotlight finds this terminal as \"Terminal\""
   "Open .command and .tool files with Ghostty instead of Terminal (macOS may ask you)"
   "Put Ghostty in Terminal's place in the Dock"
 )
@@ -52,18 +52,19 @@ command = direct:$dest/terminal/session.zsh" > $config
 
 [[ -e $term ]] && ! our_term && die "$term exists and is not ours; move it away first"
 rm -rf $term
+our_term $old_term && rm -rf $old_term
 mkdir -p ${term:h}
 mkdir -p $term/Contents/MacOS $term/Contents/Resources
-cp $dest/terminal/lines/target/release/yzkr-term $term/Contents/MacOS/Term || die "could not create $term"
-cp $ghostty/Contents/Resources/Ghostty.icns $term/Contents/Resources/Term.icns
+cp $dest/terminal/lines/target/release/yzkr-term $term/Contents/MacOS/Terminal || die "could not create $term"
+cp $ghostty/Contents/Resources/Ghostty.icns $term/Contents/Resources/Terminal.icns
 # LSUIElement: no Dock icon of its own, it only opens Ghostty.
 print -r -- '<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>Term</string>
-<key>CFBundleDisplayName</key><string>Term</string>
-<key>CFBundleExecutable</key><string>Term</string>
-<key>CFBundleIconFile</key><string>Term</string>
+<key>CFBundleName</key><string>Terminal</string>
+<key>CFBundleDisplayName</key><string>Terminal</string>
+<key>CFBundleExecutable</key><string>Terminal</string>
+<key>CFBundleIconFile</key><string>Terminal</string>
 <key>CFBundleIdentifier</key><string>'$term_id'</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>
@@ -77,4 +78,4 @@ mdimport $term 2>/dev/null
 open_scripts_with $ghostty || print -ru2 -- "$name: .command files still open in Terminal"
 dock swap || print -ru2 -- "$name: the Dock is unchanged"
 
-print "Done. Type \"term\" in Spotlight. Undo with: $dest/terminal/uninstall"
+print "Done. Type \"term\" in Spotlight and pick the Terminal with the ghost. Undo with: $dest/terminal/uninstall"
