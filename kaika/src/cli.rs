@@ -94,8 +94,11 @@ pub enum Cmd {
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
-    /// Store your Gemini API key in the macOS Keychain (typed at a hidden prompt)
-    Setup,
+    /// Get this Mac ready: Homebrew and the other missing tools, then your free Gemini key (kept in the Keychain)
+    Setup {
+        #[command(flatten)]
+        act: Act,
+    },
     /// Show or change configuration: `config`, `config get KEY`, `config set KEY VALUE`, `config path`
     Config { args: Vec<String> },
 }

@@ -271,6 +271,21 @@ impl<'a> GeminiDecider<'a> {
         }
     }
 
+    /// One small decision, to show that the key works. Err says what the API answered.
+    pub fn check(&self) -> Result<(), String> {
+        let keys = ["a".to_string(), "b".to_string()];
+        self.ask_decider(
+            Task::Site,
+            "firefox",
+            &keys,
+            &[
+                "mozilla.org: Firefox, from Mozilla".into(),
+                "example.com: an example page".into(),
+            ],
+        )
+        .map(drop)
+    }
+
     /// POST a JSON body; the key travels in curl's config on stdin.
     fn post(&self, url: &str, body: &Value, max_secs: u32) -> Result<String, String> {
         let key = self.key()?;

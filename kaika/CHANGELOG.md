@@ -7,6 +7,9 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **First-run setup.** `kaika setup` installs what is missing (Homebrew with its Command Line Tools, Node, `mas`, `uv`)
+  from one plan, offers Python, and walks you through a free Gemini key with a test call. A Mac without Homebrew gets it
+  before its first install.
 - **Homebrew-style output.** `==>` headings for resolving, the numbered plan, each step and what was verified, with a
   progress bar for downloads and a closing summary that says how to undo an install. `-q` and `--json` stay terse.
 - **One-key confirmations.** As in Homebrew, press `y` or `n`; no Return needed.

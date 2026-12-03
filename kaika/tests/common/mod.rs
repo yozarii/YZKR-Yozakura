@@ -160,6 +160,7 @@ esac"#,
             .env("PATH", format!("{}:/usr/bin:/bin", self.stubs.display()))
             .env("HOME", &self.home)
             .env("KAIKA_APPS_DIR", &self.apps)
+            .env("KAIKA_BREW_PREFIX", self.root.path().join("brew"))
             .env("KAIKA_MODELS", "off")
             .env("KAIKA_BROWSER", "off")
             .env("KAIKA_TEST_MODE", "1")
@@ -197,6 +198,10 @@ esac"#,
         self.stub("defaults", 0, Match::Any);
         self.stub("hdiutil", 0, Match::Exact);
         self.stub("sudo", 0, Match::Exact);
+        // Never the real ones: they would open dialogs, the browser or the Keychain.
+        self.stub("xcode-select", 0, Match::Any);
+        self.stub("security", 44, Match::Exact);
+        self.stub("open", 0, Match::Any);
         self.good_signature("ABCDE12345");
         self.reply(Sandbox::PROBE, "");
         self

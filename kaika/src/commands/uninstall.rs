@@ -50,5 +50,6 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
             }
         }
     }
-    run_plan(ctx, plan, act)
+    run_plan(ctx, plan, act)?;
+    Ok(())
 }

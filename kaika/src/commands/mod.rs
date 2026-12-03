@@ -12,6 +12,7 @@
 //! | `outdated` | `outdated`, and its `--notify` daily check |
 //! | `schedule` | `schedule`: the launchd job that runs that check |
 //! | `housekeeping` | `doctor`, `cleanup`, `config` |
+//! | `setup` | `setup`: missing tools, Python, the Gemini key; runs by itself on a Mac without Homebrew |
 //! | `run` | the plan: confirm it, then carry it out |
 
 mod housekeeping;
@@ -107,7 +108,10 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
         });
     }
     match cmd {
-        Cmd::Install { names, act } => install::install(ctx, &names, act),
+        Cmd::Install { names, act } => {
+            setup::first_run(ctx, act)?;
+            install::install(ctx, &names, act)
+        }
         Cmd::Uninstall { names, zap, act } => uninstall::uninstall(ctx, &names, zap, act),
         Cmd::Upgrade { names, all, act } => upgrade::upgrade(ctx, &names, all, act),
         Cmd::Update => upgrade::update(ctx),
@@ -122,7 +126,7 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
             at,
             dry_run,
         } => schedule::schedule(ctx, &action, &at, dry_run),
-        Cmd::Setup => setup::setup(ctx),
+        Cmd::Setup { act } => setup::setup(ctx, act),
         Cmd::Config { args } => housekeeping::config(ctx, &args),
     }
 }

@@ -45,7 +45,8 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
         };
         add_to_plan(&mut plan, resolution, explicit_source)?;
     }
-    run_plan(ctx, plan, act)
+    run_plan(ctx, plan, act)?;
+    Ok(())
 }
 
 fn add_to_plan(plan: &mut Plan, resolution: Resolution, explicit_source: bool) -> KResult {

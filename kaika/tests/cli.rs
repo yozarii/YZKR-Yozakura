@@ -2870,3 +2870,130 @@ fn a_failure_names_the_step_and_what_was_already_done() {
             ),
         );
 }
+
+// ---------- first-run setup ----------
+
+const BREW_INSTALLER: &str = "Homebrew/install/HEAD/install.sh";
+
+/// A Mac with nothing: no brew, mas or uv. The stand-in installer (`bash -c ...`) puts a stand-in brew where
+/// Homebrew would, which kaika must then find although it is not on PATH.
+fn fresh_mac() -> Sandbox {
+    let s = sandbox();
+    for t in ["brew", "mas", "uv"] {
+        std::fs::remove_file(s.stubs.join(t)).unwrap();
+    }
+    let bin = s.root.path().join("brew/bin");
+    s.custom_stub(
+        "bash",
+        &format!(
+            "mkdir -p {b} && printf '#!/bin/sh\\necho \"brew $*\" >> \"$KAIKA_STUB_LOG\"\\n' > {b}/brew && chmod +x {b}/brew",
+            b = bin.display()
+        ),
+    );
+    s
+}
+
+#[test]
+fn setup_shows_one_plan_with_the_literal_homebrew_command_and_changes_nothing_with_n() {
+    let s = fresh_mac();
+    s.cmd().args(["setup", "-n"]).assert().success().stdout(
+        predicate::str::contains(BREW_INSTALLER)
+            .and(predicate::str::contains("(needs administrator rights)"))
+            .and(predicate::str::contains("brew install node mas uv")),
+    );
+    assert!(!s.calls().contains("bash -c"), "{}", s.calls());
+    assert!(!s.calls().contains("security"), "{}", s.calls());
+}
+
+#[test]
+fn setup_without_a_terminal_or_yes_exits_4() {
+    let s = fresh_mac();
+    s.cmd().arg("setup").assert().code(4);
+    assert!(!s.calls().contains("bash -c"));
+}
+
+#[test]
+fn setup_installs_homebrew_then_the_missing_tools_and_records_them() {
+    let s = fresh_mac();
+    s.cmd()
+        .args(["setup", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Undo: kaika uninstall node mas uv",
+        ));
+    let c = s.calls();
+    assert!(
+        c.contains("bash -c") && c.contains("brew install node mas uv"),
+        "{c}"
+    );
+    assert!(
+        !c.contains("python"),
+        "-y never answers the Python question: {c}"
+    );
+    assert!(s.manifest().contains("name = \"uv\""));
+}
+
+#[test]
+fn setup_with_every_tool_present_installs_nothing() {
+    let s = sandbox();
+    s.stub("node", 0, Match::Exact);
+    s.cmd()
+        .args(["setup", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("==> Tools: all present"));
+    assert!(!s.calls().contains("brew install"));
+}
+
+#[test]
+fn setup_at_a_terminal_asks_for_python_then_guides_the_key_and_tests_it() {
+    let s = sandbox();
+    s.stub("node", 0, Match::Exact);
+    s.stub("security", 0, Match::Exact);
+    s.reply(
+        "security find-generic-password -a kaika -s kaika-gemini-api-key -w",
+        "k\n",
+    );
+    s.custom_stub(
+        "curl",
+        "case \"$*\" in *-K*) cat >/dev/null; echo '{\"answers\":{\"q\":{\"probabilities\":{\"a\":0.9,\"b\":0.05,\"none\":0.05}}}}' ;; esac",
+    );
+    s.cmd()
+        .env("KAIKA_ASSUME_TTY", "1")
+        .arg("setup")
+        .write_stdin("yy")
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("click \"Create API key\"")
+                .and(predicate::str::contains("==> Gemini key: ready")),
+        );
+    let c = s.calls();
+    assert!(c.contains("uv python install"), "{c}");
+    assert!(
+        c.contains("open https://aistudio.google.com/api-keys"),
+        "{c}"
+    );
+}
+
+#[test]
+fn the_first_install_on_a_mac_without_homebrew_runs_setup_after_asking() {
+    let s = fresh_mac();
+    s.cmd().args(["install", "jq", "-y"]).assert().code(4);
+    assert!(
+        !s.calls().contains("bash -c"),
+        "-y does not consent to Homebrew"
+    );
+    let s = fresh_mac();
+    let out = s
+        .cmd()
+        .env("KAIKA_ASSUME_TTY", "1")
+        .args(["install", "jq"])
+        .write_stdin("ynn")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains("First run"), "{text}");
+    assert!(s.calls().contains("bash -c"), "{}", s.calls());
+}

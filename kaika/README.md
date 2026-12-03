@@ -26,8 +26,13 @@ kaika is a Rust program for Apple-silicon Macs (Rust 1.88 or newer to build it).
 ```bash
 cd kaika
 cargo install --path .       # puts kaika in ~/.cargo/bin
+kaika setup                  # missing tools (Homebrew, Node, mas, uv), then Python and your free Gemini key
 kaika doctor                 # backends, state, browser, decision model
 ```
+
+`setup` shows one plan and asks once; Homebrew's installer script is shown literally. Python (through uv) and the
+key are separate questions at a terminal. On a Mac without Homebrew, the first `kaika install` runs it by itself and
+asks even with `-y`. `-n` only shows the plan; `setup -f` enters a new key.
 
 `packaging/` has the Homebrew formula and the release steps.
 

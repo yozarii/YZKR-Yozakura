@@ -85,7 +85,8 @@ pub(super) fn upgrade(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
             plan_one(ctx, &mut plan, n, act)?;
         }
     }
-    run_plan(ctx, plan, act)
+    run_plan(ctx, plan, act)?;
+    Ok(())
 }
 
 /// Every backend's own upgrade-all, then every vendor download whose feed has something newer.

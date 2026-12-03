@@ -1,39 +1,167 @@
-//! `kaika setup`: put the Gemini API key in the macOS Keychain, typed at a hidden prompt.
+//! `kaika setup`: get a Mac ready. One plan and one confirmation for the missing tools (Homebrew, Node, `mas`, `uv`),
+//! then, at a terminal, two questions of their own: Python, and a free Gemini key.
 //!
 //! kaika never sees the key: `security add-generic-password ... -w` (with no value) prompts for it on the terminal
 //! without echo, and the Keychain stores it encrypted under the login. kaika afterwards reads it by name when a
 //! decision needs it (see `gemini::KeySource`). Nothing is echoed, logged or written to a file.
 
-use super::{Ctx, KErr, KResult, say};
-use crate::gemini::{KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE, KeySource};
+use super::run::{ask, run_plan, tty};
+use super::{Ctx, KErr, KResult, say, step};
+use crate::cli::Act;
+use crate::gemini::{GeminiDecider, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE, KeySource};
+use crate::plan::{Action, Plan};
 use crate::runner::argv;
-use std::io::IsTerminal;
 
-pub(super) fn setup(ctx: &Ctx) -> KResult {
-    run(
+const KEYS_PAGE: &str = "https://aistudio.google.com/api-keys";
+
+/// Homebrew's own install command, as its home page gives it; a failed download fails the step.
+const INSTALL_HOMEBREW: &str = "s=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh) && /bin/bash -c \"$s\"";
+
+pub(super) fn setup(ctx: &Ctx, act: Act) -> KResult {
+    let plan = tool_plan(ctx);
+    if plan.is_empty() {
+        step(ctx, "Tools: all present");
+    } else if !run_plan(ctx, plan, act)? {
+        return Ok(()); // -n
+    }
+    if act.dry_run {
+        return Ok(());
+    }
+    let interactive = tty() && !ctx.json;
+    if interactive {
+        offer_python(ctx)?;
+    }
+    gemini_key(ctx, interactive, act.force)
+}
+
+/// Before the first install on a Mac that has no Homebrew and no kaika folder yet: run setup, asking even with `-y`,
+/// because Homebrew's installer goes well beyond the thing that was named.
+pub(super) fn first_run(ctx: &Ctx, act: Act) -> KResult {
+    if ctx.r.exists("brew") || ctx.dirs.root.exists() {
+        return Ok(());
+    }
+    step(ctx, "First run: setting up this Mac");
+    setup(
         ctx,
-        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        Act {
+            yes: false,
+            force: false,
+            ..act
+        },
     )
 }
 
-fn run(ctx: &Ctx, interactive: bool) -> KResult {
+/// What is missing. Python is not here: it is a question of its own.
+fn tool_plan(ctx: &Ctx) -> Plan {
+    let mut plan = Plan {
+        title: "set up this Mac".into(),
+        actions: vec![],
+        warnings: vec![],
+    };
+    let brew = ctx.r.exists("brew");
+    let command_line_tools = ctx
+        .r
+        .run(&argv(&["xcode-select", "-p"]))
+        .is_ok_and(|o| o.ok());
+    if !brew {
+        plan.actions.push(Action::Cmd {
+            argv: argv(&["bash", "-c", INSTALL_HOMEBREW]),
+            admin: true,
+        });
+        plan.warnings.push(
+            "this is Homebrew's installer script; it asks for your password and also installs Apple's Command Line Tools"
+                .into(),
+        );
+    } else if !command_line_tools {
+        plan.actions.push(Action::Cmd {
+            argv: argv(&["xcode-select", "--install"]),
+            admin: false,
+        });
+        plan.warnings
+            .push("Apple shows its own dialog: click Install there".into());
+    }
+    let missing: Vec<&str> = ["node", "mas", "uv"]
+        .into_iter()
+        .filter(|t| !ctx.r.exists(t))
+        .collect();
+    if !missing.is_empty() {
+        let mut install = argv(&["brew", "install"]);
+        install.extend(missing.iter().map(|t| t.to_string()));
+        plan.actions.push(Action::Cmd {
+            argv: install,
+            admin: false,
+        });
+        plan.actions.extend(missing.iter().map(|t| Action::Record {
+            source: "brew".into(),
+            name: t.to_string(),
+            reference: t.to_string(),
+            resolved_by: "setup".into(),
+        }));
+    }
+    plan
+}
+
+/// Python through uv, only on a yes; skipped when uv already manages one.
+fn offer_python(ctx: &Ctx) -> KResult {
+    if !ctx.r.exists("uv") {
+        return Ok(());
+    }
+    let managed = ctx.r.run(&argv(&[
+        "uv",
+        "python",
+        "list",
+        "--only-installed",
+        "--managed-python",
+    ]))?;
+    if !managed.stdout.trim().is_empty() {
+        return Ok(());
+    }
+    if !ask("Also install Python (through uv; the system Python is left alone)? [y/n] ") {
+        return Ok(());
+    }
+    step(ctx, "Running uv python install");
+    match ctx.r.run_live(&argv(&["uv", "python", "install"]))? {
+        0 => Ok(()),
+        code => Err(KErr::fail(format!(
+            "`uv python install` failed (exit {code})"
+        ))),
+    }
+}
+
+fn key_source(ctx: &Ctx, keychain: bool) -> KeySource {
+    KeySource::new(&ctx.dirs, ctx.cfg.key_command.as_deref(), keychain)
+}
+
+/// The guided, free Gemini key: open the page, take the key at a hidden prompt, make one test call.
+fn gemini_key(ctx: &Ctx, interactive: bool, force: bool) -> KResult {
+    let stored = ctx.cfg.key_store.as_deref() == Some("keychain");
+    if key_source(ctx, stored).configured() && !force {
+        step(ctx, "Gemini key: already set up (-f enters a new one)");
+        return Ok(());
+    }
     if !interactive {
-        return Err(KErr::usage(
-            "setup types the key at a hidden prompt, so it needs a terminal. Without one, set GEMINI_API_KEY, or put GEMINI_API_KEY=... in ~/.kaika/.env",
-        ));
+        step(
+            ctx,
+            "Gemini key: not set up. Run `kaika setup` in a terminal, set GEMINI_API_KEY, or put GEMINI_API_KEY=... in ~/.kaika/.env",
+        );
+        return Ok(());
+    }
+    step(ctx, "Gemini key (free)");
+    say(
+        ctx,
+        "    kaika asks Google's Gemini API to choose between vendor sites and downloads. Free-tier requests may be used\n    by Google to improve its products.",
+    );
+    if !ask("Set up a key now? [y/n] ") {
+        say(ctx, "    Skipped. `kaika setup` asks again.");
+        return Ok(());
     }
     say(
         ctx,
-        "kaika asks Google's Gemini API (free) to choose between vendor sites and downloads.",
+        &format!(
+            "    Opening {KEYS_PAGE}\n    Sign in with Google, click \"Create API key\" (top right), copy the key, then paste it below.\n    Nothing is shown as you type; it goes into your macOS Keychain, never into a file."
+        ),
     );
-    say(
-        ctx,
-        "Get a free key at https://aistudio.google.com/api-keys, then paste it below. Nothing is shown as you type,",
-    );
-    say(
-        ctx,
-        "and kaika stores it in your macOS Keychain, never in a file.\n",
-    );
+    let _ = ctx.r.run(&argv(&["open", KEYS_PAGE])); // the address is printed above if no browser opens
     let code = ctx.r.run_live(&argv(&[
         "security",
         "add-generic-password",
@@ -46,28 +174,27 @@ fn run(ctx: &Ctx, interactive: bool) -> KResult {
     ]))?;
     if code != 0 {
         return Err(KErr::fail(
-            "the key was not stored (cancelled, or the Keychain refused); nothing changed",
+            "the key was not stored (cancelled, or the Keychain refused); the key setup changed nothing",
         ));
     }
     // Read it back by name (never printed) to prove it is there before remembering that it is.
-    let src = KeySource::new(&ctx.dirs, None, true);
-    match src.resolve(ctx.r) {
-        Ok(Some(_)) => {}
-        _ => {
-            return Err(KErr::fail(
-                "the key was stored but could not be read back; nothing changed. If a Keychain dialog appeared, choose \"Always Allow\" and run `kaika setup` again",
-            ));
-        }
+    if !matches!(key_source(ctx, true).resolve(ctx.r), Ok(Some(_))) {
+        return Err(KErr::fail(
+            "the key was stored but could not be read back. If a Keychain dialog appeared, choose \"Always Allow\" and run `kaika setup` again",
+        ));
     }
     let mut cfg = ctx.cfg.clone();
     cfg.set("key_store", "keychain")?;
     cfg.save(&ctx.dirs)?;
-    say(ctx, "Stored. `kaika doctor` should now say \"Gemini API\".");
-    say(
-        ctx,
-        "(Prefer NordPass? `kaika config set key_command '<command that prints the key>'` instead.)",
-    );
-    Ok(())
+    match GeminiDecider::new(ctx.r, key_source(ctx, true), true).check() {
+        Ok(()) => {
+            step(ctx, "Gemini key: ready");
+            Ok(())
+        }
+        Err(why) => Err(KErr::fail(format!(
+            "the key is stored, but the test call failed: {why}. `kaika setup -f` enters another"
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -76,9 +203,6 @@ mod tests {
     use crate::decision::NoDecider;
     use crate::paths::Dirs;
     use crate::runner::Fake;
-
-    const STORE: &str = "security add-generic-password -U -a kaika -s kaika-gemini-api-key -w";
-    const READ: &str = "security find-generic-password -a kaika -s kaika-gemini-api-key -w";
 
     fn ctx<'a>(r: &'a Fake, d: &'a NoDecider, dirs: Dirs) -> Ctx<'a> {
         Ctx {
@@ -92,41 +216,24 @@ mod tests {
         }
     }
 
+    fn dirs(root: &std::path::Path) -> Dirs {
+        Dirs::from_lookup(|k| (k == "KAIKA_HOME").then(|| root.display().to_string()))
+    }
+
     #[test]
-    fn it_needs_a_terminal_and_touches_nothing_without_one() {
+    fn without_a_terminal_the_key_step_touches_nothing() {
         let (r, d) = (Fake::default(), NoDecider("x".into()));
         let tmp = tempfile::tempdir().unwrap();
-        let dirs =
-            Dirs::from_lookup(|k| (k == "KAIKA_HOME").then(|| tmp.path().display().to_string()));
-        assert_eq!(run(&ctx(&r, &d, dirs), false).unwrap_err().code, 2);
+        gemini_key(&ctx(&r, &d, dirs(tmp.path())), false, false).unwrap();
         assert!(r.log.borrow().is_empty());
     }
 
     #[test]
-    fn a_stored_and_readable_key_is_remembered_and_never_passed_on_a_command_line() {
-        if std::env::var("GEMINI_API_KEY").is_ok() {
-            return;
-        }
+    fn a_configured_key_is_not_asked_for_again() {
+        let (r, d) = (Fake::default(), NoDecider("x".into()));
         let tmp = tempfile::tempdir().unwrap();
-        let dirs =
-            Dirs::from_lookup(|k| (k == "KAIKA_HOME").then(|| tmp.path().display().to_string()));
-        let (r, d) = (
-            Fake::default().with(STORE, "").with(READ, "secret\n"),
-            NoDecider("x".into()),
-        );
-        run(&ctx(&r, &d, dirs.clone()), true).unwrap();
-        let saved = std::fs::read_to_string(tmp.path().join("kaika.toml")).unwrap();
-        assert!(saved.contains("key_store = \"keychain\"") && !saved.contains("secret"));
-        assert!(r.log.borrow().iter().all(|c| !c.contains("secret")));
-    }
-
-    #[test]
-    fn a_cancelled_prompt_changes_nothing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs =
-            Dirs::from_lookup(|k| (k == "KAIKA_HOME").then(|| tmp.path().display().to_string()));
-        let (r, d) = (Fake::default().failing(STORE), NoDecider("x".into()));
-        assert!(run(&ctx(&r, &d, dirs), true).is_err());
-        assert!(!tmp.path().join("kaika.toml").exists());
+        std::fs::write(tmp.path().join(".env"), "GEMINI_API_KEY=abc\n").unwrap();
+        gemini_key(&ctx(&r, &d, dirs(tmp.path())), true, false).unwrap();
+        assert!(r.log.borrow().is_empty());
     }
 }

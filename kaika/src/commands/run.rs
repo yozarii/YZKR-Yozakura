@@ -10,7 +10,7 @@ use crate::recipe;
 use std::io::{IsTerminal, Read, Write};
 
 /// Is there a terminal to ask? `KAIKA_ASSUME_TTY=1` makes the prompt readable from stdin (tests).
-fn tty() -> bool {
+pub(super) fn tty() -> bool {
     std::env::var("KAIKA_ASSUME_TTY").as_deref() == Ok("1") || std::io::stdin().is_terminal()
 }
 
@@ -19,7 +19,7 @@ fn prompt() -> bool {
 }
 
 /// A yes-or-no question answered by one keypress, as Homebrew asks it: no Return needed.
-fn ask(question: &str) -> bool {
+pub(super) fn ask(question: &str) -> bool {
     print!("{question}");
     let _ = std::io::stdout().flush();
     let _keys = keys::Immediate::on_stdin();
@@ -88,11 +88,13 @@ mod keys {
 
 /// Show the plan, ask for the go-ahead unless `-y`, and run it. `-n` shows it and stops; with no terminal and no
 /// `-y` nothing runs and the exit code is 4.
-pub(super) fn run_plan(ctx: &Ctx, plan: Plan, act: Act) -> KResult {
-    if confirm(ctx, &plan, act)? {
+/// Says whether the plan ran.
+pub(super) fn run_plan(ctx: &Ctx, plan: Plan, act: Act) -> KResult<bool> {
+    let go = confirm(ctx, &plan, act)?;
+    if go {
         execute(ctx, &plan)?;
     }
-    Ok(())
+    Ok(go)
 }
 
 /// Whether to run the plan. Prints it when it is shown.
