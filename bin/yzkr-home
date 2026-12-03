@@ -4,5 +4,7 @@
 root=$(cd "$(dirname "$0")/.." && pwd)/terminal
 app=/Applications/Ghostty.app
 [ -d "$app" ] || { echo "yzkr-home: Ghostty is missing. Run: kaika install cask:ghostty" >&2; exit 127; }
+[ -x "$root/lines/target/release/yzkr-lines" ] || {
+  echo "yzkr-home: line counter not built yet. Run: cargo build --release --manifest-path $root/lines/Cargo.toml" >&2; exit 127; }
 exec open -na "$app" --args --config-default-files=false \
   --config-file="$root/ghostty.conf" --command="direct:$root/session.zsh"

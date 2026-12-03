@@ -1,6 +1,6 @@
 # Terminal home screen and `miru` (design, 2026-12-03)
 
-Status: **step 1 is built** in [`terminal/`](../../terminal/README.md) with Ghostty and `tmux`, started with `bin/yzkr-home`. The `np`, `kaika` and `vpn` lines are live; `miru` and the install script are not built.
+Status: **step 1 is built** in [`terminal/`](../../terminal/README.md) with Ghostty, started with `bin/yzkr-home`. The `np`, `kaika` and `vpn` lines are live; `miru` and the install script are not built.
 
 ## Intent
 
@@ -129,14 +129,14 @@ Picked by eye from a small preview of the wallpaper; sample exact shades when bu
 
 ## Approaches
 
-| | Ghostty + `tmux` (chosen) | WezTerm | Own program or app | Fork of a terminal |
+| | Ghostty + `tmux` | WezTerm | Own program or app | Fork of a terminal |
 |---|---|---|---|---|
 | Pinned top | A `tmux` pane running a script | A WezTerm pane set up in Lua | Drawn by us | Drawn by the changed terminal |
 | `miru` | `tmux` keeps processes alive after the window closes | Needs its own setup | Ours to build | Ours to build |
 | Updates | Both tools update normally | Last stable release was February 2024 | Ours plus its libraries | Upstream changes must be merged |
 | Risk | Copying and scrolling differ from other Mac apps unless configured | A header pane can be clicked or resized | Much more work | Most upkeep |
 
-**Why this choice:** the agreed look no longer needs output to be wrapped in brackets, so existing tools can draw it, with the least code to maintain.
+**Chosen: Ghostty with its own split as the header.** Ghostty + `tmux` was built first. Scrolling was awkward there because `tmux` holds the scrollback, so it was replaced on 2026-12-03: the header is a Ghostty split set up through Ghostty's scripting, scrolling and selecting are Ghostty's own, and a small Rust program (`terminal/lines`) counts output lines. The agreed look no longer needs output to be wrapped in brackets, so this needs little code of our own. How `miru` keeps processes alive is decided in its own project.
 
 An earlier design wrapped all output in a continuous bracket with a pinned folder line. A throwaway Rust test showed that this could be built as an own program; the simpler prompt replaced it.
 
@@ -144,9 +144,9 @@ An earlier design wrapped all output in a continuous bracket with a pinned folde
 
 Build the window, colors, pinned header and prompt with closing lines. Test first:
 
-- Counting output lines without altering output (for example from how far `tmux`'s screen moved), including wrapped and very long output.
+- Counting output lines without altering output.
 - Selecting, copying and scrolling.
-- The pinned pane against clicks and divider dragging.
+- The header against clicks and divider dragging.
 
 Terminal.app stays available throughout.
 
@@ -162,7 +162,7 @@ Terminal.app stays available throughout.
 
 Written once the setup itself is finished. One command in `terminal/` makes every change needed to use the new setup in place of Terminal.app.
 
-- All software (Ghostty, `tmux`, the font and anything added later) is installed through `kaika`, not by calling Homebrew or downloading directly.
+- All software (Ghostty, the Rust toolchain for the line counter, the font and anything added later) is installed through `kaika`, not by calling Homebrew or downloading directly.
 - If `kaika` is missing, the script builds it from `kaika/` and runs `kaika setup` first.
 - It follows `kaika`'s flags: `-n` prints the plan and changes nothing, `-y` skips the confirmation. By default it shows the plan and asks.
 - It puts the configuration in place, backing up any file it would replace, and makes Ghostty the everyday terminal (proposed: takes Terminal's place in the Dock and opens `.command` files).

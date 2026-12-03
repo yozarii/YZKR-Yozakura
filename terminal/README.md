@@ -1,13 +1,13 @@
 # YZKR terminal home screen
 
-Ghostty with `tmux` inside: a pinned header, a two-line prompt, and a closing line under each command.
+Ghostty with a pinned header split, a two-line prompt, and a closing line under each command.
 Design: [../docs/design/terminal-home.md](../docs/design/terminal-home.md).
 
 ## Run
 
 ```bash
 kaika install cask:ghostty
-kaika install brew:tmux
+cargo build --release --manifest-path terminal/lines/Cargo.toml
 bin/yzkr-home
 ```
 
@@ -16,18 +16,19 @@ It reads only the files in this folder (plus your own zsh files) and changes no 
 | File | What it does |
 |---|---|
 | `ghostty.conf` | Window size and position, transparency, blur, colors |
-| `tmux.conf` | Pinned header, mouse selection and scrolling |
-| `session.zsh` | Builds one window: header pane above the shell pane |
-| `header.zsh` | Draws the header |
+| `session.zsh` | Starts one window: asks for the header split, then becomes your shell |
+| `header.zsh` | Draws the header, keeps its height and hands focus back to the shell |
+| `ghostty.js` | The few things asked of Ghostty through its scripting |
+| `lines/` | `yzkr-lines`, a small Rust program that passes the shell through and counts its output |
 | `status.zsh` | Looks up `np`, `kaika` and `vpn` in the background, cached in `~/Library/Caches/yzkr-terminal` |
 | `zsh/.zshrc` | Loads your `.zshrc`, then the prompt and closing line |
 
 ## Using it
 
-- Selecting with the mouse copies. Typing while scrolled up returns to the prompt.
-- Scrolling follows the finger line by line, also in `less` and `man`.
-- Hold Shift while dragging for Ghostty's own selection.
+- Scrolling, selecting, copying and ⌘K are Ghostty's own.
+- Clicking the header or moving the divider is undone at once.
 - A new Ghostty window or tab gets its own header and shell.
+- Closing a window ends its shell.
 
 ## Not done yet
 
@@ -46,7 +47,8 @@ It reads only the files in this folder (plus your own zsh files) and changes no 
 
 - `locked` and `unlocked` for `np` are matched from its wording and have only been seen signed out.
 
-- Line counts are screen rows, so a wrapped line counts more than once.
-- Counts for very long output can be too low, since only about 100,000 rows are kept. Near that size they show `+`.
-  Once the scrollback is full, counts above about 10,000 rows can also be too low.
+- Line counts are printed lines, however often they wrap. Progress bars that redraw in place count as one.
 - Full-screen programs run below the header, not over it.
+- The header is found through Ghostty's scripting, which answers for one running Ghostty. If another
+  instance answers, the window opens without a header and says so.
+- Keys typed in the instant after clicking the header are lost.

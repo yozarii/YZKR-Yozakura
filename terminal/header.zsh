@@ -1,7 +1,10 @@
 #!/bin/zsh -f
-# The pinned header. Redraws each minute and when the window changes size.
-zmodload zsh/datetime zsh/zselect
+# The pinned header, a Ghostty split above the shell. Redraws each minute and when
+# the window changes size, keeps its height and never keeps the keyboard.
+#   header.zsh SHELL_PID SHELL_TTY [READY_FILE]
+zmodload zsh/datetime zsh/mathfunc zsh/zselect
 zmodload -F zsh/stat b:zstat
+shell_pid=$1 shell_tty=$2 ready=$3 own_tty=$(tty)
 export LANG=${LANG:-en_US.UTF-8}
 export YZKR_TERMINAL=${YZKR_TERMINAL:-${0:A:h}}
 source $YZKR_TERMINAL/status.zsh
@@ -71,11 +74,60 @@ draw() {
   fi
 }
 
-# Signals proved unreliable for noticing a resize, so look twice a second.
+ghostty() { osascript -l JavaScript $YZKR_TERMINAL/ghostty.js do "$@" &>/dev/null }
+rows() { local -a size=(${=$(stty size)}); print $size[1] }
+# Eight rows, or only the title in a short window.
+wanted() {
+  local -a below=(${=$(stty size <$shell_tty)})
+  (( $(rows) + below[1] < 20 )) && print 2 || print 8
+}
+
+# Moves the divider until the header has its height. Ghostty resizes in screen
+# units, so learn how many make a row from what each step did.
+fit() {
+  local -F per=20
+  local -i i have want after
+  for i in {1..6}; do
+    have=$(rows) want=$(wanted)
+    (( have == want )) && return
+    if (( have > want )); then ghostty $own_tty resize_split:up,$(( int(rint((have - want) * per)) ))
+    else ghostty $own_tty resize_split:down,$(( int(rint((want - have) * per)) )); fi
+    zsleep 0.15
+    after=$(rows)
+    if (( after == have )); then (( per *= 1.5 ))
+    else (( per *= abs(have - want) * 1.0 / abs(have - after) )); fi
+  done
+}
+zsleep() { zselect -t $(( int($1 * 100) )) }
+
+# Hand the keyboard back to the shell below.
+give_back() { ghostty $own_tty goto_split:down }
+
+stty -echo -icanon
+# The alternate screen has no scrollback; 1004 reports when the header gets focus.
+print -n '\e[?1049h\e[?1004h'
+give_back
+fit
+[[ -n $ready ]] && : >| $ready
+settled=$(rows)
+
 state() { print -r -- "$(stty size) $(( EPOCHSECONDS / 60 )) $(cached np) $(cached kaika) $(cached vpn)" }
-while true; do
+seen=
+while kill -0 $shell_pid 2>/dev/null; do
   refresh_all
-  seen=$(state)
-  draw
-  while [[ $(state) == $seen ]]; do zselect -t 50; refresh_all; done
+  now=$(state)
+  [[ $now != $seen ]] && { seen=$now; draw }
+  # Waits half a second unless something is typed or focus changes.
+  if read -r -s -k 1 -t 0.5 key; then
+    if [[ $key == $'\e' ]] && read -r -s -k 2 -t 0.05 rest && [[ $rest == '[I' ]]; then give_back; fi
+    continue
+  fi
+  # A moved divider or resized window: act once the size has stopped changing.
+  have=$(rows)
+  if (( have != settled )); then
+    zsleep 0.3
+    if (( $(rows) == have )); then fit; settled=$(rows); fi
+  fi
 done
+# The shell is gone. Ghostty would keep this split open, so ask for it to close.
+osascript -l JavaScript $YZKR_TERMINAL/ghostty.js close $own_tty &>/dev/null

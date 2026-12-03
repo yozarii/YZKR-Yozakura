@@ -1,0 +1,17 @@
+[package]
+name = "yzkr-lines"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Counts the lines each command prints in the YZKR terminal"
+license = "MIT"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[dependencies]
+libc = "0.2.191"

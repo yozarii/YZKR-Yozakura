@@ -7,22 +7,23 @@ zmodload zsh/datetime
 setopt prompt_subst
 unsetopt prompt_sp
 
-# Sets reply=(history_size cursor_y cursor_x) once tmux has taken in everything
-# printed so far: it is only certain to have when it reports our latest title.
-_yzkr_position() {
-  local mark="yzkr-$$-$(( ++_yzkr_seq ))" out i
-  printf '\e]2;%s\a' $mark
-  for i in {1..200}; do
-    out=$(tmux display -p -t $TMUX_PANE '#{pane_title} #{history_size} #{cursor_y} #{cursor_x}' 2>/dev/null) || return 1
-    [[ $out == "$mark "* ]] && { reply=(${=out#$mark }); return 0 }
-  done
-  return 1
-}
+# yzkr-lines counts the output between these two markers and answers on a pipe.
+# Programs started from here are not told about it.
+[[ -n $YZKR_LINES_FD ]] && typeset +x YZKR_LINES_FD
 
 _yzkr_preexec() {
   _yzkr_start=$EPOCHREALTIME
-  _yzkr_from=()
-  _yzkr_position && _yzkr_from=($reply)
+  [[ -n $YZKR_LINES_FD ]] && printf '\e]7771;s\a'
+}
+
+# Sets reply=(id lines partial cleared) for the command that just ended.
+_yzkr_count() {
+  [[ -n $YZKR_LINES_FD ]] || return 1
+  printf '\e]7771;e;%d\a' $(( ++_yzkr_seq ))
+  while read -r -t 2 -u $YZKR_LINES_FD -A reply; do
+    (( reply[1] == _yzkr_seq )) && return 0
+  done
+  return 1
 }
 
 # Prints " ─❯ done · 4 lines · 0.1s" under the command that just ended.
@@ -31,21 +32,16 @@ _yzkr_close() {
   local -F secs=$(( EPOCHREALTIME - _yzkr_start ))
   if (( secs < 60 )); then took=$(printf '%.1fs' $secs)
   else took="$(( int(secs) / 60 ))m $(( int(secs) % 60 ))s"; fi
-  if (( $#_yzkr_from )) && _yzkr_position; then
-    (( lines = reply[1] + reply[2] - _yzkr_from[1] - _yzkr_from[2] ))
-    # A full scrollback drops its oldest tenth at once.
-    (( lines < 0 && reply[1] < _yzkr_from[1] && reply[1] > 80000 )) && (( lines += 10000 ))
+  if _yzkr_count; then
+    # `clear` gets no closing line.
+    (( reply[4] )) && return 1
+    lines=$reply[2]
     # Output that did not end its last line.
-    (( reply[3] > 0 )) && { print; (( lines++ )) }
-    # `clear` moves backwards and gets no closing line.
-    (( lines < 0 )) && return 1
+    (( reply[3] )) && print
   fi
   (( code )) && { word=failed color='#ff4f7b' }
   [[ $lines == 0 ]] && (( ! code )) && return 0
-  # Output near the size of the scrollback was partly dropped: say "or more".
-  local more=
-  [[ -n $lines ]] && (( lines >= 80000 )) && more=+
-  [[ -n $lines ]] && (( lines > 0 )) && { note=" · $lines$more line"; (( lines == 1 )) || note+=s }
+  [[ -n $lines ]] && (( lines > 0 )) && { note=" · $lines line"; (( lines == 1 )) || note+=s }
   print -P " %F{#b58cff}─%F{$color}❯ $word%F{#9c85b8}$note · $took%f"
 }
 
