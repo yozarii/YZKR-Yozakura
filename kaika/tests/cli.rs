@@ -3306,6 +3306,7 @@ fn packages_hand_copied_programs_and_browser_add_ons_are_all_taken_in() {
         m.contains("name = \"jq\"") && m.contains("name = \"handy\""),
         "{m}"
     );
+    // Without a file in the profile there is nothing kaika may move: the browser has to do it.
     s.cmd()
         .args(["uninstall", "uBO Lite", "-y"])
         .assert()
@@ -3495,4 +3496,128 @@ fn the_schedule_also_adopts_in_the_background_whenever_something_is_added() {
     );
     s.cmd().args(["schedule", "off"]).assert().success();
     assert!(!file.exists());
+}
+
+/// A Zen profile with one extension and one Sine mod; returns the profile folder.
+fn zen_profile(s: &Sandbox) -> std::path::PathBuf {
+    let p = s
+        .home
+        .join("Library/Application Support/zen/Profiles/p.default");
+    std::fs::create_dir_all(p.join("extensions")).unwrap();
+    std::fs::create_dir_all(p.join("chrome/sine-mods/Nebula")).unwrap();
+    let xpi = p.join("extensions/ub@x.xpi");
+    std::fs::write(&xpi, "zip").unwrap();
+    let json = serde_json::json!({"addons":[{"id":"ub@x","location":"app-profile","version":"1",
+        "path": xpi.display().to_string(), "defaultLocale":{"name":"uBO Lite"}}]});
+    std::fs::write(p.join("extensions.json"), json.to_string()).unwrap();
+    std::fs::write(
+        p.join("chrome/sine-mods/mods.json"),
+        r#"{"Nebula":{"name":"Nebula","version":"3"},"Other":{"name":"Other","version":"1"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("chrome/sine-mods/chrome.css"),
+        "@import \"file:///x/sine-mods/Nebula/userChrome.css\";\n@import \"file:///x/sine-mods/Other/a.css\";\n",
+    )
+    .unwrap();
+    p
+}
+
+#[test]
+fn a_zen_extension_is_moved_to_the_trash_and_leaves_the_list() {
+    let s = sandbox();
+    let p = zen_profile(&s);
+    s.cmd()
+        .args(["uninstall", "uBO Lite", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("removed uBO Lite"));
+    assert!(!p.join("extensions/ub@x.xpi").exists());
+    assert!(s.home.join(".Trash/ub@x.xpi").exists());
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("uBO Lite").not());
+    assert!(!s.calls().contains("osascript"), "{}", s.calls());
+}
+
+#[test]
+fn an_open_browser_is_quit_for_the_removal_and_opened_again() {
+    let s = sandbox();
+    let p = zen_profile(&s);
+    s.custom_stub(
+        "pgrep",
+        "if [ -f \"$KAIKA_STUB_DIR/quit\" ]; then exit 1; fi; echo 123",
+    );
+    s.custom_stub("osascript", "touch \"$KAIKA_STUB_DIR/quit\"");
+    s.cmd()
+        .args(["uninstall", "uBO Lite", "-n"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("quit Zen"));
+    assert!(!s.calls().contains("osascript"));
+    s.cmd()
+        .args(["uninstall", "uBO Lite", "-y"])
+        .assert()
+        .success();
+    let c = s.calls();
+    assert!(
+        c.contains("tell application \"Zen\" to quit") && c.contains("open -a Zen"),
+        "{c}"
+    );
+    assert!(!p.join("extensions/ub@x.xpi").exists());
+}
+
+#[test]
+fn nothing_is_removed_while_the_browser_will_not_quit() {
+    let s = sandbox();
+    let p = zen_profile(&s);
+    s.custom_stub("pgrep", "echo 123");
+    s.cmd()
+        .args(["uninstall", "uBO Lite", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("still open"));
+    assert!(p.join("extensions/ub@x.xpi").exists());
+}
+
+#[test]
+fn a_sine_mod_is_removed_with_its_entry_and_its_style_import() {
+    let s = sandbox();
+    let p = zen_profile(&s);
+    s.cmd()
+        .args(["uninstall", "Nebula", "-y"])
+        .assert()
+        .success();
+    assert!(!p.join("chrome/sine-mods/Nebula").exists());
+    let mods = std::fs::read_to_string(p.join("chrome/sine-mods/mods.json")).unwrap();
+    assert!(!mods.contains("Nebula") && mods.contains("Other"), "{mods}");
+    let css = std::fs::read_to_string(p.join("chrome/sine-mods/chrome.css")).unwrap();
+    assert!(!css.contains("Nebula") && css.contains("Other"), "{css}");
+}
+
+#[test]
+fn a_chrome_extension_opens_its_page_for_the_last_click() {
+    let s = sandbox();
+    let id = "abcdefghijklmnopabcdefghijklmnop";
+    let d = s
+        .home
+        .join("Library/Application Support/Google/Chrome/Default/Extensions")
+        .join(id)
+        .join("1.0");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("manifest.json"), r#"{"name":"Birds","version":"1"}"#).unwrap();
+    s.cmd()
+        .env("KAIKA_ASSUME_TTY", "1")
+        .args(["uninstall", "Birds"])
+        .write_stdin("y")
+        .assert()
+        .success();
+    assert!(
+        s.calls().contains(&format!("chrome://extensions/?id={id}")),
+        "{}",
+        s.calls()
+    );
+    assert!(d.exists(), "kaika must not delete inside Chrome's profile");
 }

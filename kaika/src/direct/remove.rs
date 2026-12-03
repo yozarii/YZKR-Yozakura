@@ -99,7 +99,7 @@ fn bundle_identifier(r: &dyn Runner, app: &Path) -> Option<String> {
 
 /// Move an app (or delete a plain file) out of the applications folder; a copy-and-delete when a rename cannot cross
 /// volumes.
-fn move_to_trash(r: &dyn Runner, dirs: &Dirs, app: &Path) -> Result<()> {
+pub fn move_to_trash(r: &dyn Runner, dirs: &Dirs, app: &Path) -> Result<()> {
     let trash = dirs.home.join(".Trash");
     std::fs::create_dir_all(&trash)?;
     let name = app.file_name().unwrap_or_default();

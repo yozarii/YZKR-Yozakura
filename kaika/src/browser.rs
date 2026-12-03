@@ -1,6 +1,7 @@
 //! What is added to browsers: extensions of Chromium browsers and of Firefox and Zen, and Sine's mods. Read from the
-//! profiles on disk. kaika lists them; removing one is done in the browser itself, which would otherwise restore it or
-//! call its profile damaged.
+//! profiles on disk. In Firefox and Zen an extension is a file in the profile, and a Sine mod a folder: with the
+//! browser closed kaika can move them to the Trash. Chromium browsers put a deleted extension back, so there the
+//! removing is done in the browser.
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -24,9 +25,97 @@ const GECKO: [(&str, &str); 2] = [("firefox", "Firefox"), ("zen", "zen")];
 /// Parts of Chrome itself that sit among the extensions.
 const BUILT_IN: [&str; 1] = ["nmmhkkegccagdldgiimedpiccmgmieda"];
 
-/// The sources, for messages.
+/// Whether this is one of the add-on sources.
 pub fn is_source(s: &str) -> bool {
     s == "sine" || CHROMIUM.iter().chain(&GECKO).any(|(id, _)| *id == s)
+}
+
+/// The application's name and its process name.
+pub fn app(browser: &str) -> (&'static str, &'static str) {
+    match browser {
+        "chrome" => ("Google Chrome", "Google Chrome"),
+        "brave" => ("Brave Browser", "Brave Browser"),
+        "edge" => ("Microsoft Edge", "Microsoft Edge"),
+        "firefox" => ("Firefox", "firefox"),
+        _ => ("Zen", "zen"),
+    }
+}
+
+/// The browser's own page for a Chromium extension.
+pub fn page(source: &str, id: &str) -> Option<String> {
+    CHROMIUM
+        .iter()
+        .any(|(s, _)| *s == source)
+        .then(|| format!("{source}://extensions/?id={id}"))
+}
+
+/// Where one removable add-on sits in one profile.
+#[derive(Debug, Clone)]
+pub struct Place {
+    /// `firefox` or `zen`.
+    pub browser: &'static str,
+    pub profile: PathBuf,
+    /// The extension's file, or the mod's folder.
+    pub file: PathBuf,
+}
+
+/// Every profile's copy of a Firefox or Zen extension or Sine mod that kaika can move away: it must lie inside the
+/// profile. Empty for anything else.
+pub fn places(home: &Path, source: &str, id: &str) -> Vec<Place> {
+    let support = home.join("Library/Application Support");
+    let plain = Path::new(id).file_name().is_some_and(|n| n == id);
+    let mut v = vec![];
+    for (browser, dir) in GECKO {
+        for profile in subfolders(&support.join(dir).join("Profiles")) {
+            let file = if source == "sine" {
+                let mods = json(&profile.join("chrome/sine-mods/mods.json"));
+                (plain && mods.get(id).is_some()).then(|| profile.join("chrome/sine-mods").join(id))
+            } else if source == browser {
+                json(&profile.join("extensions.json"))["addons"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|a| a["location"] == "app-profile" && a["id"] == id)
+                    .filter_map(|a| a["path"].as_str().map(PathBuf::from))
+                    .find(|p| p.parent() == Some(&profile.join("extensions")) && p.exists())
+            } else {
+                None
+            };
+            if let Some(file) = file {
+                v.push(Place {
+                    browser,
+                    profile: profile.clone(),
+                    file,
+                });
+            }
+        }
+    }
+    v
+}
+
+/// Take a mod out of Sine's records: its entry in `mods.json` and the style imports that point into its folder.
+pub fn forget_mod(profile: &Path, id: &str) -> anyhow::Result<()> {
+    let dir = profile.join("chrome/sine-mods");
+    let list = dir.join("mods.json");
+    let mut mods = json(&list);
+    if let Some(map) = mods.as_object_mut() {
+        map.remove(id);
+        std::fs::write(&list, serde_json::to_string_pretty(&mods)?)?;
+    }
+    let inside = format!("/sine-mods/{}/", id.replace(' ', "%20"));
+    for name in ["chrome.css", "content.css"] {
+        let file = dir.join(name);
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            let kept: String = text
+                .split_inclusive('\n')
+                .filter(|l| !l.contains(&inside))
+                .collect();
+            if kept != text {
+                std::fs::write(&file, kept)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// How to remove one: where in the browser to click.
@@ -127,7 +216,9 @@ fn gecko(source: &'static str, profile: &Path, v: &mut Vec<Addon>) {
         }
         let id = text(&a["id"]);
         let name = text(&a["defaultLocale"]["name"]);
-        if id.is_empty() {
+        // A removed file stays in this list until the browser has started again.
+        let gone = a["path"].as_str().is_some_and(|p| !Path::new(p).exists());
+        if id.is_empty() || gone {
             continue;
         }
         v.push(Addon {

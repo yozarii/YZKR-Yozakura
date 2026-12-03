@@ -212,6 +212,8 @@ esac"#,
         self.stub("xcode-select", 0, Match::Any);
         self.stub("security", 44, Match::Exact);
         self.stub("open", 0, Match::Any);
+        // Never ask the real process list: no browser is open unless a test says so.
+        self.stub("pgrep", 1, Match::Any);
         self.good_signature("ABCDE12345");
         self.reply(Sandbox::PROBE, "");
         self

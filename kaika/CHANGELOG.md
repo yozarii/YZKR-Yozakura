@@ -7,6 +7,9 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **Browser add-ons can be uninstalled.** Firefox and Zen extensions and Sine mods go to the Trash, with the browser
+  quit and reopened around it; for Chrome, Brave and Edge kaika opens the extension's page.
+
 - **Adoption everywhere.** Every command adopts first, apps in subfolders of the applications folders included, and
   `kaika schedule on` also adopts in the background as things appear. One kaika changes the records at a time.
 

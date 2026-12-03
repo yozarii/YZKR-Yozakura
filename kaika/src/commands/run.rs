@@ -1,5 +1,6 @@
 //! Showing a plan, getting the go-ahead, and carrying it out.
 
+use super::addons;
 use super::{Ctx, KErr, KResult, say, step};
 use crate::backend;
 use crate::cli::Act;
@@ -240,6 +241,18 @@ fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KRe
             record_backend_install(ctx, m, "cask", token, token, "adopted")?;
             done.push(Done::HandedOver(name.clone()));
         }
+        Action::Quit { browser } => addons::quit(ctx, browser)?,
+        Action::RemoveAddon {
+            source,
+            id,
+            name,
+            places,
+        } => {
+            step(ctx, &format!("Removing {name}"));
+            addons::remove(ctx, source, id, places)?;
+            done.push(Done::Removed(name.clone()));
+        }
+        Action::Reopen { browser } => addons::open(ctx, browser)?,
         Action::RemoveDirect { entry, zap } => {
             step(ctx, &format!("Removing {}", entry.name));
             remove_direct(ctx, m, entry, *zap)?;

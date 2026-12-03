@@ -1,5 +1,6 @@
 //! A plan is what kaika is about to do. It is always printed before anything changes.
 
+use crate::browser::{self, Place};
 use crate::direct::Job;
 use crate::manifest::Entry;
 use serde_json::json;
@@ -31,6 +32,19 @@ pub enum Action {
         entry: Entry,
         zap: bool,
     },
+    /// A browser must be closed while its profile changes.
+    Quit {
+        browser: &'static str,
+    },
+    RemoveAddon {
+        source: String,
+        id: String,
+        name: String,
+        places: Vec<Place>,
+    },
+    Reopen {
+        browser: &'static str,
+    },
 }
 
 impl Action {
@@ -55,6 +69,21 @@ impl Action {
             Action::Unrecord { source, name } => {
                 format!("remove {source}:{name} from the manifest")
             }
+            Action::Quit { browser } => {
+                format!(
+                    "quit {} (it must be closed for this)",
+                    browser::app(browser).0
+                )
+            }
+            Action::RemoveAddon { name, places, .. } => format!(
+                "move {name} to the Trash: {}",
+                places
+                    .iter()
+                    .map(|p| p.file.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Action::Reopen { browser } => format!("open {} again", browser::app(browser).0),
             Action::HandOver { name, token } => {
                 format!("record cask:{token} in the manifest in place of the adopted {name}")
             }

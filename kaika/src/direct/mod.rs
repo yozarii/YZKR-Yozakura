@@ -16,7 +16,7 @@ mod app;
 mod package;
 mod remove;
 
-pub use remove::uninstall;
+pub use remove::{move_to_trash, uninstall};
 
 use crate::asset::{file_name, is_bare_mac_program};
 use crate::net::ensure_https;

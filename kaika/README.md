@@ -94,8 +94,9 @@ servers and AI skills are not built yet.
 Every command (except `doctor`, `config` and dry runs) first adopts everything kaika has not recorded: apps, also in
 folders inside the applications folders, packages
 that `brew`, `npm`, `uv`, `mas`, `pip`, `cargo` or an editor already has, and programs copied into `/usr/local/bin`,
-`~/.local/bin` or `~/bin`. Browser extensions and Sine mods are listed too; `uninstall` says where in the browser to
-remove them, because removing them from outside is not safe. Only kaika's records
+`~/.local/bin` or `~/bin`. Browser extensions and Sine mods are listed too. `uninstall` moves a Firefox or Zen
+extension, or a Sine mod, to the Trash; an open browser is quit first and opened again, as the plan says. Chrome, Brave
+and Edge put a deleted extension back, so for those kaika opens the extension's page and you click Remove. Only kaika's records
 change. Each gets the best update source found: the recipe of that name, the cask that installs exactly that bundle
 (handed to Homebrew at its first `upgrade`, shown in the plan), or the app's own Sparkle feed. An app with none can
 still be uninstalled (to the Trash). Apple's apps and other programs' helpers are listed as part of macOS and are not

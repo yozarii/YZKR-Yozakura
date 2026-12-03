@@ -16,6 +16,7 @@
 //! | `setup` | `setup`: missing tools, Python, the Gemini key; runs by itself on a Mac without Homebrew |
 //! | `run` | the plan: confirm it, then carry it out |
 
+mod addons;
 mod adopt;
 mod housekeeping;
 mod install;

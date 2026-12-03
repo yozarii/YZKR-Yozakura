@@ -1,5 +1,7 @@
-//! `kaika uninstall`: remove packages through their own backend, or move a vendor download to the Trash.
+//! `kaika uninstall`: remove packages through their own backend, or move a vendor download or browser add-on to the
+//! Trash.
 
+use super::addons;
 use super::rows::find_installed;
 use super::run::run_plan;
 use super::{Ctx, KErr, KResult};
@@ -16,6 +18,8 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
         actions: vec![],
         warnings: vec![],
     };
+    let mut addons_found = vec![];
+    let mut by_hand = vec![];
     for n in names {
         let row = find_installed(ctx, n)?;
         match row.source.as_str() {
@@ -32,11 +36,17 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
                 )));
             }
             src if browser::is_source(src) => {
-                return Err(KErr::fail(format!(
-                    "{} is removed in the browser: {}",
-                    row.name,
-                    browser::how_to_remove(src, &row.reference)
-                )));
+                let places = browser::places(&ctx.dirs.home, src, &row.reference);
+                if places.is_empty() {
+                    by_hand.push(row);
+                } else {
+                    addons_found.push(Action::RemoveAddon {
+                        source: src.into(),
+                        id: row.reference,
+                        name: row.name,
+                        places,
+                    });
+                }
             }
             "direct" => {
                 let entry = m
@@ -64,6 +74,31 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
             }
         }
     }
-    run_plan(ctx, plan, act)?;
+    add_addons(ctx, &mut plan, addons_found);
+    if !plan.is_empty() && !run_plan(ctx, plan, act)? && !act.dry_run {
+        return Ok(());
+    }
+    for row in by_hand {
+        addons::in_browser(ctx, &row.source, &row.name, &row.reference, act)?;
+    }
     Ok(())
+}
+
+/// Browser add-ons go into the plan between quitting whichever browsers are open and opening them again.
+fn add_addons(ctx: &Ctx, plan: &mut Plan, found: Vec<Action>) {
+    let mut open: Vec<&'static str> = vec![];
+    for a in &found {
+        if let Action::RemoveAddon { places, .. } = a {
+            for p in places {
+                if !open.contains(&p.browser) && addons::running(ctx, p.browser) {
+                    open.push(p.browser);
+                }
+            }
+        }
+    }
+    plan.actions
+        .extend(open.iter().map(|browser| Action::Quit { browser }));
+    plan.actions.extend(found);
+    plan.actions
+        .extend(open.iter().map(|browser| Action::Reopen { browser }));
 }
