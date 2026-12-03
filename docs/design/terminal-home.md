@@ -37,7 +37,7 @@ The terminal becomes a main part of the daily tech routine, used for basically e
           running   2 · dc, claude code
           ♫ track · artist
  ──────────────────────────────────────────────────────────────────────────
-╭─ you · /Users/you/YZKR/kaika/ on main !2
+╭─ you · ~/YZKR/kaika/ on main !2
 ╰─❯ ls -1
 CHANGELOG.md
 Cargo.lock
@@ -45,12 +45,12 @@ Cargo.toml
 README.md
  ─❯ done · 4 lines · 0.1s
 
-╭─ you · /Users/you/YZKR/kaika/ on main !2
+╭─ you · ~/YZKR/kaika/ on main !2
 ╰─❯ cat nope.txt
 cat: nope.txt: No such file or directory
  ─❯ failed · 1 line · 0.1s
 
-╭─ you · /Users/you/YZKR/kaika/ on main !2
+╭─ you · ~/YZKR/kaika/ on main !2
 ╰─❯ █
 ```
 
@@ -74,7 +74,7 @@ Battery was suggested and not added. Other ideas, undecided: free disk space, ne
 
 ## Prompt and closing line
 
-- Each command gets a two-line prompt: `╭─` with the user name, a middle dot `·`, the full folder path ending in `/`, and git details, then `╰─❯` with the command. The prompt scrolls with the output; the folder line is not pinned.
+- Each command gets a two-line prompt: `╭─` with the user name, a middle dot `·`, the folder path (`~` for home) ending in `/`, and git details, then `╰─❯` with the command. The prompt scrolls with the output; the folder line is not pinned.
 - Output prints plainly, with no side lines.
 - A command that prints something ends with a closing line, `─❯` in the same columns as in `╰─❯`: `done` or `failed`, the line count and the run time.
 - A command that prints nothing (such as `cd`) gets no closing line.
@@ -98,7 +98,7 @@ Battery was suggested and not added. Other ideas, undecided: free disk space, ne
 - Statuses such as `waiting on you` need support per app; without it the status is just `running`.
 
 ```text
-╭─ you · /Users/you/YZKR/kaika/ on main !2
+╭─ you · ~/YZKR/kaika/ on main !2
 ╰─❯ miru
 NAME                STATUS       TIME
 desktop commander   ● running    2h 14m
@@ -108,7 +108,7 @@ claude code         ● running    38m
 
 ## Window
 
-- Size: 200 columns × 40 rows.
+- Size: 170 columns × 46 rows, always opened centered.
 - Background 82% opaque with about 73% blur, carried over from the current Terminal.app profile.
 
 ## Colors

@@ -15,7 +15,7 @@ It reads only the files in this folder (plus your own zsh files) and changes no 
 
 | File | What it does |
 |---|---|
-| `ghostty.conf` | Window size, transparency, blur, colors |
+| `ghostty.conf` | Window size and position, transparency, blur, colors |
 | `tmux.conf` | Pinned header, mouse selection and scrolling |
 | `session.zsh` | Builds one window: header pane above the shell pane |
 | `header.zsh` | Draws the header |

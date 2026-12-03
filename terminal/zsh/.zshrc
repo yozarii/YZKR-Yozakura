@@ -69,8 +69,9 @@ _yzkr_precmd() {
     _yzkr_start=
   fi
   _yzkr_git
-  # The whole path, ending in a slash.
-  _yzkr_dir=${PWD%/}/
+  # The path with ~ for home, ending in a slash.
+  _yzkr_dir=${(%):-%~}
+  _yzkr_dir=${_yzkr_dir%/}/
   _yzkr_dir=${_yzkr_dir//\%/%%}
   PROMPT=$'%F{#b58cff}╭─%f %F{#b58cff}%n %F{#ffe680}· %F{#ff4fa3}${_yzkr_dir}%F{#ffa45c}${_yzkr_branch}%f\n%F{#b58cff}╰─%F{#ffe680}❯%f '
   RPROMPT=
