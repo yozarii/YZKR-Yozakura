@@ -1,6 +1,6 @@
 # Terminal home screen and `miru` (design, 2026-12-03)
 
-Status: **step 1 is built** in [`terminal/`](../../terminal/README.md) with Ghostty and `tmux`, started with `bin/yzkr-home`. Real status values, `miru` and the install script are not built.
+Status: **step 1 is built** in [`terminal/`](../../terminal/README.md) with Ghostty and `tmux`, started with `bin/yzkr-home`. The `np`, `kaika` and `vpn` lines are live; `miru` and the install script are not built.
 
 ## Intent
 
@@ -183,6 +183,4 @@ Written once the setup itself is finished. One command in `terminal/` makes ever
 
 ## Left to the builder
 
-- How `np` and VPN status are detected (not yet verified).
-- How often each item refreshes. `kaika outdated --json` needs the network.
 - Behavior in narrow or short windows.

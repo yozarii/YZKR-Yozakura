@@ -19,6 +19,7 @@ It reads only the files in this folder (plus your own zsh files) and changes no 
 | `tmux.conf` | Pinned header, mouse selection and scrolling |
 | `session.zsh` | Builds one window: header pane above the shell pane |
 | `header.zsh` | Draws the header |
+| `status.zsh` | Looks up `np`, `kaika` and `vpn` in the background, cached in `~/Library/Caches/yzkr-terminal` |
 | `zsh/.zshrc` | Loads your `.zshrc`, then the prompt and closing line |
 
 ## Using it
@@ -29,10 +30,20 @@ It reads only the files in this folder (plus your own zsh files) and changes no 
 
 ## Not done yet
 
-- `np`, `kaika`, `vpn` and `running` show `—`. Music is blank.
+- The `running` line (it comes with `miru`). Music is blank.
 - `miru` and the install script.
 
+## Status lines
+
+| Line | Source | Looked up |
+|---|---|---|
+| `np` | `np whoami`, reduced to a state word; vault items are never read | every 2 minutes |
+| `kaika` | `kaika outdated --json` | every 6 hours, and when kaika's manifest changes |
+| `vpn` | whether the default route is a tunnel (any VPN counts) | every 10 seconds |
+
 ## Known limits
+
+- `locked` and `unlocked` for `np` are matched from its wording and have only been seen signed out.
 
 - Line counts are screen rows, so a wrapped line counts more than once.
 - Counts for very long output can be too low, since only about 100,000 rows are kept. Near that size they show `+`.
