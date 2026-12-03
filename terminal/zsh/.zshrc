@@ -72,7 +72,7 @@ _yzkr_precmd() {
   # The whole path, ending in a slash.
   _yzkr_dir=${PWD%/}/
   _yzkr_dir=${_yzkr_dir//\%/%%}
-  PROMPT=$'%F{#b58cff}╭─%f %F{#ff4fa3}${_yzkr_dir}%F{#ffa45c}${_yzkr_branch}%f\n%F{#b58cff}╰─%F{#ffe680}❯%f '
+  PROMPT=$'%F{#b58cff}╭─%f %F{#b58cff}%n %F{#ffe680}· %F{#ff4fa3}${_yzkr_dir}%F{#ffa45c}${_yzkr_branch}%f\n%F{#b58cff}╰─%F{#ffe680}❯%f '
   RPROMPT=
   PS2='%F{#b58cff} ─%F{#ffe680}❯%f '
 }
