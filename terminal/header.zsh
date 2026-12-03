@@ -73,8 +73,6 @@ draw() {
     for i in {1..7}; print -n -- "\n $sun[i]$off   $rows[i]$off\e[K"
     print -n '\e[J'
   fi
-  # Tells Ghostty nothing is running here, so closing a window does not ask on its account.
-  print -n '\e]133;A;redraw=0\a\e]133;B\a'
 }
 
 state() { print -r -- "$(stty size) $(( EPOCHSECONDS / 60 )) $(cached np) $(cached kaika) $(cached vpn)" }

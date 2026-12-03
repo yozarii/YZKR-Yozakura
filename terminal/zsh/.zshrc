@@ -13,7 +13,7 @@ unsetopt prompt_sp
 
 _yzkr_preexec() {
   _yzkr_start=$EPOCHREALTIME
-  # 133;C: a command is running, so Ghostty asks before closing the window.
+  # 133;C: the command's output starts here.
   printf '\e]133;C\a'
   [[ -n $YZKR_LINES_FD ]] && printf '\e]7771;s\a'
 }
@@ -73,7 +73,7 @@ _yzkr_precmd() {
   _yzkr_dir=${(%):-%~}
   _yzkr_dir=${_yzkr_dir%/}/
   _yzkr_dir=${_yzkr_dir//\%/%%}
-  # 133;A and B mark the prompt: idle windows close without asking, and ⌘↑ jumps between prompts.
+  # 133;A and B mark the prompt, so ⌘↑ jumps between prompts.
   PROMPT=$'%{\e]133;A\a%}%F{#b58cff}╭─%f %F{#b58cff}%n %F{#ffe680}· %F{#ff4fa3}${_yzkr_dir}%F{#ffa45c}${_yzkr_branch}%f\n%F{#b58cff}╰─%F{#ffe680}❯%f %{\e]133;B\a%}'
   RPROMPT=
   PS2='%F{#b58cff} ─%F{#ffe680}❯%f '
