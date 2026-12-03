@@ -25,6 +25,8 @@ pub struct Dirs {
     pub bin: PathBuf,
     pub packages: PathBuf,
     pub apps: PathBuf,
+    /// Where hand-copied command-line tools usually are, besides `~/.local/bin` and `~/bin`.
+    pub local_bin: PathBuf,
 }
 
 impl Dirs {
@@ -48,6 +50,9 @@ impl Dirs {
             packages: root.join("packages"),
             root,
             apps,
+            local_bin: get("KAIKA_LOCAL_BIN")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/usr/local/bin")),
             home,
         }
     }

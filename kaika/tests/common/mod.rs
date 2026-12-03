@@ -160,6 +160,7 @@ esac"#,
             .env("PATH", format!("{}:/usr/bin:/bin", self.stubs.display()))
             .env("HOME", &self.home)
             .env("KAIKA_APPS_DIR", &self.apps)
+            .env("KAIKA_LOCAL_BIN", self.root.path().join("localbin"))
             .env("KAIKA_BREW_PREFIX", self.root.path().join("brew"))
             .env("KAIKA_MODELS", "off")
             .env("KAIKA_BROWSER", "off")
@@ -189,7 +190,16 @@ esac"#,
 
     /// Standard stubs: package managers answer nothing; verification tools pass.
     pub fn standard(&self) -> &Sandbox {
-        for t in ["brew", "npm", "uv", "mas", "launchctl", "osascript"] {
+        for t in [
+            "brew",
+            "npm",
+            "uv",
+            "mas",
+            "pip3",
+            "cargo",
+            "launchctl",
+            "osascript",
+        ] {
             self.stub(t, 0, Match::Exact);
         }
         self.stub("curl", 22, Match::Exact);

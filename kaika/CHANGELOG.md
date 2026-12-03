@@ -7,6 +7,13 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **Missing tools come along.** An install that needs Homebrew, Node, `uv`, `mas`, `cargo` or an editor asks for it and
+  puts it in the same plan.
+- **A grouped list.** On a terminal `kaika list` shows groups in columns and folds runtimes, libraries and add-ons;
+  `kaika list <group>` or `--all` opens them. Gemini picks the groups from the names. Long lines wrap with an indent.
+- **Everything is taken in**: existing packages (also `pip` and `cargo`), hand-copied programs, browser extensions and
+  Sine mods, and macOS's own apps (listed, never removed).
+
 - **Plugin-style queries and editor extensions** for VS Code, Cursor and Windsurf (`prettier vscode ext`); mod
   managers such as `sine mod mgr`.
 - **Adoption.** Apps installed without kaika are recorded as soon as it sees them, so they can be uninstalled and,

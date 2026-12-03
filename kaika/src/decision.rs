@@ -63,6 +63,10 @@ pub trait Decider {
     fn preload(&self) {}
     /// Choose one candidate id. Texts have already been quarantined and the list is non-empty and capped.
     fn choose(&self, task: Task, query: &str, cands: &[Cand]) -> Outcome<Pick>;
+    /// Put each item into one of `groups`, for display. Only the hosted decider can.
+    fn group(&self, _items: &[String], _groups: &[&str]) -> Result<Vec<(String, String)>, String> {
+        Err("grouping needs a Gemini key (`kaika setup`)".into())
+    }
 }
 
 /// A decider that never decides: models off, or nothing set up.

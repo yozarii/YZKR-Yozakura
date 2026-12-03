@@ -1,9 +1,12 @@
 //! What is installed, from every source: the rows behind `list`, `info`, `uninstall` and `upgrade`.
 
-use super::{Ctx, KErr, KResult};
+use super::{Ctx, KErr, KResult, say, step};
 use crate::backend::{self, app};
+use crate::browser;
+use crate::groups;
 use crate::manifest::Manifest;
 use crate::select;
+use crate::ui;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::Path;
@@ -41,13 +44,17 @@ pub(super) fn live_rows(ctx: &Ctx) -> KResult<Vec<Row>> {
             });
         }
     }
-    for e in m.packages.iter().filter(|e| e.source == "direct") {
+    for e in m
+        .packages
+        .iter()
+        .filter(|e| e.source == "direct" || e.source == "system")
+    {
         owned.insert(app::norm(&e.name));
         if let Some(stem) = Path::new(&e.path).file_stem() {
             owned.insert(app::norm(&stem.to_string_lossy()));
         }
         rows.push(Row {
-            source: "direct".into(),
+            source: e.source.clone(),
             name: e.name.clone(),
             version: e.version.clone(),
             reference: e.reference.clone(),
@@ -71,13 +78,23 @@ pub(super) fn live_rows(ctx: &Ctx) -> KResult<Vec<Row>> {
             });
         }
     }
+    for a in browser::addons(&ctx.dirs.home) {
+        rows.push(Row {
+            source: a.source.into(),
+            name: a.name,
+            version: a.version,
+            reference: a.id,
+            managed: true,
+        });
+    }
     rows.sort_by(|a, b| {
         (&a.source, a.name.to_lowercase()).cmp(&(&b.source, b.name.to_lowercase()))
     });
     Ok(rows)
 }
 
-pub(super) fn list(ctx: &Ctx) -> KResult {
+/// On a terminal the list is grouped and laid out in columns; in a pipe it stays one table row per package.
+pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool) -> KResult {
     let rows = live_rows(ctx)?;
     if ctx.json {
         println!(
@@ -86,15 +103,119 @@ pub(super) fn list(ctx: &Ctx) -> KResult {
         );
         return Ok(());
     }
-    println!("{:<8}{:<34}{:<16}KAIKA", "SOURCE", "NAME", "VERSION");
+    let width = ui::width();
+    if width.is_none() && wanted.is_empty() {
+        table(&rows.iter().collect::<Vec<_>>(), None);
+        return Ok(());
+    }
+    grouped(ctx, &rows, &wanted.join(" "), all, width.unwrap_or(80))
+}
+
+/// Columns as wide as their contents need; at a known terminal width a long name is cut short to keep the row on
+/// one line.
+fn table(rows: &[&Row], width: Option<usize>) {
+    let longest =
+        |f: fn(&Row) -> &str| rows.iter().map(|r| f(r).chars().count()).max().unwrap_or(0);
+    let version = (longest(|r| &r.version) + 2).max(16);
+    let mut name = (longest(|r| &r.name) + 2).max(34);
+    if let Some(w) = width {
+        // 8 for the source, 5 for the last column.
+        let fitted = (longest(|r| &r.version) + 2).max(9);
+        if 8 + name + version + 5 > w {
+            name = name.min(w.saturating_sub(8 + fitted + 5)).max(16);
+            return lines(rows, name, fitted);
+        }
+    }
+    lines(rows, name, version);
+}
+
+fn lines(rows: &[&Row], name: usize, version: usize) {
+    println!(
+        "{:<8}{:<name$}{:<version$}KAIKA",
+        "SOURCE", "NAME", "VERSION"
+    );
     for r in rows {
-        println!(
-            "{:<8}{:<34}{:<16}{}",
+        let mut n = r.name.clone();
+        if n.chars().count() + 1 > name {
+            n = n.chars().take(name - 2).collect::<String>() + "…";
+        }
+        let line = format!(
+            "{:<8}{n:<name$}{:<version$}{}",
             r.source,
-            r.name,
             r.version,
             if r.managed { "yes" } else { "" }
         );
+        println!("{}", line.trim_end());
+    }
+}
+
+fn grouped(ctx: &Ctx, rows: &[Row], wanted: &str, all: bool, width: usize) -> KResult {
+    let items: Vec<(String, String)> = rows
+        .iter()
+        .map(|r| (r.source.clone(), r.name.clone()))
+        .collect();
+    let decider = ctx.cfg.models_enabled().then_some(ctx.decider);
+    let (of, why) = groups::assign(&ctx.dirs, decider, &items);
+    let members = |g: &str| -> Vec<&Row> {
+        let mut v: Vec<&Row> = rows
+            .iter()
+            .zip(&of)
+            .filter(|(_, of)| **of == g)
+            .map(|(r, _)| r)
+            .collect();
+        v.sort_by_key(|r| r.name.to_lowercase());
+        v
+    };
+    if !wanted.is_empty() {
+        let w = crate::select::norm(wanted);
+        let found: Vec<&str> = groups::order()
+            .into_iter()
+            .filter(|g| crate::select::norm(g).contains(&w) && !members(g).is_empty())
+            .collect();
+        if found.is_empty() {
+            return Err(KErr::fail(format!(
+                "no group called '{wanted}' (see `kaika list`)"
+            )));
+        }
+        for g in found {
+            step(ctx, g);
+            table(&members(g), Some(width));
+        }
+        return Ok(());
+    }
+    let mut folded = vec![];
+    for g in groups::order() {
+        let m = members(g);
+        if m.is_empty() {
+            continue;
+        }
+        if groups::folded(g) && !all {
+            folded.push(format!("{g} ({})", m.len()));
+            continue;
+        }
+        let names: Vec<String> = m
+            .iter()
+            .map(|r| {
+                if m.iter().filter(|o| o.name == r.name).count() > 1 {
+                    format!("{} ({})", r.name, r.source)
+                } else {
+                    r.name.clone()
+                }
+            })
+            .collect();
+        step(ctx, &format!("{g} ({})", m.len()));
+        print!("{}", ui::columns(&names, width));
+    }
+    if !folded.is_empty() {
+        step(ctx, "Folded");
+        print!("{}", ui::columns(&folded, width));
+    }
+    say(
+        ctx,
+        "\n`kaika list <group>` shows versions and sources, `kaika list --all` opens every group.",
+    );
+    if let Some(why) = why {
+        say(ctx, &format!("Grouped by source only: {why}"));
     }
     Ok(())
 }

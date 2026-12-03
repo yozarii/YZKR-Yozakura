@@ -66,7 +66,7 @@ fn main() {
     let result = commands::dispatch(&ctx, cli.cmd);
     decider.shutdown(); // std::process::exit skips destructors, so stop the model explicitly
     if let Err(e) = result {
-        eprintln!("kaika: {}", e.msg);
+        eprintln!("{}", kaika::ui::fit(&format!("kaika: {}", e.msg)));
         std::process::exit(e.code);
     }
 }

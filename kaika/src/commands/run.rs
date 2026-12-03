@@ -20,7 +20,7 @@ fn prompt() -> bool {
 
 /// A yes-or-no question answered by one keypress, as Homebrew asks it: no Return needed.
 pub(super) fn ask(question: &str) -> bool {
-    print!("{question}");
+    print!("{}", crate::ui::fit(question));
     let _ = std::io::stdout().flush();
     let _keys = keys::Immediate::on_stdin();
     read_answer(&mut std::io::stdin().lock(), &mut std::io::stdout())
@@ -139,7 +139,10 @@ fn confirm(ctx: &Ctx, plan: &Plan, act: Act) -> KResult<bool> {
 }
 
 fn print_plan(plan: &Plan) {
-    print!("{}", plan.render().replacen(ARROW, arrow(), 1));
+    print!(
+        "{}",
+        crate::ui::fit(&plan.render()).replacen(ARROW, arrow(), 1)
+    );
 }
 
 /// What one finished action changed, for the summary.

@@ -4,6 +4,7 @@ use super::rows::find_installed;
 use super::run::run_plan;
 use super::{Ctx, KErr, KResult};
 use crate::backend;
+use crate::browser;
 use crate::cli::Act;
 use crate::manifest::Manifest;
 use crate::plan::{Action, Plan};
@@ -22,6 +23,19 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
                 return Err(KErr::fail(format!(
                     "{} is managed by hand; kaika only lists it",
                     row.name
+                )));
+            }
+            "system" => {
+                return Err(KErr::fail(format!(
+                    "{} is part of macOS or of another app and is not removed on its own",
+                    row.name
+                )));
+            }
+            src if browser::is_source(src) => {
+                return Err(KErr::fail(format!(
+                    "{} is removed in the browser: {}",
+                    row.name,
+                    browser::how_to_remove(src, &row.reference)
                 )));
             }
             "direct" => {

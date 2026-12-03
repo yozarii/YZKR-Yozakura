@@ -64,8 +64,14 @@ pub enum Cmd {
     },
     /// Refresh package indexes
     Update,
-    /// List installed packages from every backend
-    List,
+    /// Everything installed, in groups; name a group to see it in full
+    List {
+        /// A group to show, for example `developer`
+        group: Vec<String>,
+        /// Open every group
+        #[arg(long)]
+        all: bool,
+    },
     /// Search every backend and the recipes
     Search { query: String },
     /// Show details for a package

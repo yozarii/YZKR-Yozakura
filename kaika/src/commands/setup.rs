@@ -51,6 +51,16 @@ pub(super) fn first_run(ctx: &Ctx, act: Act) -> KResult {
     )
 }
 
+pub(super) const HOMEBREW_WARNING: &str = "this is Homebrew's installer script; it asks for your password and also installs Apple's Command Line Tools";
+
+/// The step that installs Homebrew.
+pub(super) fn homebrew_installer() -> Action {
+    Action::Cmd {
+        argv: argv(&["bash", "-c", INSTALL_HOMEBREW]),
+        admin: true,
+    }
+}
+
 /// What is missing. Python is not here: it is a question of its own.
 fn tool_plan(ctx: &Ctx) -> Plan {
     let mut plan = Plan {
@@ -64,14 +74,8 @@ fn tool_plan(ctx: &Ctx) -> Plan {
         .run(&argv(&["xcode-select", "-p"]))
         .is_ok_and(|o| o.ok());
     if !brew {
-        plan.actions.push(Action::Cmd {
-            argv: argv(&["bash", "-c", INSTALL_HOMEBREW]),
-            admin: true,
-        });
-        plan.warnings.push(
-            "this is Homebrew's installer script; it asks for your password and also installs Apple's Command Line Tools"
-                .into(),
-        );
+        plan.actions.push(homebrew_installer());
+        plan.warnings.push(HOMEBREW_WARNING.into());
     } else if !command_line_tools {
         plan.actions.push(Action::Cmd {
             argv: argv(&["xcode-select", "--install"]),
@@ -149,7 +153,7 @@ fn gemini_key(ctx: &Ctx, interactive: bool, force: bool) -> KResult {
     step(ctx, "Gemini key (free)");
     say(
         ctx,
-        "    kaika asks Google's Gemini API to choose between vendor sites and downloads. Free-tier requests may be used\n    by Google to improve its products.",
+        "    kaika asks Google's Gemini API to choose between vendor sites and downloads. Free-tier requests may be used by Google to improve its products.",
     );
     if !ask("Set up a key now? [y/n] ") {
         say(ctx, "    Skipped. `kaika setup` asks again.");

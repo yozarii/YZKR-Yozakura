@@ -210,10 +210,10 @@ fn a_name_that_looks_like_an_option_is_a_usage_error_and_reaches_no_backend() {
 fn a_bad_source_prefix_is_a_usage_error() {
     sandbox()
         .cmd()
-        .args(["install", "pip:requests", "-n"])
+        .args(["install", "gem:requests", "-n"])
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("unknown source 'pip'"));
+        .stderr(predicate::str::contains("unknown source 'gem'"));
 }
 
 #[test]
@@ -3057,14 +3057,26 @@ fn apples_own_apps_and_adoption_switched_off_are_left_alone() {
     let s = sandbox();
     outside_app(&s, "Safari", "com.apple.Safari", "");
     s.cmd().arg("list").assert().success();
-    assert!(s.manifest().is_empty(), "{}", s.manifest());
+    assert!(
+        s.manifest().contains("source = \"system\""),
+        "{}",
+        s.manifest()
+    );
+    s.cmd()
+        .args(["uninstall", "Safari", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("part of macOS"));
+    std::fs::remove_dir_all(s.apps.join("Safari.app")).unwrap();
+    s.cmd().arg("list").assert().success();
+    assert!(!s.manifest().contains("Safari"), "{}", s.manifest());
     outside_app(&s, "Other", "x.other", "");
     s.cmd()
         .args(["config", "set", "adopt", "off"])
         .assert()
         .success();
     s.cmd().arg("list").assert().success();
-    assert!(s.manifest().is_empty(), "{}", s.manifest());
+    assert!(!s.manifest().contains("Other"), "{}", s.manifest());
 }
 
 #[test]
@@ -3257,4 +3269,165 @@ fn plugin_kinds_that_are_not_built_yet_say_so_and_change_nothing() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("not built yet"));
+}
+
+#[test]
+fn packages_hand_copied_programs_and_browser_add_ons_are_all_taken_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = sandbox();
+    s.reply("brew leaves", "jq\n")
+        .reply("brew list --formula --versions", "jq 1.7\n");
+    let bin = s.root.path().join("localbin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("handy"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(bin.join("handy"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let profile = s
+        .home
+        .join("Library/Application Support/zen/Profiles/p.default");
+    std::fs::create_dir_all(profile.join("chrome/sine-mods")).unwrap();
+    std::fs::write(
+        profile.join("extensions.json"),
+        r#"{"addons":[{"id":"ub@x","location":"app-profile","version":"1","defaultLocale":{"name":"uBO Lite"}},{"id":"b@x","location":"app-builtin"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        profile.join("chrome/sine-mods/mods.json"),
+        r#"{"Nebula":{"name":"Nebula","version":"3"}}"#,
+    )
+    .unwrap();
+    s.cmd().arg("list").assert().success().stdout(
+        predicate::str::contains("uBO Lite")
+            .and(predicate::str::contains("Nebula"))
+            .and(predicate::str::contains("handy")),
+    );
+    let m = s.manifest();
+    assert!(
+        m.contains("name = \"jq\"") && m.contains("name = \"handy\""),
+        "{m}"
+    );
+    s.cmd()
+        .args(["uninstall", "uBO Lite", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("about:addons"));
+    s.cmd()
+        .args(["uninstall", "handy", "-y"])
+        .assert()
+        .success();
+    assert!(!bin.join("handy").exists() && s.home.join(".Trash/handy").exists());
+    // A package removed behind kaika's back is forgotten.
+    s.reply("brew leaves", "")
+        .reply("brew list --formula --versions", "");
+    s.cmd().arg("list").assert().success();
+    assert!(!s.manifest().contains("name = \"jq\""), "{}", s.manifest());
+}
+
+#[test]
+fn on_a_terminal_the_list_is_grouped_by_gemini_and_folds_the_clutter() {
+    let s = sandbox();
+    s.reply("brew leaves", "node\nripgrep\n")
+        .reply("brew list --formula --versions", "node 26\nripgrep 14\n");
+    let answer = serde_json::json!({"candidates":[{"content":{"parts":[{"text": serde_json::json!([
+        {"item":"brew:node","group":"Runtimes & package managers"},
+        {"item":"brew:ripgrep","group":"Developer tools"}]).to_string()}]}}]});
+    s.custom_stub(
+        "curl",
+        &format!("case \"$*\" in *-K*) cat >/dev/null; printf '%s' '{answer}' ;; esac"),
+    );
+    let run = |args: &[&str]| {
+        s.cmd()
+            .env("COLUMNS", "80")
+            .env("KAIKA_MODELS", "on")
+            .env("GEMINI_API_KEY", "k")
+            .args(args.to_vec())
+            .assert()
+            .success()
+    };
+    run(&["list"]).stdout(
+        predicate::str::contains("==> Developer tools (1)\nripgrep")
+            .and(predicate::str::contains("Runtimes & package managers (1)"))
+            .and(predicate::str::contains("node\n").not()),
+    );
+    run(&["list", "runtimes"])
+        .stdout(predicate::str::contains("node").and(predicate::str::contains("26")));
+    // Remembered: asked only once.
+    assert_eq!(s.calls().matches("-K -").count(), 1, "{}", s.calls());
+}
+
+#[test]
+fn a_missing_tool_is_put_into_the_same_plan() {
+    let s = sandbox();
+    std::fs::remove_file(s.stubs.join("npm")).unwrap();
+    s.cmd()
+        .args(["install", "npm:cowsay", "-n"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::is_match("(?s)run: brew install node.*run: npm install -g cowsay")
+                .unwrap()
+                .and(predicate::str::contains("needs Node")),
+        );
+}
+
+#[test]
+fn at_a_terminal_the_missing_tool_is_asked_for_and_no_means_nothing_happens() {
+    let s = sandbox();
+    std::fs::remove_file(s.stubs.join("npm")).unwrap();
+    s.cmd()
+        .env("KAIKA_ASSUME_TTY", "1")
+        .args(["install", "npm:cowsay"])
+        .write_stdin("n")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("Install it too?"));
+    assert!(!s.calls().contains("brew install"), "{}", s.calls());
+}
+
+#[test]
+fn an_editor_that_is_missing_comes_along_with_its_extension() {
+    let s = sandbox();
+    s.cmd()
+        .args(["install", "vscode:eamodio.gitlens", "-n"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::is_match(
+                "(?s)run: brew install --cask visual-studio-code.*run: code --install-extension eamodio.gitlens",
+            )
+            .unwrap(),
+        );
+}
+
+#[test]
+fn long_lines_wrap_under_their_text_when_the_width_is_known() {
+    let s = sandbox();
+    let out = s
+        .cmd()
+        .env("COLUMNS", "50")
+        .args(["install", "npm:a-rather-long-package-name-here", "-n"])
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    assert!(text.lines().all(|l| l.chars().count() <= 50), "{text}");
+    assert!(text.contains("\n       "), "{text}");
+}
+
+#[test]
+fn long_names_in_an_opened_group_keep_their_columns_apart_and_fit() {
+    let s = sandbox();
+    let name = "a-formula-with-a-remarkably-long-name-indeed";
+    s.reply("brew leaves", &format!("{name}\n"))
+        .reply("brew list --formula --versions", &format!("{name} 1.0\n"));
+    let out = s
+        .cmd()
+        .env("COLUMNS", "50")
+        .args(["list", "developer"])
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    let row = text.lines().find(|l| l.starts_with("brew")).unwrap();
+    assert!(
+        row.chars().count() <= 50 && row.contains("… ") && row.contains("1.0"),
+        "{text}"
+    );
 }

@@ -4,8 +4,9 @@ use crate::backend::Candidate;
 use crate::decision;
 
 /// The source ids that can prefix a name: `cask:zen`.
-pub const SOURCES: [&str; 9] = [
-    "brew", "cask", "uv", "npm", "mas", "direct", "vscode", "cursor", "windsurf",
+pub const SOURCES: [&str; 17] = [
+    "brew", "cask", "uv", "npm", "mas", "direct", "vscode", "cursor", "windsurf", "pip", "cargo",
+    "chrome", "brave", "edge", "firefox", "zen", "sine",
 ];
 
 /// A name from the command line, with the backend the user forced, if any.
@@ -171,7 +172,7 @@ mod tests {
 
     #[test]
     fn unknown_source_is_an_error() {
-        assert!(parse_target("pip:requests").is_err());
+        assert!(parse_target("gem:requests").is_err());
     }
 
     #[test]

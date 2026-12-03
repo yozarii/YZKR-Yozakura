@@ -2,9 +2,11 @@
 
 pub mod app;
 pub mod brew;
+pub mod cargo;
 pub mod editor;
 pub mod mas;
 pub mod npm;
+pub mod pip;
 pub mod uv;
 
 use crate::runner::{Runner, argv};
@@ -63,6 +65,8 @@ pub fn all() -> Vec<Box<dyn Backend>> {
         Box::new(uv::Uv),
         Box::new(npm::Npm),
         Box::new(mas::Mas),
+        Box::new(pip::Pip),
+        Box::new(cargo::Cargo),
     ];
     for e in editor::EDITORS {
         v.push(Box::new(e));

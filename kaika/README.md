@@ -91,10 +91,30 @@ servers and AI skills are not built yet.
 
 ## Apps installed without kaika
 
-`list`, `info`, `outdated`, `upgrade` and `uninstall` first adopt every app nothing manages yet. Only kaika's records
+`list`, `info`, `outdated`, `upgrade` and `uninstall` first adopt everything kaika has not recorded: apps, packages
+that `brew`, `npm`, `uv`, `mas`, `pip`, `cargo` or an editor already has, and programs copied into `/usr/local/bin`,
+`~/.local/bin` or `~/bin`. Browser extensions and Sine mods are listed too; `uninstall` says where in the browser to
+remove them, because removing them from outside is not safe. Only kaika's records
 change. Each gets the best update source found: the recipe of that name, the cask that installs exactly that bundle
 (handed to Homebrew at its first `upgrade`, shown in the plan), or the app's own Sparkle feed. An app with none can
-still be uninstalled (to the Trash). Apple's apps are left alone. `kaika config set adopt off` turns this off.
+still be uninstalled (to the Trash). Apple's apps and other programs' helpers are listed as part of macOS and are not
+removed. `kaika config set adopt off` turns this off.
+
+## The list
+
+On a terminal `kaika list` groups what is installed and lays the names out in columns. Runtimes, libraries, browser
+add-ons, editor extensions and parts of macOS are folded to a count; `kaika list developer` (any part of a group's
+name) shows one group with sources and versions, `kaika list --all` opens everything. In a pipe it stays one row per
+package, and `--json` is unchanged.
+
+With a Gemini key the groups are chosen by `gemini-3.8-flash` from `source:name` pairs, once per item, remembered in
+`~/.kaika/groups.toml`. That sends the names of your installed software to Google. Browser and editor extensions are
+never sent. Without a key, or with models off, the grouping goes by source.
+
+## Missing tools
+
+If an install needs a tool that is not there (Homebrew, Node, `uv`, `mas`, `cargo`, or the editor an extension is
+for), kaika asks whether to install it too and puts it first in the same plan.
 
 ## Where things live
 

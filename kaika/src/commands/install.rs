@@ -4,6 +4,7 @@
 //! registries, ties shown to the person (`decision::decide_backend`), plain-text guesses by `names`. Discovery of
 //! vendor downloads (`discovery`) is only for names no backend carries.
 
+use super::needs;
 use super::run::run_plan;
 use super::{Ctx, KErr, KResult, step};
 use crate::asset::file_name;
@@ -36,6 +37,7 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
         actions: vec![],
         warnings: vec![],
     };
+    let mut sources = vec![];
     for n in names {
         step(ctx, &format!("Resolving \"{n}\""));
         let is_url = n.starts_with("https://") || n.starts_with("http://");
@@ -48,8 +50,12 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
             let explicit = t.source.is_some();
             (resolve_install(ctx, &t, act)?, explicit)
         };
+        if let Resolution::Backend { cand, .. } = &resolution {
+            sources.push(cand.source.clone());
+        }
         add_to_plan(&mut plan, resolution, explicit_source)?;
     }
+    needs::add(ctx, &mut plan, &sources, act)?;
     run_plan(ctx, plan, act)?;
     Ok(())
 }
@@ -128,11 +134,16 @@ fn resolve_explicit(
             None,
         ));
     }
-    let b = backends
-        .iter()
-        .find(|b| b.id() == src)
-        .ok_or_else(|| KErr::fail(format!("{src} is not available on this machine")))?;
+    let here = backends.iter().find(|b| b.id() == src);
+    if here.is_none() && !needs::can_get(src) {
+        return Err(KErr::fail(format!(
+            "{src} is not available on this machine"
+        )));
+    }
     let cand = if src == "mas" && !t.name.bytes().all(|c| c.is_ascii_digit()) {
+        let b = here.ok_or_else(|| {
+            KErr::fail("searching the App Store needs mas: run `kaika install brew:mas` first, or give the app's number")
+        })?;
         select::exact(&t.name, &b.search(ctx.r, &t.name), &ctx.cfg.order())
             .into_iter()
             .next()
@@ -328,35 +339,42 @@ fn resolve_plugin(ctx: &Ctx, q: &Query, act: Act) -> KResult<Resolution> {
     }
 }
 
-/// The editor named, or the only one installed.
+/// The editor named, or the only one installed; with none at all, VS Code, which the plan then brings along.
 fn pick_editor(ctx: &Ctx, named: Option<&str>) -> KResult<&'static str> {
-    let here: Vec<&str> = crate::backend::editor::EDITORS
+    let all = crate::backend::editor::EDITORS;
+    let here: Vec<&str> = all
         .iter()
         .filter(|e| ctx.r.exists(e.tool))
         .map(|e| e.id)
         .collect();
-    let all = crate::backend::editor::EDITORS;
-    match named {
-        Some(n) => all
-            .iter()
-            .find(|e| e.id == n && here.contains(&e.id))
-            .map(|e| e.id)
-            .ok_or_else(|| KErr::fail(format!("the {n} command is not on PATH; nothing changed"))),
-        None => match here.as_slice() {
-            [one] => all
-                .iter()
-                .find(|e| e.id == *one)
-                .map(|e| e.id)
-                .ok_or_else(|| KErr::fail("unknown editor")),
-            [] => Err(KErr::fail(
-                "no editor to install into: none of the code, cursor or windsurf commands is on PATH; nothing changed",
-            )),
-            several => Err(KErr::fail(format!(
+    let id = match (named, here.as_slice()) {
+        (Some(n), _) => n,
+        (None, []) => "vscode",
+        (None, [one]) => one,
+        (None, several) => {
+            return Err(KErr::fail(format!(
                 "several editors are installed ({}); say which one in the query; nothing changed",
                 several.join(", ")
-            ))),
-        },
+            )));
+        }
+    };
+    let editor = all
+        .iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| KErr::fail("unknown editor"))?;
+    // The app can be there without its command: installing it again would not help.
+    let app = match editor.id {
+        "vscode" => "Visual Studio Code.app",
+        "cursor" => "Cursor.app",
+        _ => "Windsurf.app",
+    };
+    if !ctx.r.exists(editor.tool) && ctx.dirs.apps.join(app).exists() {
+        return Err(KErr::fail(format!(
+            "{app} is installed but its `{}` command is not on PATH: open it, run \"Shell Command: Install '{}' command in PATH\" from the command palette, then try again; nothing changed",
+            editor.tool, editor.tool
+        )));
     }
+    Ok(editor.id)
 }
 
 fn resolve_extension(ctx: &Ctx, q: &Query, named: Option<&str>, act: Act) -> KResult<Resolution> {

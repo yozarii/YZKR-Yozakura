@@ -158,6 +158,23 @@ fn plan_everything(ctx: &Ctx, plan: &mut Plan, act: Act) -> KResult {
 fn plan_one(ctx: &Ctx, plan: &mut Plan, raw: &str, act: Act) -> KResult {
     let row = find_installed(ctx, raw)?;
     match row.source.as_str() {
+        s if crate::browser::is_source(s) => {
+            say(
+                ctx,
+                &format!("{} is updated by the browser itself", row.name),
+            );
+            Ok(())
+        }
+        "system" => {
+            say(
+                ctx,
+                &format!(
+                    "{} is updated with macOS or the app it belongs to",
+                    row.name
+                ),
+            );
+            Ok(())
+        }
         "app" => Err(KErr::fail(format!(
             "{} is managed by hand; kaika only lists it",
             row.name

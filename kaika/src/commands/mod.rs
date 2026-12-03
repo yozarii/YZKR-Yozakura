@@ -19,6 +19,7 @@
 mod adopt;
 mod housekeeping;
 mod install;
+mod needs;
 mod outdated;
 mod query;
 mod rows;
@@ -111,7 +112,7 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
     }
     // Whatever reads or changes what is installed first takes in what was installed without kaika. Not under -n.
     let reads_installed = match &cmd {
-        Cmd::List | Cmd::Info { .. } | Cmd::Outdated { .. } => true,
+        Cmd::List { .. } | Cmd::Info { .. } | Cmd::Outdated { .. } => true,
         Cmd::Uninstall { act, .. } | Cmd::Upgrade { act, .. } => !act.dry_run,
         _ => false,
     };
@@ -126,7 +127,7 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
         Cmd::Uninstall { names, zap, act } => uninstall::uninstall(ctx, &names, zap, act),
         Cmd::Upgrade { names, all, act } => upgrade::upgrade(ctx, &names, all, act),
         Cmd::Update => upgrade::update(ctx),
-        Cmd::List => rows::list(ctx),
+        Cmd::List { group, all } => rows::list(ctx, &group, all),
         Cmd::Search { query } => query::search(ctx, &query),
         Cmd::Info { name } => query::info(ctx, &name),
         Cmd::Outdated { notify } => outdated::outdated(ctx, notify),
@@ -145,13 +146,17 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
 /// Print a `==>` heading for what happens now (silenced by `-q`, and by `--json`, whose output is the plan).
 fn step(ctx: &Ctx, msg: &str) {
     if !ctx.quiet && !ctx.json {
-        println!("{} {msg}", crate::plan::arrow());
+        let line = crate::ui::fit(&format!("{} {msg}", crate::plan::ARROW));
+        println!(
+            "{}",
+            line.replacen(crate::plan::ARROW, crate::plan::arrow(), 1)
+        );
     }
 }
 
 /// Print a line of normal output (silenced by `-q`).
 fn say(ctx: &Ctx, msg: &str) {
     if !ctx.quiet {
-        println!("{msg}");
+        println!("{}", crate::ui::fit(msg));
     }
 }
