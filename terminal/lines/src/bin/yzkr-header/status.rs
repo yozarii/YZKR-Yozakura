@@ -64,20 +64,42 @@ pub fn vpn_state(route: &str) -> &'static str {
     }
 }
 
-/// What kaika's watching job last saved: packages with an upgrade, unless not
-/// checked yet, and packages waiting to be adopted.
-#[derive(Debug, PartialEq, Clone, Copy)]
+/// What kaika's watching job last saved: installed apps, the packages with an
+/// upgrade (unless not checked yet) and those waiting to be adopted.
+#[derive(Debug, PartialEq, Clone)]
 pub struct Kaika {
-    pub upgrades: Option<usize>,
-    pub to_adopt: usize,
+    pub apps: usize,
+    pub outdated: Option<Vec<String>>,
+    pub to_adopt: Vec<String>,
+}
+
+/// "source:name" without the source.
+fn name(package: &str) -> String {
+    package
+        .split_once(':')
+        .map_or(package, |(_, name)| name)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
 }
 
 fn parse_kaika(json: &str) -> Option<Kaika> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    let count = |key: &str| v.get(key)?.as_array().map(Vec::len);
+    let outdated = v.get("updates")?.as_array().map(|list| {
+        list.iter()
+            .filter_map(|u| u.get("package")?.as_str())
+            .map(name)
+            .collect()
+    });
+    let to_adopt = v.get("needs_adopting")?.as_array()?;
     Some(Kaika {
-        upgrades: count("updates"),
-        to_adopt: count("needs_adopting")?,
+        apps: usize::try_from(v.get("installed")?.get("apps")?.as_u64()?).ok()?,
+        outdated,
+        to_adopt: to_adopt
+            .iter()
+            .filter_map(|p| p.as_str())
+            .map(name)
+            .collect(),
     })
 }
 
@@ -105,7 +127,7 @@ impl KaikaFile {
                 .ok()
                 .and_then(|text| parse_kaika(&text));
         }
-        self.last
+        self.last.clone()
     }
 }
 
@@ -288,14 +310,16 @@ mod tests {
 
     #[test]
     fn kaika_status_file() {
-        let json = r#"{"installed":{"total":3},"updates":[{"package":"a:b"}],"needs_adopting":["app:c","app:d"],"checked_at":1,"new":0}"#;
+        let json = r#"{"installed":{"total":9,"apps":3},"updates":[{"package":"cask:one"}],"needs_adopting":["app:Two","app:Three"],"checked_at":1,"new":0}"#;
         let found = Kaika {
-            upgrades: Some(1),
-            to_adopt: 2,
+            apps: 3,
+            outdated: Some(vec!["one".into()]),
+            to_adopt: vec!["Two".into(), "Three".into()],
         };
-        assert_eq!(parse_kaika(json), Some(found));
-        let unchecked = parse_kaika(r#"{"updates":null,"needs_adopting":[]}"#).unwrap();
-        assert_eq!(unchecked.upgrades, None);
+        assert_eq!(parse_kaika(json), Some(found.clone()));
+        let unchecked =
+            parse_kaika(r#"{"installed":{"apps":0},"updates":null,"needs_adopting":[]}"#).unwrap();
+        assert_eq!(unchecked.outdated, None);
 
         let path = std::env::temp_dir().join(format!("yzkr-kaika-{}", std::process::id()));
         let mut file = KaikaFile::new(path.clone());
