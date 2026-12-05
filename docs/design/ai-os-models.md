@@ -58,6 +58,14 @@ Alternative: Vercel AI Gateway. No markup, an EU endpoint and zero data retentio
 
 Risk: if the free deciders end, Tier 1 costs about $0.14 a month. Re-check pricing before relying on "free".
 
+## Candidates added 2026-12-01 (checked on OpenRouter, test before adopting)
+
+- **`liquid/d1.3-ultra`** (Tier 1): decision model, no text output. $0.042 in / free out, 66K context, text and images, about 0.28 s latency, one provider, not in EU in-region routing. About $0.60 a month at 24,000 routing calls. Test against the Perplexity deciders on real examples.
+- **`deepseek/deepseek-v4.1-flash`** (Tiers 2 and 3, autocomplete test): cheapest provider $0.051 / $0.567, most $0.12 to $0.30 in and $0.50 to $1.20 out; 1M context, text and images; best providers about 0.14 to 0.24 s latency. Pin a fast US provider; tool-call reliability varies by provider; turn reasoning off for quick tasks.
+- **`tencent/hy4-flash`** (cheap fallback for bulk or very long context): $0.05 to $0.07 in / $0.20 to $0.28 out, cached input $0.003, 1M context, best latency about 0.68 s. Weaker on agentic coding. Pin US providers and zero data retention.
+- Autocomplete needs about 0.3 s; test a pinned DeepSeek provider and, if it fails, a small local model.
+- Realistic total with autocomplete: about $1 to $3 a month, so one larger top-up lasts months.
+
 ## Top-up plan
 
 Budget: about €4 to €5 a month, which is roughly 5 times the estimate above.

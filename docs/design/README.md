@@ -19,6 +19,7 @@ All design documents live here.
 
 ## AI OS
 
+- [ai-os.md](ai-os.md): foundation (context backend, planes, agents, rules every project inherits).
 - [ai-os-models.md](ai-os-models.md): model tiers, OpenRouter decision and top-up plan.
 
 Tracked in issue #1.
