@@ -1,10 +1,11 @@
 //! What is installed, from every source: the rows behind `list`, `info`, `uninstall` and `upgrade`.
 
-use super::{Ctx, KErr, KResult, say, step};
-use crate::backend::{self, app};
+use super::{Ctx, KErr, KResult, lock, say, step};
+use crate::backend::{self, Pkg, app};
 use crate::browser;
 use crate::groups;
 use crate::manifest::Manifest;
+use crate::runner::argv;
 use crate::select;
 use crate::ui;
 use serde::Serialize;
@@ -27,20 +28,44 @@ pub(super) struct Row {
 /// Every backend's installed packages, kaika's vendor downloads, and the apps in the applications folder that
 /// nothing above owns, sorted by source and name.
 pub(super) fn live_rows(ctx: &Ctx) -> KResult<Vec<Row>> {
+    rows_from(ctx, &scan(ctx))
+}
+
+/// What each available backend reports as installed, by backend id. This is the slow part of listing.
+pub(super) type Scan = Vec<(&'static str, Vec<Pkg>)>;
+
+/// Ask every available package manager what is installed, all at the same time.
+pub(super) fn scan(ctx: &Ctx) -> Scan {
+    let r = ctx.r;
+    let backends = backend::available(r);
+    std::thread::scope(|s| {
+        let asked: Vec<_> = backends
+            .iter()
+            .map(|b| s.spawn(move || (b.id(), b.installed(r))))
+            .collect();
+        asked
+            .into_iter()
+            .map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    })
+}
+
+/// `live_rows` from a scan already made. The records are read now, so what was adopted since the scan counts.
+pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
     let m = Manifest::load(&ctx.dirs)?;
     let mut rows = vec![];
     let mut owned: HashSet<String> = HashSet::new();
-    for b in backend::available(ctx.r) {
-        for p in b.installed(ctx.r) {
-            if b.id() == "cask" {
+    for (id, packages) in scan {
+        for p in packages {
+            if *id == "cask" {
                 owned.insert(app::norm(&p.name));
             }
             rows.push(Row {
-                source: b.id().into(),
-                managed: m.get(b.id(), &p.name).is_some(),
-                name: p.name,
-                version: p.version,
-                reference: p.reference,
+                source: (*id).into(),
+                managed: m.get(id, &p.name).is_some(),
+                name: p.name.clone(),
+                version: p.version.clone(),
+                reference: p.reference.clone(),
             });
         }
     }
@@ -112,8 +137,8 @@ pub(super) fn app_folders(ctx: &Ctx) -> Vec<PathBuf> {
 }
 
 /// On a terminal the list is grouped and laid out in columns; in a pipe it stays one table row per package.
-pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool) -> KResult {
-    let rows = live_rows(ctx)?;
+pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool, scanned: Option<Scan>) -> KResult {
+    let rows = rows_from(ctx, &scanned.unwrap_or_else(|| scan(ctx)))?;
     if ctx.json {
         println!(
             "{}",
@@ -168,12 +193,13 @@ fn lines(rows: &[&Row], name: usize, version: usize) {
 }
 
 fn grouped(ctx: &Ctx, rows: &[Row], wanted: &str, all: bool, width: usize) -> KResult {
-    let items: Vec<(String, String)> = rows
-        .iter()
-        .map(|r| (r.source.clone(), r.name.clone()))
-        .collect();
+    let items = items(rows);
     let decider = ctx.cfg.models_enabled().then_some(ctx.decider);
-    let (of, why) = groups::assign(&ctx.dirs, decider, &items);
+    let assigned = groups::assign(&ctx.dirs, decider, &items);
+    let of = assigned.groups;
+    if assigned.pending > 0 {
+        group_in_background(ctx);
+    }
     let members = |g: &str| -> Vec<&Row> {
         let mut v: Vec<&Row> = rows
             .iter()
@@ -191,9 +217,12 @@ fn grouped(ctx: &Ctx, rows: &[Row], wanted: &str, all: bool, width: usize) -> KR
             .filter(|g| crate::select::norm(g).contains(&w) && !members(g).is_empty())
             .collect();
         if found.is_empty() {
-            return Err(KErr::fail(format!(
-                "no group called '{wanted}' (see `kaika list`)"
-            )));
+            let hint = if assigned.pending > 0 {
+                "new items are still being grouped; try again in a moment"
+            } else {
+                "see `kaika list`"
+            };
+            return Err(KErr::fail(format!("no group called '{wanted}' ({hint})")));
         }
         for g in found {
             step(ctx, g);
@@ -232,10 +261,44 @@ fn grouped(ctx: &Ctx, rows: &[Row], wanted: &str, all: bool, width: usize) -> KR
         ctx,
         "\n`kaika list <group>` shows versions and sources, `kaika list --all` opens every group.",
     );
-    if let Some(why) = why {
+    if let Some(why) = assigned.why {
         say(ctx, &format!("Grouped by source only: {why}"));
+    } else if assigned.pending > 0 {
+        let items = match assigned.pending {
+            1 => "1 new item in the background; it moves".into(),
+            n => format!("{n} new items in the background; they move"),
+        };
+        say(ctx, &format!("Grouping {items} into place next time."));
     }
     Ok(())
+}
+
+/// Start `kaika regroup` and leave it running: Gemini may take half a minute, and the list does not wait.
+fn group_in_background(ctx: &Ctx) {
+    if let Ok(me) = std::env::current_exe() {
+        // Without it the list is still complete; the next one tries again.
+        let _ = ctx.r.start(&argv(&[&me.to_string_lossy(), "regroup"]));
+    }
+}
+
+/// `kaika regroup`: ask for the groups of what has none yet. One at a time is enough.
+pub(super) fn regroup(ctx: &Ctx) -> KResult {
+    if !ctx.cfg.models_enabled() {
+        return Ok(());
+    }
+    let Some(_alone) = lock::grouping(ctx)? else {
+        return Ok(());
+    };
+    let items = items(&live_rows(ctx)?);
+    groups::learn(&ctx.dirs, ctx.decider, &items);
+    Ok(())
+}
+
+/// The rows as grouping knows them: source and name.
+fn items(rows: &[Row]) -> Vec<(String, String)> {
+    rows.iter()
+        .map(|r| (r.source.clone(), r.name.clone()))
+        .collect()
 }
 
 /// The one installed package that `raw` (`name` or `source:name`) names; an error when none or several do.

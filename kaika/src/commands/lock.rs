@@ -4,9 +4,9 @@ use super::{Ctx, KResult, say};
 use anyhow::Context;
 use std::fs::{File, TryLockError};
 
-fn open(ctx: &Ctx) -> anyhow::Result<File> {
+fn open(ctx: &Ctx, name: &str) -> anyhow::Result<File> {
     std::fs::create_dir_all(&ctx.dirs.root)?;
-    let path = ctx.dirs.root.join("lock");
+    let path = ctx.dirs.root.join(name);
     File::options()
         .create(true)
         .append(true)
@@ -16,7 +16,15 @@ fn open(ctx: &Ctx) -> anyhow::Result<File> {
 
 /// The lock if nobody holds it.
 pub(super) fn free(ctx: &Ctx) -> KResult<Option<File>> {
-    let file = open(ctx)?;
+    held_by_nobody(open(ctx, "lock")?)
+}
+
+/// The lock of the background grouping, which changes none of the records, if nobody holds it.
+pub(super) fn grouping(ctx: &Ctx) -> KResult<Option<File>> {
+    held_by_nobody(open(ctx, "groups.lock")?)
+}
+
+fn held_by_nobody(file: File) -> KResult<Option<File>> {
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
@@ -30,7 +38,7 @@ pub(super) fn wait(ctx: &Ctx) -> KResult<File> {
         return Ok(file);
     }
     say(ctx, "waiting for another kaika to finish");
-    let file = open(ctx)?;
+    let file = open(ctx, "lock")?;
     file.lock().map_err(anyhow::Error::from)?;
     Ok(file)
 }

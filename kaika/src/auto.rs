@@ -27,6 +27,12 @@ impl Decider for Auto<'_> {
             Auto::Local(l) => l.preload(),
         }
     }
+    fn group_is_slow(&self) -> bool {
+        match self {
+            Auto::Gemini(g) => g.group_is_slow(),
+            Auto::Local(l) => l.group_is_slow(),
+        }
+    }
     fn group(&self, items: &[String], groups: &[&str]) -> Result<Vec<(String, String)>, String> {
         match self {
             Auto::Gemini(g) => g.group(items, groups),

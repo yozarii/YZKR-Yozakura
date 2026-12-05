@@ -136,6 +136,9 @@ With a Gemini key the groups are chosen by `gemini-3.8-flash` from `source:name`
 `~/.kaika/groups.toml`. That sends the names of your installed software to Google. Browser and editor extensions are
 never sent. Without a key, or with models off, the grouping goes by source.
 
+Gemini can take half a minute, so `list` never waits for it: new items are shown under a group chosen by source while
+kaika asks in the background, and move into place the next time.
+
 ## Missing tools
 
 If an install needs a tool that is not there (Homebrew, Node, `uv`, `mas`, `cargo`, or the editor an extension is
