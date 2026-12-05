@@ -179,9 +179,10 @@ enum Declared {
 
 fn found(current: String, latest: Option<String>, store: bool) -> Declared {
     match latest {
+        // It comes from outside and goes to the terminal.
         Some(latest) => Declared::Found {
             current,
-            latest,
+            latest: latest.chars().filter(|c| !c.is_control()).collect(),
             store,
         },
         None => Declared::Silent,
@@ -257,15 +258,17 @@ fn from_electron(r: &dyn Runner, path: &str, yml: &str) -> Declared {
         })
     };
     let latest = match field(yml, "provider").as_deref() {
-        Some("generic") => field(yml, "url").and_then(|url| {
-            let channel = field(yml, "channel").unwrap_or_else(|| "latest".into());
-            let url = url.trim_end_matches('/');
-            // Apple silicon builds are announced beside the Intel ones, or in the only file there is.
-            let arm = cfg!(target_arch = "aarch64").then(|| format!("{channel}-arm64-mac.yml"));
-            arm.into_iter()
-                .chain([format!("{channel}-mac.yml")])
-                .find_map(|f| field(&get_text(r, &format!("{url}/{f}")), "version"))
-        }),
+        Some("generic") => field(yml, "url")
+            .filter(|url| url.starts_with("https://"))
+            .and_then(|url| {
+                let channel = field(yml, "channel").unwrap_or_else(|| "latest".into());
+                let url = url.trim_end_matches('/');
+                // Apple silicon builds are announced beside the Intel ones, or in the only file there is.
+                let arm = cfg!(target_arch = "aarch64").then(|| format!("{channel}-arm64-mac.yml"));
+                arm.into_iter()
+                    .chain([format!("{channel}-mac.yml")])
+                    .find_map(|f| field(&get_text(r, &format!("{url}/{f}")), "version"))
+            }),
         Some("github") => field(yml, "owner")
             .zip(field(yml, "repo"))
             .and_then(|(owner, repo)| github_release(r, &owner, &repo)),
