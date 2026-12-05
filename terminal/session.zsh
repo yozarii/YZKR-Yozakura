@@ -4,13 +4,16 @@ export YZKR_TERMINAL=${0:A:h}
 export LANG=${LANG:-en_US.UTF-8}
 path=(/opt/homebrew/bin $path)
 lines=$YZKR_TERMINAL/lines/target/release/yzkr-lines
+header=$YZKR_TERMINAL/lines/target/release/yzkr-header
 
 # The header waits for this file before it looks after its own height.
 own=$(tty)
 ready=${TMPDIR:-/tmp}/yzkr-ready.$$
 rm -f $ready
-command="/bin/zsh -f ${(q)YZKR_TERMINAL}/header.zsh $$ $own ${(q)ready}"
-if problem=$(osascript -l JavaScript $YZKR_TERMINAL/ghostty.js open $own $command 2>&1 >/dev/null); then
+command="${(q)header} $$ $own ${(q)ready}"
+if [[ ! -x $header ]]; then
+  print -r -- "yzkr: no top section, build it with: cargo build --release --manifest-path $YZKR_TERMINAL/lines/Cargo.toml"
+elif problem=$(osascript -l JavaScript $YZKR_TERMINAL/ghostty.js open $own $command 2>&1 >/dev/null); then
   : >| $ready
 else
   print -r -- "yzkr: the top section could not be set up: ${problem##*Error: }"
