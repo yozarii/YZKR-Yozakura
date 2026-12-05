@@ -10,6 +10,7 @@ use super::upgrade::{direct_upgrade_job, update, without_recipe};
 use super::{Ctx, KResult, say};
 use crate::backend;
 use crate::manifest::Manifest;
+use crate::rules::Rules;
 use crate::runner::argv;
 use sha2::{Digest, Sha256};
 
@@ -103,6 +104,7 @@ pub(super) fn outdated(ctx: &Ctx, notify: bool) -> KResult {
             (lines, warnings, None)
         }
     };
+    let lines = offered(ctx, lines)?;
     for w in &warnings {
         eprintln!("warning: {w}");
     }
@@ -124,10 +126,18 @@ pub(super) fn outdated(ctx: &Ctx, notify: bool) -> KResult {
     Ok(())
 }
 
+/// Without what is hidden, pinned or blocked.
+fn offered(ctx: &Ctx, mut updates: Vec<Update>) -> KResult<Vec<Update>> {
+    let rules = Rules::load(&ctx.dirs)?;
+    updates.retain(|u| rules.offers(&u.package));
+    Ok(updates)
+}
+
 fn outdated_notify(ctx: &Ctx) -> KResult {
     update(ctx)?;
     let (lines, warnings) = current_updates(ctx, &live_rows(ctx)?)?;
     saved::keep_updates(ctx, &lines, &warnings);
+    let lines = offered(ctx, lines)?;
     for w in &warnings {
         eprintln!("warning: {w}");
     }
@@ -199,9 +209,14 @@ fn notification_script(names: &[&str]) -> String {
         if names.len() == 1 { "" } else { "s" },
         shown.join(", ")
     );
+    banner(&body)
+}
+
+/// The AppleScript for a notification saying `body`.
+pub(super) fn banner(body: &str) -> String {
     format!(
         "display notification {} with title \"kaika\"",
-        applescript_string(&body)
+        applescript_string(body)
     )
 }
 

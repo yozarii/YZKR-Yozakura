@@ -4325,3 +4325,130 @@ fn an_app_that_belongs_to_another_is_not_reported_on_its_own() {
             "cannot be checked, no source of versions is known: Drive\n",
         ));
 }
+
+// ---------- hiding, pinning, blocking, and what is new ----------
+
+#[test]
+fn a_hidden_item_is_left_out_until_asked_for() {
+    let s = sandbox();
+    app_at(&s, "Alpha", "x.alpha", "1.0");
+    app_at(&s, "Beta", "x.beta", "1.0");
+    s.cmd().args(["hide", "Alpha"]).assert().success();
+    let status = stdout_of(&s, &["status"]);
+    assert!(
+        status.contains("==> Needs adopting (1)")
+            && !status.contains("app:Alpha")
+            && status.contains("==> Hidden (1)"),
+        "{status}"
+    );
+    assert!(!stdout_of(&s, &["list"]).contains("Alpha"));
+    assert!(stdout_of(&s, &["list", "--all"]).contains("Alpha"));
+    assert!(stdout_of(&s, &["hide"]).contains("Alpha"));
+    s.cmd().args(["unhide", "Alpha"]).assert().success();
+    assert!(stdout_of(&s, &["list"]).contains("Alpha"));
+    s.cmd()
+        .args(["hide", "Nothing"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not installed"));
+}
+
+#[test]
+fn a_pinned_item_is_not_offered_updates() {
+    let s = sandbox();
+    one_formula(&s, "jq", "1.7");
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.cmd().args(["pin", "jq"]).assert().success();
+    assert!(s.calls().contains("brew pin --formula jq"), "{}", s.calls());
+    let status = stdout_of(&s, &["status"]);
+    assert!(
+        status.contains("==> Updates (0)")
+            && status.contains("==> Pinned (1)")
+            && status.contains("1.8"),
+        "{status}"
+    );
+    assert!(!stdout_of(&s, &["outdated"]).contains("jq"));
+    s.cmd()
+        .args(["upgrade", "jq", "-y"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("pinned"));
+    s.cmd().args(["unpin", "jq"]).assert().success();
+    assert!(s.calls().contains("brew unpin --formula jq"));
+    assert!(stdout_of(&s, &["status"]).contains("==> Updates (1)"));
+}
+
+#[test]
+fn upgrading_everything_goes_around_what_is_pinned() {
+    let s = sandbox();
+    s.reply("npm ls -g --depth=0 --json", r#"{"dependencies":{"left":{"version":"1.0.0"},"right":{"version":"1.0.0"}}}"#)
+        .reply(
+            "npm outdated -g --json",
+            r#"{"left":{"current":"1.0.0","latest":"2.0.0"},"right":{"current":"1.0.0","latest":"2.0.0"}}"#,
+        );
+    s.cmd().args(["pin", "npm:left"]).assert().success();
+    s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
+    let c = s.calls();
+    assert!(
+        c.lines().any(|l| l.starts_with("npm update -g right"))
+            && !c
+                .lines()
+                .any(|l| l.trim() == "npm update -g" || l.starts_with("npm update -g left")),
+        "{c}"
+    );
+}
+
+#[test]
+fn a_blocked_name_is_not_installed_without_force_and_is_pointed_out_when_there() {
+    let s = sandbox();
+    s.cmd().args(["block", "htop"]).assert().success();
+    s.cmd()
+        .args(["install", "brew:htop", "-n"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("blocked"));
+    s.cmd()
+        .args(["install", "brew:htop", "-n", "-f"])
+        .assert()
+        .success();
+    one_formula(&s, "htop", "3.0");
+    let status = stdout_of(&s, &["status"]);
+    assert!(
+        status.contains("==> Blocked but installed (1)") && status.contains("kaika uninstall"),
+        "{status}"
+    );
+    s.cmd().args(["unblock", "htop"]).assert().success();
+    assert!(!stdout_of(&s, &["status"]).contains("Blocked"));
+}
+
+#[test]
+fn what_appears_later_is_reported_as_new_and_announced_once() {
+    let s = sandbox();
+    watching(&s);
+    app_at(&s, "Old", "x.old", "1.0");
+    s.cmd().arg("refresh").assert().success();
+    assert!(!stdout_of(&s, &["status"]).contains("==> New"));
+    assert!(!s.calls().contains("osascript"), "{}", s.calls());
+    app_at(&s, "Fresh", "x.fresh", "1.0");
+    let agents = s.home.join("Library/LaunchAgents");
+    std::fs::write(agents.join("com.x.helper.plist"), "").unwrap();
+    s.cmd().arg("refresh").assert().success();
+    let told = s.calls();
+    let told: Vec<&str> = told
+        .lines()
+        .filter(|l| l.starts_with("osascript"))
+        .collect();
+    assert!(
+        told.len() == 1 && told[0].contains("Fresh") && told[0].contains("com.x.helper"),
+        "{told:?}"
+    );
+    s.cmd().arg("refresh").assert().success();
+    assert_eq!(s.calls().matches("osascript").count(), 1);
+    let status = stdout_of(&s, &["status", "--json"]);
+    assert!(
+        status.contains("app:Fresh")
+            && status.contains("service:com.x.helper")
+            && !status.contains("\"new\":[\"app:Old"),
+        "{status}"
+    );
+}

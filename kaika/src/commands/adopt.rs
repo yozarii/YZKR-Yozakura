@@ -17,6 +17,7 @@ use crate::cli::Act;
 use crate::manifest::{Entry, Manifest, now};
 use crate::plan::{Action, Plan};
 use crate::recipe::{self, Recipe};
+use crate::rules::{Rules, covers};
 use crate::runner::Runner;
 use crate::runner::argv;
 use crate::select;
@@ -114,13 +115,21 @@ fn follow_disk(ctx: &Ctx, m: &mut Manifest) -> KResult {
 
 /// `kaika adopt`: record the named things, or everything, as a plan like any other change.
 pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResult {
+    let rules = Rules::load(&ctx.dirs)?;
     if names.is_empty() && !all {
         return Err(KErr::usage(
             "name what to adopt, or pass --all (`kaika status` shows what is waiting)",
         ));
     }
     let rows = rows_from(ctx, &scan(ctx))?;
-    let loose: Vec<&Row> = rows.iter().filter(|r| r.waiting).collect();
+    let loose: Vec<&Row> = rows
+        .iter()
+        .filter(|r| {
+            r.waiting
+                && !covers(&rules.hidden, &r.source, &r.name)
+                && !covers(&rules.blocked, &r.source, &r.name)
+        })
+        .collect();
     let mut wanted: Vec<&Row> = vec![];
     if all {
         wanted = loose;

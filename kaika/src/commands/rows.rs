@@ -5,6 +5,7 @@ use crate::backend::{self, Pkg, app};
 use crate::browser;
 use crate::groups;
 use crate::manifest::Manifest;
+use crate::rules::{Rules, covers};
 use crate::select;
 use crate::ui;
 use serde::Serialize;
@@ -227,7 +228,16 @@ pub(super) fn known(ctx: &Ctx, from_saved: bool, scanned: Option<Scan>) -> KResu
 }
 
 /// On a terminal the list is grouped and laid out in columns; in a pipe it stays one table row per package.
-pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool, known: Known) -> KResult {
+pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool, mut known: Known) -> KResult {
+    let rules = Rules::load(&ctx.dirs)?;
+    let total = known.rows.len();
+    // Programs get everything; people get what they have not hidden.
+    if !all && !ctx.json {
+        known
+            .rows
+            .retain(|r| !covers(&rules.hidden, &r.source, &r.name));
+    }
+    let hidden = total - known.rows.len();
     let rows = &known.rows;
     if ctx.json {
         println!(
@@ -241,6 +251,12 @@ pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool, known: Known) -> KRe
         table(&rows.iter().collect::<Vec<_>>(), None);
     } else {
         grouped(ctx, &known, &wanted.join(" "), all, width.unwrap_or(80))?;
+        if hidden > 0 && width.is_some() {
+            say(
+                ctx,
+                &format!("{hidden} hidden; `kaika list --all` shows them."),
+            );
+        }
     }
     if let Some(at) = known.as_of {
         // Not part of the table a script reads.

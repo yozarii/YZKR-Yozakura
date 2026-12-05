@@ -3,9 +3,10 @@
 
 use super::outdated::current_updates;
 use super::rows::{items, rows_from};
-use super::{Ctx, KResult, adopt, lock, saved, status};
+use super::{Ctx, KResult, adopt, lock, news, saved, status};
 use crate::groups;
 use crate::net;
+use crate::rules::Rules;
 
 pub(super) fn refresh(ctx: &Ctx) -> KResult {
     let scanned = {
@@ -13,7 +14,9 @@ pub(super) fn refresh(ctx: &Ctx) -> KResult {
         let _held = lock::wait(ctx)?;
         let scanned = adopt::adopt(ctx)?;
         saved::keep_scan(ctx, &scanned);
-        status::keep(ctx, &rows_from(ctx, &scanned)?);
+        let rows = rows_from(ctx, &scanned)?;
+        status::keep(ctx, &rows)?;
+        news::announce(ctx, &rows, &Rules::load(&ctx.dirs)?);
         scanned
     };
     // What follows asks the network and takes a while; one at a time is enough.
@@ -30,7 +33,7 @@ pub(super) fn refresh(ctx: &Ctx) -> KResult {
     if saved::watching(ctx) && saved::updates(ctx).is_none_or(|u| u.due()) && net::online(ctx.r) {
         let (updates, warnings) = current_updates(ctx, &rows)?;
         saved::keep_updates(ctx, &updates, &warnings);
-        status::keep(ctx, &rows);
+        status::keep(ctx, &rows)?;
     }
     Ok(())
 }

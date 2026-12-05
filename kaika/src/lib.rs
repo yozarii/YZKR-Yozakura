@@ -40,6 +40,7 @@ pub mod plugin;
 pub mod quarantine;
 pub mod recipe;
 pub mod render;
+pub mod rules;
 pub mod runner;
 pub mod select;
 pub mod ui;
