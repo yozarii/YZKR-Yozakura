@@ -39,13 +39,18 @@ look_vpn() {
 
 mtime() { local -a t; zstat -A t +mtime $1 2>/dev/null && print $t[1] || print 0 }
 
-# refresh name seconds [file]: look again when that old, or when file changed since.
+# refresh name seconds [file]: look again when that old, when file changed since,
+# or when the shell left name.poke.
 refresh() {
   local name=$1 ttl=$2 watch=$3 stamp=$cache/$1.stamp
   local -i last=$(mtime $stamp)
   # After a failure (offline, say) try again in ten minutes.
   [[ -e $cache/$name.failed ]] && (( ttl > 600 )) && ttl=600
-  (( EPOCHSECONDS - last < ttl )) && { [[ -z $watch ]] || (( $(mtime $watch) <= last )) } && return
+  if [[ -e $cache/$name.poke ]]; then
+    rm -f $cache/$name.poke
+  else
+    (( EPOCHSECONDS - last < ttl )) && { [[ -z $watch ]] || (( $(mtime $watch) <= last )) } && return
+  fi
   : >| $stamp
   {
     if val=$(look_$name); then
@@ -53,6 +58,8 @@ refresh() {
       rm -f $cache/$name.failed
     else
       : >| $cache/$name.failed
+      # An old vault state could be wrong now, so show none.
+      [[ $name == np ]] && rm -f $cache/$name
     fi
     # Looking may itself touch the watched file.
     : >| $stamp

@@ -6,6 +6,8 @@ zmodload zsh/datetime zsh/mathfunc zsh/zselect
 zmodload -F zsh/stat b:zstat
 shell_pid=$1 shell_tty=$2 ready=$3 own_tty=$(tty)
 export LANG=${LANG:-en_US.UTF-8}
+# Ghostty starts the header with the system PATH only; np is in Homebrew's.
+path=(/opt/homebrew/bin $path)
 export YZKR_TERMINAL=${YZKR_TERMINAL:-${0:A:h}}
 source $YZKR_TERMINAL/status.zsh
 
