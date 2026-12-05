@@ -178,25 +178,43 @@ fn status(line: &mut Line, label: &str, value: Option<&str>, color: Rgb) {
     };
 }
 
+/// "2 outdated · 0 to adopt · 41 apps".
 fn kaika(line: &mut Line, data: &Data) {
-    let (value, color) = match data.kaika {
+    let Some(k) = &data.kaika else {
         // Without the watching job there is nothing to read.
-        None => ("— (kaika schedule on)".to_owned(), MUTED),
-        Some(k) => {
-            let mut value = match k.upgrades {
-                None => "checking".to_owned(),
-                Some(0) => "up to date".to_owned(),
-                Some(1) => "1 upgrade".to_owned(),
-                Some(n) => format!("{n} upgrades"),
-            };
-            if k.to_adopt > 0 {
-                value += &format!(" · {} to adopt", k.to_adopt);
-            }
-            let waiting = k.upgrades.unwrap_or(0) + k.to_adopt;
-            (value, if waiting > 0 { ORANGE } else { TEXT })
-        }
+        status(line, "kaika", Some("— (kaika schedule on)"), MUTED);
+        return;
     };
+    let outdated = match k.outdated.as_deref().map(<[_]>::len) {
+        None => "checking".to_owned(),
+        Some(0) => "up to date".to_owned(),
+        Some(n) => format!("{n} outdated"),
+    };
+    let waiting = k.outdated.as_ref().map_or(0, Vec::len) + k.to_adopt.len();
+    let color = if waiting > 0 { ORANGE } else { TEXT };
+    let value = format!(
+        "{outdated} · {} to adopt · {} apps",
+        k.to_adopt.len(),
+        k.apps
+    );
     status(line, "kaika", Some(&value), color);
+}
+
+/// Which packages those are: ↑ has an upgrade, + waits to be adopted.
+fn kaika_names(line: &mut Line, data: &Data, width: usize) {
+    let Some(k) = &data.kaika else {
+        return;
+    };
+    let mut parts = Vec::new();
+    for (mark, names) in [
+        ("↑", k.outdated.as_deref().unwrap_or_default()),
+        ("+", k.to_adopt.as_slice()),
+    ] {
+        if !names.is_empty() {
+            parts.push(format!("{mark} {}", names.join(", ")));
+        }
+    }
+    line.add(ORANGE, &clip(&parts.join("  "), width));
 }
 
 fn vpn(line: &mut Line, data: &Data) {
@@ -243,7 +261,7 @@ fn memory(data: &Data) -> String {
 fn full(data: &Data, cols: usize) -> Vec<Line> {
     const SUN: u16 = 9;
     const LEFT: usize = 22;
-    const RIGHT: usize = 62;
+    const RIGHT: usize = 68;
     let mut lines: Vec<Line> = (0..FULL).map(|_| Line::default()).collect();
     for (i, mut part) in sun(SUN, data.phase).into_iter().enumerate() {
         part.out.insert(0, ' ');
@@ -258,16 +276,20 @@ fn full(data: &Data, cols: usize) -> Vec<Line> {
 
     status(lines[3].to(LEFT), "np", data.np.as_deref(), TEXT);
     kaika(lines[4].to(LEFT), data);
-    vpn(lines[5].to(LEFT), data);
+    kaika_names(lines[5].to(LEFT + 9), data, RIGHT - LEFT - 11);
+    vpn(lines[6].to(LEFT), data);
     let running = format!(
         "{} apps · {} procs",
         data.apps.as_deref().unwrap_or("—"),
         data.processes
     );
-    status(lines[6].to(LEFT), "running", Some(&running), TEXT);
-    status(lines[7].to(LEFT), "power", data.power.as_deref(), TEXT);
+    status(lines[7].to(LEFT), "running", Some(&running), TEXT);
     let disk = format!("{} free", bytes(data.disk_free as f64));
-    status(lines[8].to(LEFT), "disk", Some(&disk), TEXT);
+    let power = match &data.power {
+        Some(power) => format!("{power} · {disk}"),
+        None => disk,
+    };
+    status(lines[8].to(LEFT), "power", Some(&power), TEXT);
 
     if cols >= RIGHT + 40 {
         let width = (cols - RIGHT - 9 - 18).min(HISTORY);
@@ -316,6 +338,11 @@ fn full(data: &Data, cols: usize) -> Vec<Line> {
     if data.sessions.is_empty() {
         lines[9].add(MUTED, "no sessions");
     }
+    // How many more there are goes under the label, left of the second session.
+    if data.sessions.len() > 2 {
+        let more = format!("+{} more", data.sessions.len() - 2);
+        lines[10].to(LEFT).add(MUTED, &more);
+    }
     for (i, s) in data.sessions.iter().take(2).enumerate() {
         session(
             lines[9 + i].to(LEFT + 9),
@@ -323,10 +350,6 @@ fn full(data: &Data, cols: usize) -> Vec<Line> {
             data.now,
             cols.saturating_sub(LEFT + 9),
         );
-    }
-    if data.sessions.len() > 2 {
-        let more = format!("+{} more", data.sessions.len() - 2);
-        lines[10].to(LEFT).add(MUTED, &more);
     }
     lines
 }
@@ -400,6 +423,11 @@ mod tests {
         Data {
             clock: "9:41:00 PM".into(),
             np: Some("unlocked".into()),
+            kaika: Some(Kaika {
+                apps: 41,
+                outdated: Some(vec!["one".into(), "two".into()]),
+                to_adopt: vec!["Three".into()],
+            }),
             cpu: VecDeque::from([0.5; 3]),
             sessions: (0..5)
                 .map(|_| Session {
@@ -424,7 +452,12 @@ mod tests {
                 );
             }
         }
-        assert!(frame(&data(), FULL, 167).contains("+3 more"));
+        let full = frame(&data(), FULL, 167);
+        assert!(full.contains("2 outdated · 1 to adopt · 41 apps"));
+        assert!(full.contains("↑ one, two  + Three"));
+        // The count of further sessions comes before the second one.
+        let last = full.lines().last().unwrap();
+        assert!(last.find("+3 more").unwrap() < last.find("A title").unwrap());
         assert!(frame(&data(), COMPACT, 167).contains("unlocked"));
     }
 
