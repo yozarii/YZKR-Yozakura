@@ -127,7 +127,8 @@ deleted extension back, so for those kaika opens the extension's page and you cl
 
 ## Status, and answers without waiting
 
-`kaika status` shows how much is installed, which packages have updates and what is waiting to be adopted.
+`kaika status` shows how much is installed, which packages have updates and what is waiting to be adopted. While the
+watching job is on, the same as `status --json` is kept in `~/.kaika/status.json` for other programs to read.
 
 `kaika schedule on` adds a daily update notification and a watching job (the launchd agent `io.kaika.watch`). The job
 looks again when something changes in an applications, package or add-on folder, at login and hourly, and saves what it

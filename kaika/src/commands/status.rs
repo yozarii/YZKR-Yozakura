@@ -6,6 +6,7 @@ use super::saved::{self, Update};
 use super::{Ctx, KResult, say, step};
 use crate::browser;
 use crate::net;
+use serde_json::{Value, json};
 
 const EDITORS: [&str; 3] = ["vscode", "cursor", "windsurf"];
 
@@ -20,6 +21,33 @@ fn counts(rows: &[Row]) -> (usize, usize, usize) {
         .count();
     let apps = rows.iter().filter(|r| r.is_app()).count();
     (apps, rows.len() - apps - addons, addons)
+}
+
+/// The status for programs: what `status --json` prints, and what `refresh` keeps in `~/.kaika/status.json`. Other
+/// programs (the terminal header) read it, so keys are only ever added.
+fn report(rows: &[Row], updates: Option<(&[Update], Option<u64>)>) -> Value {
+    let (apps, tools, addons) = counts(rows);
+    let loose: Vec<String> = rows
+        .iter()
+        .filter(|r| !r.managed)
+        .map(|r| format!("{}:{}", r.source, r.name))
+        .collect();
+    json!({
+        "installed": { "total": rows.len(), "apps": apps, "tools": tools, "addons": addons },
+        "updates": updates.map(|u| u.0),
+        "needs_adopting": loose,
+        "checked_at": updates.and_then(|u| u.1),
+    })
+}
+
+/// Keep the status file current with `rows` and the saved updates.
+pub(super) fn keep(ctx: &Ctx, rows: &[Row]) {
+    let saved = saved::updates(ctx).map(|u| (u.still(rows), u.at));
+    let report = report(
+        rows,
+        saved.as_ref().map(|(items, at)| (&items[..], Some(*at))),
+    );
+    saved::keep_status(ctx, &report);
 }
 
 fn plural(n: usize, one: &str) -> String {
@@ -46,17 +74,8 @@ pub(super) fn status(ctx: &Ctx, known: Known) -> KResult {
     let (apps, tools, addons) = counts(rows);
     let loose: Vec<&Row> = rows.iter().filter(|r| !r.managed).collect();
     if ctx.json {
-        let (updates, checked_at) = match &found {
-            Ok((items, _, at)) => (serde_json::json!(items), *at),
-            Err(_) => (serde_json::Value::Null, None),
-        };
-        let v = serde_json::json!({
-            "installed": { "total": rows.len(), "apps": apps, "tools": tools, "addons": addons },
-            "updates": updates,
-            "needs_adopting": loose.iter().map(|r| format!("{}:{}", r.source, r.name)).collect::<Vec<_>>(),
-            "checked_at": checked_at,
-        });
-        println!("{v}");
+        let updates = found.as_ref().ok().map(|(items, _, at)| (&items[..], *at));
+        println!("{}", report(rows, updates));
         return Ok(());
     }
     step(ctx, &format!("Installed ({})", rows.len()));

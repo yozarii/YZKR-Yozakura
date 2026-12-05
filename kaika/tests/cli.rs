@@ -4090,3 +4090,27 @@ fn after_a_change_the_list_is_fresh() {
     let now = stdout_of(&s, &["list"]);
     assert!(!now.contains("jq"), "{now}");
 }
+
+#[test]
+fn while_watching_the_status_is_also_kept_in_a_file_for_other_programs() {
+    let s = sandbox();
+    watching(&s);
+    one_formula(&s, "jq", "1.7");
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.cmd().arg("refresh").assert().success();
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(s.kaika_home().join("status.json")).unwrap())
+            .unwrap()
+    };
+    let v = read();
+    assert_eq!(v["installed"]["total"], 1, "{v}");
+    assert_eq!(v["updates"][0]["package"], "brew:jq", "{v}");
+    assert_eq!(v["needs_adopting"][0], "brew:jq", "{v}");
+    assert!(v["checked_at"].is_u64(), "{v}");
+    // The same as `status --json` says.
+    let said: serde_json::Value =
+        serde_json::from_str(&stdout_of(&s, &["status", "--json"])).unwrap();
+    for key in ["installed", "updates", "needs_adopting"] {
+        assert_eq!(said[key], v[key], "{key}");
+    }
+}

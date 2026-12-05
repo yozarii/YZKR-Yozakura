@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 const SCAN: &str = "seen.json";
 const UPDATES: &str = "updates.json";
+const STATUS: &str = "status.json";
 
 /// How old saved updates may get before `kaika refresh` looks again.
 const UPDATES_GOOD_FOR: u64 = 10 * 60;
@@ -117,6 +118,10 @@ pub(super) fn keep_updates(ctx: &Ctx, items: &[Update], warnings: &[String]) {
             stale: false,
         },
     );
+}
+
+pub(super) fn keep_status(ctx: &Ctx, report: &serde_json::Value) {
+    write(ctx, STATUS, report);
 }
 
 /// Something changed: the saved list is wrong now, and the updates need another look.
