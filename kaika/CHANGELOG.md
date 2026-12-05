@@ -7,6 +7,9 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **`upgrade --all` goes on.** Self-updating apps are no longer handed to Homebrew, an app Homebrew cannot take over is
+  left as it is, and one failed step no longer stops the others.
+
 - **Browser extensions can be installed** into Zen and Firefox from Mozilla's store (checksum verified) and into Chrome
   from the Web Store, by name or store address.
 

@@ -102,6 +102,13 @@ servers and AI skills are not built yet.
 
 The browsers keep extensions up to date themselves.
 
+## What `upgrade --all` does when something fails
+
+The steps do not depend on each other, so a failed one is reported at the end and the rest still run. An adopted app
+whose cask says it updates itself (Claude, Gemini) is left to do that. If Homebrew cannot take over another adopted app
+(macOS protects some apps from being changed, even by root), the app stays as it is, that is not an error, and kaika
+does not try again unless you name it.
+
 ## Apps installed without kaika
 
 Every command (except `doctor`, `config` and dry runs) first adopts everything kaika has not recorded: apps, also in

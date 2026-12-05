@@ -236,6 +236,17 @@ pub(super) fn cask_for(ctx: &Ctx, name: &str, bundle_id: &str) -> Option<String>
     })
 }
 
+/// Whether the cask says its app updates itself: `brew upgrade` then passes it over, so taking it over gains nothing.
+pub(super) fn cask_updates_itself(ctx: &Ctx, token: &str) -> bool {
+    let out = ctx
+        .r
+        .run(&argv(&["brew", "info", "--cask", "--json=v2", token]))
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(&out)
+        .is_ok_and(|v| v["casks"][0]["auto_updates"] == true)
+}
+
 /// An app with a Sparkle feed gets a recipe for it, so `outdated` and `upgrade` work like for any vendor download.
 fn feed_recipe(ctx: &Ctx, row: &Row, path: &str, team_id: &str) -> Option<String> {
     let feed = info(ctx, path, "SUFeedURL");

@@ -17,6 +17,7 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
         title: format!("uninstall {}", names.join(", ")),
         actions: vec![],
         warnings: vec![],
+        keep_going: false,
     };
     let mut addons_found = vec![];
     let mut by_hand = vec![];
