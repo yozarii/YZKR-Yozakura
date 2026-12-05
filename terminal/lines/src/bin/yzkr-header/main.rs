@@ -104,7 +104,7 @@ impl Ghostty {
     fn wanted(rows: u16, shell: u16) -> u16 {
         match u32::from(rows) + u32::from(shell) {
             0..20 => view::TITLE,
-            20..32 => view::COMPACT,
+            20..28 => view::COMPACT,
             _ => view::FULL,
         }
     }
@@ -317,7 +317,7 @@ fn main() {
     let status = Status::new(
         cache,
         kaika,
-        PathBuf::from(&home).join(".kaika/manifest.toml"),
+        var("KAIKA_HOME").map_or_else(|| PathBuf::from(&home).join(".kaika"), PathBuf::from),
     );
     // SAFETY: ttyname returns a string that is copied at once.
     let own_tty = unsafe {

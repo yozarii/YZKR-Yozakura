@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::fmt::Write;
 
 /// Lines of the full header, and of the compact one for lower windows.
-pub const FULL: u16 = 14;
+pub const FULL: u16 = 11;
 pub const COMPACT: u16 = 8;
 pub const TITLE: u16 = 2;
 /// Readings kept for each graph.
@@ -178,11 +178,25 @@ fn status(line: &mut Line, label: &str, value: Option<&str>, color: Rgb) {
 }
 
 fn kaika(line: &mut Line, data: &Data) {
-    let (value, color) = match data.kaika.as_deref() {
+    // Cached as "upgrades to-adopt".
+    let counts = data.kaika.as_deref().and_then(|v| {
+        let (upgrades, adopt) = v.split_once(' ')?;
+        Some((upgrades.parse::<u32>().ok()?, adopt.parse::<u32>().ok()?))
+    });
+    let (value, color) = match counts {
         None => (None, MUTED),
-        Some("0") => (Some("up to date".into()), TEXT),
-        Some("1") => (Some("1 upgrade".into()), ORANGE),
-        Some(n) => (Some(format!("{n} upgrades")), ORANGE),
+        Some((upgrades, adopt)) => {
+            let mut value = match upgrades {
+                0 => "up to date".to_owned(),
+                1 => "1 upgrade".to_owned(),
+                n => format!("{n} upgrades"),
+            };
+            if adopt > 0 {
+                value += &format!(" · {adopt} to adopt");
+            }
+            let color = if upgrades + adopt > 0 { ORANGE } else { TEXT };
+            (Some(value), color)
+        }
     };
     status(line, "kaika", value.as_deref(), color);
 }
@@ -229,8 +243,8 @@ fn memory(data: &Data) -> String {
 }
 
 fn full(data: &Data, cols: usize) -> Vec<Line> {
-    const SUN: u16 = 11;
-    const LEFT: usize = 26;
+    const SUN: u16 = 9;
+    const LEFT: usize = 22;
     const RIGHT: usize = 62;
     let mut lines: Vec<Line> = (0..FULL).map(|_| Line::default()).collect();
     for (i, mut part) in sun(SUN, data.phase).into_iter().enumerate() {
@@ -244,41 +258,41 @@ fn full(data: &Data, cols: usize) -> Vec<Line> {
         &format!("{} · up {}", data.system, age_short(data.uptime)),
     );
 
-    status(lines[4].to(LEFT), "np", data.np.as_deref(), TEXT);
-    kaika(lines[5].to(LEFT), data);
-    vpn(lines[6].to(LEFT), data);
+    status(lines[3].to(LEFT), "np", data.np.as_deref(), TEXT);
+    kaika(lines[4].to(LEFT), data);
+    vpn(lines[5].to(LEFT), data);
     let running = format!(
         "{} apps · {} procs",
         data.apps.as_deref().unwrap_or("—"),
         data.processes
     );
-    status(lines[7].to(LEFT), "running", Some(&running), TEXT);
-    status(lines[8].to(LEFT), "power", data.power.as_deref(), TEXT);
+    status(lines[6].to(LEFT), "running", Some(&running), TEXT);
+    status(lines[7].to(LEFT), "power", data.power.as_deref(), TEXT);
     let disk = format!("{} free", bytes(data.disk_free as f64));
-    status(lines[9].to(LEFT), "disk", Some(&disk), TEXT);
+    status(lines[8].to(LEFT), "disk", Some(&disk), TEXT);
 
     if cols >= RIGHT + 40 {
         let width = (cols - RIGHT - 9 - 18).min(HISTORY);
-        lines[4]
+        lines[3]
             .to(RIGHT)
             .label("cpu")
             .add(CYAN, &graph(&data.cpu, 1.0, width))
             .add(TEXT, &format!(" {}", cpu_now(data)));
         let cores: String = data.cores.iter().map(|c| bar(*c)).collect();
-        lines[5]
+        lines[4]
             .to(RIGHT)
             .label("cores")
             .add(PURPLE, &clip(&cores, width));
         let share = data.memory.0 as f64 / data.memory.1.max(1) as f64;
         let used = (share * width as f64).round() as usize;
-        lines[6]
+        lines[5]
             .to(RIGHT)
             .label("memory")
             .add(PINK, &"█".repeat(used.min(width)))
             .add(MUTED, &"░".repeat(width.saturating_sub(used)))
             .add(TEXT, &format!(" {}", memory(data)));
         for (row, label, values, color) in
-            [(7, "down", &data.down, ORANGE), (8, "up", &data.up, YELLOW)]
+            [(6, "down", &data.down, ORANGE), (7, "up", &data.up, YELLOW)]
         {
             // Quiet traffic stays flat: the scale never drops below 100 KB/s.
             let top = values.iter().copied().fold(1e5, f64::max);
@@ -291,30 +305,30 @@ fn full(data: &Data, cols: usize) -> Vec<Line> {
                     &format!(" {}/s", bytes(values.back().copied().unwrap_or(0.0))),
                 );
         }
-        lines[9].to(RIGHT).label("busiest");
+        lines[8].to(RIGHT).label("busiest");
         for (name, share) in &data.busiest {
             let part = format!("{} {:.0}%   ", clip(name, 18), share * 100.0);
-            if lines[9].width + part.chars().count() < cols {
-                lines[9].add(TEXT, &part);
+            if lines[8].width + part.chars().count() < cols {
+                lines[8].add(TEXT, &part);
             }
         }
     }
 
-    lines[11].to(LEFT).label("claude");
+    lines[9].to(LEFT).label("claude");
     if data.sessions.is_empty() {
-        lines[11].add(MUTED, "no sessions");
+        lines[9].add(MUTED, "no sessions");
     }
-    for (i, s) in data.sessions.iter().take(3).enumerate() {
+    for (i, s) in data.sessions.iter().take(2).enumerate() {
         session(
-            lines[11 + i].to(LEFT + 9),
+            lines[9 + i].to(LEFT + 9),
             s,
             data.now,
             cols.saturating_sub(LEFT + 9),
         );
     }
-    if data.sessions.len() > 3 {
-        let more = format!("+{} more", data.sessions.len() - 3);
-        lines[13].to(LEFT).add(MUTED, &more);
+    if data.sessions.len() > 2 {
+        let more = format!("+{} more", data.sessions.len() - 2);
+        lines[10].to(LEFT).add(MUTED, &more);
     }
     lines
 }
@@ -412,7 +426,7 @@ mod tests {
                 );
             }
         }
-        assert!(frame(&data(), FULL, 167).contains("+2 more"));
+        assert!(frame(&data(), FULL, 167).contains("+3 more"));
         assert!(frame(&data(), COMPACT, 167).contains("unlocked"));
     }
 

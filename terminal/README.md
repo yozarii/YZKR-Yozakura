@@ -43,7 +43,7 @@ Ghostty is running.
 
 ## The header
 
-It redraws each second, and at once when the window changes size. It is 14 lines high, 8 in a
+It redraws each second, and at once when the window changes size. It is 11 lines high, 8 in a
 lower window and 2 in a very low one.
 
 | Line | Source | Looked up |
@@ -55,7 +55,7 @@ lower window and 2 in a very low one.
 | `running` | apps in the Dock, and all processes | every 10 seconds, processes every second |
 | `power` | `pmset -g batt`; blank without a battery | every 30 seconds |
 | `np` | `np whoami`, reduced to a state word; vault items are never read | after each `np` command, and every 2 minutes |
-| `kaika` | `kaika outdated --json` | every 6 hours, and when kaika's manifest changes |
+| `kaika` | upgrades and packages waiting to be adopted, from `kaika status --json` | hourly, and when kaika's manifest or saved updates change |
 | `vpn` | whether the default route is a tunnel (any VPN counts) | every 10 seconds |
 
 Values that need another program are looked up on the side and cached in
@@ -63,7 +63,7 @@ Values that need another program are looked up on the side and cached in
 
 ## Known limits
 
-- `locked` for `np` is matched from its wording and has not been seen yet.
+- The `np` state is matched from the wording of `np whoami`.
 - The `claude` line reads files in Claude Code's own format, which an update of it may change.
 - `busiest` cannot see other users' processes, so system ones are missing.
 - Line counts are printed lines, however often they wrap. Progress bars that redraw in place count as one.

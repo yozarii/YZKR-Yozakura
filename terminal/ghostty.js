@@ -21,7 +21,7 @@ function open(app, tab, terminal, command) {
   if (!tty) throw new Error('the new split reports no tty');
   app.performAction('goto_split:down', {on: header});
   const total = rows(tty) + rows(terminal.tty());
-  const wanted = total < 20 ? 2 : total < 32 ? 8 : 14;  // as in yzkr-header
+  const wanted = total < 20 ? 2 : total < 28 ? 8 : 11;  // as in yzkr-header
   let units = 17; // per row at the configured font; corrected from what each step does
   for (let i = 0; i < 5; i++) {
     const have = rows(tty);

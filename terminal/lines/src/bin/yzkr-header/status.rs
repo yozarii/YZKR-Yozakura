@@ -64,6 +64,19 @@ pub fn vpn_state(route: &str) -> &'static str {
     }
 }
 
+/// "upgrades to-adopt" from `kaika status --json`. Nothing while kaika has not
+/// checked for upgrades yet.
+pub fn kaika_state(json: &str) -> Option<String> {
+    let v: serde_json::Value =
+        serde_json::from_str(json.lines().find(|l| l.starts_with('{'))?).ok()?;
+    let count = |key: &str| v.get(key)?.as_array().map(Vec::len);
+    Some(format!(
+        "{} {}",
+        count("updates")?,
+        count("needs_adopting")?
+    ))
+}
+
 /// "80% · charging" from `pmset -g batt`.
 pub fn power_state(pmset: &str) -> Option<String> {
     let line = pmset.lines().find(|l| l.contains("InternalBattery"))?;
@@ -100,7 +113,7 @@ impl Kind {
     fn every(self) -> Duration {
         Duration::from_secs(match self {
             Kind::Np => 120,
-            Kind::Kaika => 21600,
+            Kind::Kaika => 3600,
             Kind::Vpn | Kind::Apps => 10,
             Kind::Power => 30,
         })
@@ -112,16 +125,11 @@ impl Kind {
             Kind::Np => {
                 np_state(&output(Command::new("np").arg("whoami"), short)?).map(str::to_owned)
             }
-            // The number of packages with a newer version.
-            Kind::Kaika => {
-                let out = output(
-                    Command::new(kaika).args(["outdated", "--json"]),
-                    Duration::from_secs(300),
-                )?;
-                let list = out.trim_start();
-                list.starts_with('[')
-                    .then(|| list.matches("\"package\":").count().to_string())
-            }
+            // While `kaika schedule on` runs, kaika answers from what it saved.
+            Kind::Kaika => kaika_state(&output(
+                Command::new(kaika).args(["status", "--json"]),
+                Duration::from_secs(300),
+            )?),
             Kind::Vpn => Some(
                 vpn_state(
                     &output(
@@ -153,7 +161,8 @@ struct Lookup {
 pub struct Status {
     cache: PathBuf,
     kaika: PathBuf,
-    manifest: PathBuf,
+    /// Files of kaika's whose change means its status changed.
+    kaika_files: [PathBuf; 2],
     lookups: Vec<Lookup>,
 }
 
@@ -162,7 +171,7 @@ fn modified(path: &PathBuf) -> Option<SystemTime> {
 }
 
 impl Status {
-    pub fn new(cache: PathBuf, kaika: PathBuf, manifest: PathBuf) -> Self {
+    pub fn new(cache: PathBuf, kaika: PathBuf, kaika_home: PathBuf) -> Self {
         let _ = fs::create_dir_all(&cache);
         let lookups = [Kind::Np, Kind::Kaika, Kind::Vpn, Kind::Apps, Kind::Power]
             .into_iter()
@@ -174,7 +183,10 @@ impl Status {
         Status {
             cache,
             kaika,
-            manifest,
+            kaika_files: [
+                kaika_home.join("manifest.toml"),
+                kaika_home.join("updates.json"),
+            ],
             lookups,
         }
     }
@@ -190,7 +202,7 @@ impl Status {
     }
 
     /// Whether to look again: the shell asked with `name.poke`, the value is
-    /// old, or kaika's manifest changed since.
+    /// old, or kaika's records changed since.
     fn due(&self, kind: Kind) -> bool {
         if self.file(kind, ".poke").exists() {
             return true;
@@ -203,7 +215,11 @@ impl Status {
             every = every.min(RETRY);
         }
         last.elapsed().is_ok_and(|age| age >= every)
-            || matches!(kind, Kind::Kaika) && modified(&self.manifest).is_some_and(|m| m > last)
+            || matches!(kind, Kind::Kaika)
+                && self
+                    .kaika_files
+                    .iter()
+                    .any(|f| modified(f).is_some_and(|m| m > last))
     }
 
     /// Starts the lookups that are due. Returns at once.
@@ -264,6 +280,13 @@ mod tests {
     }
 
     #[test]
+    fn kaika_status() {
+        let json = r#"{"installed":{"total":3},"updates":[{"package":"a:b"}],"needs_adopting":["app:c","app:d"],"checked_at":1}"#;
+        assert_eq!(kaika_state(json).as_deref(), Some("1 2"));
+        assert_eq!(kaika_state(r#"{"updates":null,"needs_adopting":[]}"#), None);
+    }
+
+    #[test]
     fn route_and_battery() {
         assert_eq!(vpn_state("  interface: utun4\n"), "connected");
         assert_eq!(vpn_state("  interface: en0\n"), "off");
@@ -276,7 +299,7 @@ mod tests {
     #[test]
     fn a_poke_or_a_failure_changes_when_to_look() {
         let dir = std::env::temp_dir().join(format!("yzkr-status-{}", std::process::id()));
-        let status = Status::new(dir.clone(), "false".into(), dir.join("manifest"));
+        let status = Status::new(dir.clone(), "false".into(), dir.clone());
         assert!(status.due(Kind::Np));
         fs::write(dir.join("np.stamp"), "").unwrap();
         assert!(!status.due(Kind::Np));
