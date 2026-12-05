@@ -22,10 +22,8 @@ Ghostty is running.
 |---|---|
 | `ghostty.conf` | Window size and position, transparency, blur, colors |
 | `session.zsh` | Starts one window: asks for the header split, then becomes your shell |
-| `header.zsh` | Draws the header, keeps its height and hands focus back to the shell |
 | `ghostty.js` | The few things asked of Ghostty through its scripting |
-| `lines/` | `yzkr-lines`, a small Rust program that passes the shell through and counts its output |
-| `status.zsh` | Looks up `np`, `kaika` and `vpn` in the background, cached in `~/Library/Caches/yzkr-terminal` |
+| `lines/` | The Rust programs: `yzkr-lines` passes the shell through and counts its output, `yzkr-header` is the live header |
 | `install`, `uninstall`, `setup.zsh` | Set this up as the everyday terminal, or undo it |
 | `zsh/.zshrc` | Loads your `.zshrc`, then the prompt and closing line |
 
@@ -40,21 +38,34 @@ Ghostty is running.
 
 ## Not done yet
 
-- The `running` line (it comes with `miru`). Music is blank.
+- Background processes you start yourself and music (they come with `miru` and the player).
 - `miru`.
 
-## Status lines
+## The header
+
+It redraws each second, and at once when the window changes size. It is 11 lines high, 8 in a
+lower window and 2 in a very low one.
 
 | Line | Source | Looked up |
 |---|---|---|
+| time, uptime, `cpu`, `cores`, `memory`, `disk` | read from macOS directly | every second |
+| `down`, `up` | traffic of the Ethernet and Wi-Fi interfaces | every second |
+| `busiest` | your own processes that used the most processor time | every 3 seconds |
+| `claude` | state, title and folder of running Claude Code sessions, from `~/.claude/sessions` | every second |
+| `running` | apps in the Dock, and all processes | every 10 seconds, processes every second |
+| `power` | `pmset -g batt`; blank without a battery | every 30 seconds |
 | `np` | `np whoami`, reduced to a state word; vault items are never read | after each `np` command, and every 2 minutes |
-| `kaika` | `kaika outdated --json` | every 6 hours, and when kaika's manifest changes |
+| `kaika` | upgrades and packages waiting to be adopted, from `~/.kaika/status.json`, which `kaika schedule on` keeps current | when the file changes |
 | `vpn` | whether the default route is a tunnel (any VPN counts) | every 10 seconds |
+
+Values that need another program are looked up on the side and cached in
+`~/Library/Caches/yzkr-terminal`, shared by all windows.
 
 ## Known limits
 
-- `locked` for `np` is matched from its wording and has not been seen yet.
-
+- The `np` state is matched from the wording of `np whoami`.
+- The `claude` line reads files in Claude Code's own format, which an update of it may change.
+- `busiest` cannot see other users' processes, so system ones are missing.
 - Line counts are printed lines, however often they wrap. Progress bars that redraw in place count as one.
 - Full-screen programs run below the header, not over it.
 - The header is found through Ghostty's scripting, which answers for one running Ghostty. If another

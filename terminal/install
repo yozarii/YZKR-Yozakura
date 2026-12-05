@@ -13,7 +13,7 @@ command -v cargo >/dev/null || needed+=(brew:rustup)
 plan=()
 (( $#needed )) && plan+=("Install with kaika: $needed")
 plan+=(
-  "Copy the terminal to $dest and build its line counter"
+  "Copy the terminal to $dest and build its programs"
   "Make plain Ghostty open it: $config (an existing file is kept in $backup)"
   "Open .command and .tool files with Ghostty instead of Terminal (macOS may ask you)"
   "Put Ghostty in Terminal's place in the Dock"
@@ -36,7 +36,7 @@ if [[ $here != ${dest:A}/terminal ]]; then
   rsync -a --delete --exclude /lines/target $here/ $dest/terminal/ || die "could not copy the terminal"
   cp $here/../bin/yzkr-home $dest/bin/ || die "could not copy the launcher"
 fi
-cargo build --release --locked --quiet --manifest-path $dest/terminal/lines/Cargo.toml || die "the line counter did not build"
+cargo build --release --locked --quiet --manifest-path $dest/terminal/lines/Cargo.toml || die "the terminal's programs did not build"
 
 if [[ -e $config ]] && ! ours; then
   mkdir -p $backup

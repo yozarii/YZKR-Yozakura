@@ -1,6 +1,6 @@
 # Terminal home screen and `miru` (design, 2026-12-03)
 
-Status: **step 1 is built** in [`terminal/`](../../terminal/README.md) with Ghostty, started with `bin/yzkr-home`. The `np`, `kaika` and `vpn` lines are live; The install script is `terminal/install`; `miru` is not built.
+Status: **step 1 is built** in [`terminal/`](../../terminal/README.md) with Ghostty, started with `bin/yzkr-home`. The header is a live view of the Mac; The install script is `terminal/install`; `miru` is not built.
 
 ## Intent
 
@@ -29,13 +29,18 @@ The terminal becomes a main part of the daily tech routine, used for basically e
 
 ```text
  ● ● ●
-  (sun)   YZKR / / home base     ●     おかえり                     9:41 PM
-          macOS 27.2 · zsh · Apple silicon
-          np        locked
-          kaika     3 upgrades
-          vpn       connected
-          running   2 · dc, claude code
-          ♫ track · artist
+              YZKR / / home base     ●     おかえり                     9:41:07 PM
+   (sun)      macOS 27.2 · zsh · Apple silicon · up 1h 7m
+
+   striped    np       unlocked          cpu      ▃▂▃▂▂▇▅▂  10%
+   stripes    kaika    3 upgrades        cores    ▄▃▂▁▁▁▁▁
+   sinking    vpn      connected         memory   █████░░░  13.9 of 24 GB
+              running  5 apps · 731 procs down    ▁▂█▁▁▁▁▁  1 KB/s
+              power    100% · plugged in up       ▂▃█▃▁▂▁▁  1 KB/s
+              disk     309.5 GB free     busiest  Zen 10%   NordVPN 6%
+
+              claude   ● working    Fix the np line  YZKR · 4m 14s
+                       ● idle       Fix kaika  YZKR · 28s
  ──────────────────────────────────────────────────────────────────────────
 ╭─ you · ~/YZKR/kaika/ on main !2
 ╰─❯ ls -1
@@ -60,17 +65,20 @@ Values are examples. Everything above the divider is pinned; everything below sc
 
 | Item | Behavior |
 |---|---|
-| Sun logo | Left of the text, in horizontal stripes: yellow, then orange, then pink |
+| Sun logo | Left of the text, large, yellow to purple, its stripes sinking each second |
 | First line | `YZKR / / home base`, five spaces, a large dot `●`, five spaces, `おかえり` |
-| Time | 12-hour, far right of the first line |
+| Time | 12-hour with seconds, far right of the first line |
 | System | macOS version, shell, chip |
 | `np` | NordPass CLI status, own line |
 | `kaika` | Number of available upgrades, own line |
 | `vpn` | VPN status (NordVPN is installed), own line |
-| `running` | Only shown when something runs in the background; count and names. Turns into a red `stopped` if a process crashes |
+| `running` | Number of apps and processes |
+| `power`, `disk` | Battery and free space |
+| Graphs | Processor, each core, memory, network down and up, busiest processes |
+| `claude` | Running Claude Code sessions: needs you, working or idle, with title, folder and how long |
 | Music | Current track; stays empty until the YouTube Music player exists |
 
-Battery was suggested and not added. Other ideas, undecided: free disk space, next calendar event, GitHub notifications.
+The live view was asked for on 2026-12-05, and had to be as light and quick as possible, so the header is a Rust program. Ideas, undecided: next calendar event, GitHub notifications, processes `miru` tracks.
 
 ## Prompt and closing line
 
@@ -162,7 +170,7 @@ Terminal.app stays available throughout.
 
 `terminal/install` makes every change needed to use the new setup in place of Terminal.app; `terminal/uninstall` undoes it.
 
-- All software (Ghostty, the Rust toolchain for the line counter, the font and anything added later) is installed through `kaika`, not by calling Homebrew or downloading directly.
+- All software (Ghostty, the Rust toolchain for the terminal's programs, the font and anything added later) is installed through `kaika`, not by calling Homebrew or downloading directly.
 - If `kaika` is missing, the script builds it from `kaika/` and runs `kaika setup` first.
 - It follows `kaika`'s flags: `-n` prints the plan and changes nothing, `-y` skips the confirmation. By default it shows the plan and asks.
 - It puts the configuration in place, backing up any file it would replace, and makes Ghostty the everyday terminal: it takes Terminal's place in the Dock and opens `.command` files. A separate launcher so that Spotlight finds it as "term" or "Terminal" was tried on 2026-12-03 and dropped by the owner.
