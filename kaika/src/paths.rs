@@ -25,6 +25,8 @@ pub struct Dirs {
     pub bin: PathBuf,
     pub packages: PathBuf,
     pub apps: PathBuf,
+    /// The machine-wide Library folder, where installers put launch agents and daemons.
+    pub library: PathBuf,
     /// Where hand-copied command-line tools usually are, besides `~/.local/bin` and `~/bin`.
     pub local_bin: PathBuf,
 }
@@ -50,6 +52,9 @@ impl Dirs {
             packages: root.join("packages"),
             root,
             apps,
+            library: get("KAIKA_LIBRARY")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/Library")),
             local_bin: get("KAIKA_LOCAL_BIN")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/usr/local/bin")),

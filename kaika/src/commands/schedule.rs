@@ -74,6 +74,8 @@ fn watched(ctx: &Ctx) -> Vec<PathBuf> {
         v.extend(found);
     }
     v.extend(browser::folders(home));
+    v.push(home.join("Library/LaunchAgents"));
+    v.extend(["LaunchAgents", "LaunchDaemons"].map(|d| ctx.dirs.library.join(d)));
     v
 }
 

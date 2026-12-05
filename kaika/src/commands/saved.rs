@@ -23,6 +23,13 @@ pub(super) struct Update {
     /// The installed version, empty when unknown.
     pub current: String,
     pub latest: String,
+    /// The version the package manager or kaika's records showed when this was found; once that changes the update
+    /// was taken. Empty when nothing records it.
+    #[serde(default)]
+    pub recorded: String,
+    /// How to get it, when `upgrade --all` does not.
+    #[serde(default)]
+    pub note: String,
 }
 
 /// What the package managers reported, and when.
@@ -52,9 +59,9 @@ impl Updates {
         self.items
             .iter()
             .filter(|u| {
-                u.current.is_empty()
+                u.recorded.is_empty()
                     || rows.iter().any(|r| {
-                        format!("{}:{}", r.source, r.name) == u.package && r.version == u.current
+                        format!("{}:{}", r.source, r.name) == u.package && r.version == u.recorded
                     })
             })
             .cloned()

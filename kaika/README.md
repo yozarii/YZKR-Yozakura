@@ -136,6 +136,41 @@ finds. While it is on, `list`, `status` and `outdated` print the saved answer at
 the background. `--json` always looks again. The job never installs or adopts anything. It does not watch Downloads: a
 file there is not installed yet. `kaika schedule off` removes both.
 
+## How updates are found
+
+Package managers are asked what is outdated, but they only know what they recorded. So every app is also read from disk
+and asked where its releases are, in this order:
+
+1. an app with an App Store receipt: the store of your country;
+2. a Sparkle feed (`SUFeedURL`) or an electron-updater file (`app-update.yml`) inside the app;
+3. the Homebrew cask that describes it, and the vendor's newest GitHub release where the cask downloads from there.
+
+App Store apps that `mas` lists are looked up in the store as well, and Rust toolchains through `rustup check`. An
+update that `upgrade --all` cannot install carries a note saying how to get it. Apps for which nothing above answers are
+named as not checkable. Browser and editor add-ons are updated by their browsers and editors and are not checked.
+
+An app kaika recorded but Homebrew has not taken over still counts as waiting to be adopted; `kaika adopt <name>` hands
+it to Homebrew.
+
+## Hiding, pinning and blocking
+
+Nothing is held back until you say so; the lists are in `~/.kaika/rules.toml`. Items are named `name` or `source:name`.
+
+| command | effect | undo |
+|---|---|---|
+| `kaika hide <name>` | left out of `list` (`--all` shows it), `status` and notifications | `unhide` |
+| `kaika pin <name>` | stays at its version: no update offered or run, and Homebrew items are pinned in Homebrew too | `unpin` |
+| `kaika block <name>` | not installed or upgraded by kaika (`-f` overrides), and pointed out when it is there | `unblock` |
+
+`hide`, `pin` and `block` without a name print their list. An app that updates itself can still do so when pinned, and
+a block does not stop an app from being opened: for that, uninstall it, or limit it with Screen Time.
+
+## What is new
+
+`kaika status` lists what first appeared in the last seven days: anything in its list, and launch agents and daemons
+(`service:...`), which installers leave behind. The watching job posts one notification for what turned up without kaika
+installing it.
+
 ## Upgrading apps that update themselves
 
 Homebrew skips casks that claim to update themselves. kaika includes them, in `outdated` and in `upgrade`, because many

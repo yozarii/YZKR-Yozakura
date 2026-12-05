@@ -20,6 +20,7 @@ use crate::outcome::Outcome;
 use crate::plan::{Action, Plan};
 use crate::plugin::{self, Extension, Kind, Query};
 use crate::recipe::{self, Asset};
+use crate::rules::{Rules, covers};
 use crate::select::{self, Choice, Target};
 
 /// What a name resolved to: a backend package, or a vendor download. The note, if any, goes into the plan.
@@ -43,7 +44,19 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
     };
     let mut sources = vec![];
     let (mut browsers, mut extensions) = (vec![], vec![]);
+    let rules = Rules::load(&ctx.dirs)?;
+    let refuse = |source: &str, name: &str| -> KResult {
+        if act.force || !covers(&rules.blocked, source, name) {
+            return Ok(());
+        }
+        Err(KErr::fail(format!(
+            "{name} is blocked; `kaika unblock {name}` lifts that (-f installs it anyway)"
+        )))
+    };
     for n in names {
+        // Before anything is looked up, where the name alone says it.
+        let (source, name) = n.split_once(':').unwrap_or(("", n));
+        refuse(source, name)?;
         step(ctx, &format!("Resolving \"{n}\""));
         let is_url = n.starts_with("https://") || n.starts_with("http://");
         let (resolution, explicit_source) = if is_url {
@@ -58,8 +71,13 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
             let explicit = t.source.is_some();
             (resolve_install(ctx, &t, act)?, explicit)
         };
-        if let Resolution::Backend { cand, .. } = &resolution {
-            sources.push(cand.source.clone());
+        match &resolution {
+            Resolution::Backend { cand, .. } => {
+                refuse(&cand.source, &cand.name)?;
+                sources.push(cand.source.clone());
+            }
+            Resolution::Direct(job, _) => refuse("direct", &job.name)?,
+            Resolution::Addon(_) => {}
         }
         match resolution {
             Resolution::Addon(a) => {

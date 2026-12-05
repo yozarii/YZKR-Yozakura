@@ -5,6 +5,7 @@ use crate::backend::{self, Pkg, app};
 use crate::browser;
 use crate::groups;
 use crate::manifest::Manifest;
+use crate::rules::{Rules, covers};
 use crate::select;
 use crate::ui;
 use serde::Serialize;
@@ -22,6 +23,9 @@ pub(super) struct Row {
     pub reference: String,
     /// Whether kaika's manifest knows it.
     pub managed: bool,
+    /// Waiting to be adopted: not recorded, or an app Homebrew carries that it has not taken over.
+    #[serde(skip)]
+    pub waiting: bool,
     /// A vendor download that is an application.
     #[serde(skip)]
     pub app: bool,
@@ -76,6 +80,7 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
             rows.push(Row {
                 source: id.clone(),
                 managed: m.get(id, &p.name).is_some(),
+                waiting: m.get(id, &p.name).is_none(),
                 app: false,
                 name: p.name.clone(),
                 version: p.version.clone(),
@@ -98,6 +103,9 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
             version: e.version.clone(),
             reference: e.reference.clone(),
             managed: true,
+            waiting: ["cask:", "kept:"]
+                .iter()
+                .any(|p| e.update_source.starts_with(p)),
             app: e.path.ends_with(".app"),
         });
     }
@@ -115,6 +123,7 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
                 version: String::new(),
                 reference: path.to_string_lossy().into_owned(),
                 managed: false,
+                waiting: true,
                 app: true,
             });
         }
@@ -127,6 +136,7 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
             version: a.version,
             reference: a.id,
             managed: true,
+            waiting: false,
             app: false,
         });
     }
@@ -157,6 +167,7 @@ fn loose_tools(ctx: &Ctx, m: &Manifest) -> Vec<Row> {
                 version: String::new(),
                 reference: p.to_string_lossy().into_owned(),
                 managed: false,
+                waiting: true,
                 app: false,
             })
         })
@@ -217,7 +228,16 @@ pub(super) fn known(ctx: &Ctx, from_saved: bool, scanned: Option<Scan>) -> KResu
 }
 
 /// On a terminal the list is grouped and laid out in columns; in a pipe it stays one table row per package.
-pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool, known: Known) -> KResult {
+pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool, mut known: Known) -> KResult {
+    let rules = Rules::load(&ctx.dirs)?;
+    let total = known.rows.len();
+    // Programs get everything; people get what they have not hidden.
+    if !all && !ctx.json {
+        known
+            .rows
+            .retain(|r| !covers(&rules.hidden, &r.source, &r.name));
+    }
+    let hidden = total - known.rows.len();
     let rows = &known.rows;
     if ctx.json {
         println!(
@@ -231,6 +251,12 @@ pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool, known: Known) -> KRe
         table(&rows.iter().collect::<Vec<_>>(), None);
     } else {
         grouped(ctx, &known, &wanted.join(" "), all, width.unwrap_or(80))?;
+        if hidden > 0 && width.is_some() {
+            say(
+                ctx,
+                &format!("{hidden} hidden; `kaika list --all` shows them."),
+            );
+        }
     }
     if let Some(at) = known.as_of {
         // Not part of the table a script reads.
@@ -348,7 +374,7 @@ fn grouped(ctx: &Ctx, known: &Known, wanted: &str, all: bool, width: usize) -> K
     }
     let waiting: Vec<String> = rows
         .iter()
-        .filter(|r| !r.managed)
+        .filter(|r| r.waiting)
         .map(|r| r.name.clone())
         .collect();
     if !waiting.is_empty() {

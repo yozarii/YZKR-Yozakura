@@ -33,6 +33,14 @@ pub struct Act {
     pub force: bool,
 }
 
+/// The three things the user can ask kaika to hold back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Hide,
+    Pin,
+    Block,
+}
+
 /// The commands. Names and flags keep their established meanings from brew, apt, npm and uv.
 #[derive(Subcommand)]
 pub enum Cmd {
@@ -84,6 +92,27 @@ pub enum Cmd {
         all: bool,
         #[command(flatten)]
         act: Act,
+    },
+    /// Leave items out of `list` and `status`; without names, show what is hidden
+    Hide { names: Vec<String> },
+    /// Show hidden items again
+    Unhide {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Keep items at their version: no updates offered or run; without names, show what is pinned
+    Pin { names: Vec<String> },
+    /// Allow updates of pinned items again
+    Unpin {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Refuse to install or upgrade, and point out when it appears; without names, show what is blocked
+    Block { names: Vec<String> },
+    /// Lift a block
+    Unblock {
+        #[arg(required = true)]
+        names: Vec<String>,
     },
     /// Search every backend and the recipes
     Search { query: String },

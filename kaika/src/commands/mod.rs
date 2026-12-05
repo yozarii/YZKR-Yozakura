@@ -7,6 +7,9 @@
 //! | module | commands |
 //! |---|---|
 //! | `adopt` | `adopt`: taking in what was installed without kaika; forgetting what is gone |
+//! | `check` | what is out there: casks, vendor releases, the App Store and Rust toolchains against what is on disk |
+//! | `holds` | `hide`, `pin`, `block` and their opposites |
+//! | `news` | what appeared lately, and the notification about it |
 //! | `status`, `saved`, `refresh` | `status`; the results the background job keeps ready, and the job itself |
 //! | `install` | `install`: resolving a name or URL to a backend or a vendor download |
 //! | `uninstall`, `upgrade` | `uninstall`, `upgrade`, `update` |
@@ -19,10 +22,13 @@
 
 mod addons;
 mod adopt;
+mod check;
+mod holds;
 mod housekeeping;
 mod install;
 mod lock;
 mod needs;
+mod news;
 mod outdated;
 mod query;
 mod refresh;
@@ -36,7 +42,7 @@ mod store;
 mod uninstall;
 mod upgrade;
 
-use crate::cli::Cmd;
+use crate::cli::{Cmd, Hold};
 use crate::config::Config;
 use crate::decision::Decider;
 use crate::net;
@@ -148,6 +154,10 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
             (false, false)
         }
         Cmd::Schedule { .. } | Cmd::Refresh => (false, false),
+        Cmd::Hide { names } | Cmd::Pin { names } | Cmd::Block { names } => {
+            (false, !names.is_empty())
+        }
+        Cmd::Unhide { .. } | Cmd::Unpin { .. } | Cmd::Unblock { .. } => (false, true),
     };
     let changing =
         changes || matches!(&cmd, Cmd::Install { act, .. } | Cmd::Setup { act } if !act.dry_run);
@@ -191,6 +201,12 @@ fn run(ctx: &Ctx, cmd: Cmd, from_saved: bool, scanned: Option<rows::Scan>) -> KR
         Cmd::Upgrade { names, all, act } => upgrade::upgrade(ctx, &names, all, act),
         Cmd::Adopt { names, all, act } => adopt::command(ctx, &names, all, act),
         Cmd::Update => upgrade::update(ctx),
+        Cmd::Hide { names } => holds::add(ctx, Hold::Hide, &names),
+        Cmd::Unhide { names } => holds::remove(ctx, Hold::Hide, &names),
+        Cmd::Pin { names } => holds::add(ctx, Hold::Pin, &names),
+        Cmd::Unpin { names } => holds::remove(ctx, Hold::Pin, &names),
+        Cmd::Block { names } => holds::add(ctx, Hold::Block, &names),
+        Cmd::Unblock { names } => holds::remove(ctx, Hold::Block, &names),
         Cmd::List { group, all } => {
             rows::list(ctx, &group, all, rows::known(ctx, from_saved, scanned)?)
         }

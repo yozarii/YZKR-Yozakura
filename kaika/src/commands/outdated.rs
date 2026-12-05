@@ -3,12 +3,14 @@
 //! Like macOS Software Update the daily check only suggests: it refreshes the indexes and, when the set of available
 //! updates is new since the last notice, posts one notification ("Run: kaika upgrade --all"). It never installs.
 
+use super::check;
 use super::rows::{Row, live_rows, rows_from};
 use super::saved::{self, Update};
 use super::upgrade::{direct_upgrade_job, update, without_recipe};
 use super::{Ctx, KResult, say};
 use crate::backend;
 use crate::manifest::Manifest;
+use crate::rules::Rules;
 use crate::runner::argv;
 use sha2::{Digest, Sha256};
 
@@ -25,8 +27,10 @@ pub(super) fn current_updates(ctx: &Ctx, current: &[Row]) -> KResult<(Vec<Update
                 .unwrap_or_default();
             lines.push(Update {
                 package: format!("{}:{}", b.id(), p.name),
+                recorded: cur.clone(),
                 current: cur,
                 latest: p.version,
+                note: String::new(),
             });
         }
     }
@@ -40,6 +44,8 @@ pub(super) fn current_updates(ctx: &Ctx, current: &[Row]) -> KResult<(Vec<Update
         match direct_upgrade_job(ctx, e, false) {
             Ok(Some(j)) => lines.push(Update {
                 package: format!("direct:{}", e.name),
+                recorded: e.version.clone(),
+                note: String::new(),
                 current: e.version.clone(),
                 latest: if j.version.is_empty() {
                     "newer build".into()
@@ -54,6 +60,10 @@ pub(super) fn current_updates(ctx: &Ctx, current: &[Row]) -> KResult<(Vec<Update
             )),
         }
     }
+    check::apps(ctx, current, &mut lines, &mut warnings)?;
+    check::app_store(ctx, current, &mut lines);
+    check::rust(ctx, &mut lines);
+    lines.sort_by(|a, b| a.package.cmp(&b.package));
     Ok((lines, warnings))
 }
 
@@ -64,7 +74,12 @@ pub(super) fn update_line(u: &Update) -> String {
     } else {
         &u.current
     };
-    format!("{}  {current} -> {}", u.package, u.latest)
+    let note = if u.note.is_empty() {
+        String::new()
+    } else {
+        format!("  ({})", u.note)
+    };
+    format!("{}  {current} -> {}{note}", u.package, u.latest)
 }
 
 pub(super) fn outdated(ctx: &Ctx, notify: bool) -> KResult {
@@ -89,6 +104,7 @@ pub(super) fn outdated(ctx: &Ctx, notify: bool) -> KResult {
             (lines, warnings, None)
         }
     };
+    let lines = offered(ctx, lines)?;
     for w in &warnings {
         eprintln!("warning: {w}");
     }
@@ -110,10 +126,18 @@ pub(super) fn outdated(ctx: &Ctx, notify: bool) -> KResult {
     Ok(())
 }
 
+/// Without what is hidden, pinned or blocked.
+fn offered(ctx: &Ctx, mut updates: Vec<Update>) -> KResult<Vec<Update>> {
+    let rules = Rules::load(&ctx.dirs)?;
+    updates.retain(|u| rules.offers(&u.package));
+    Ok(updates)
+}
+
 fn outdated_notify(ctx: &Ctx) -> KResult {
     update(ctx)?;
     let (lines, warnings) = current_updates(ctx, &live_rows(ctx)?)?;
     saved::keep_updates(ctx, &lines, &warnings);
+    let lines = offered(ctx, lines)?;
     for w in &warnings {
         eprintln!("warning: {w}");
     }
@@ -185,9 +209,14 @@ fn notification_script(names: &[&str]) -> String {
         if names.len() == 1 { "" } else { "s" },
         shown.join(", ")
     );
+    banner(&body)
+}
+
+/// The AppleScript for a notification saying `body`.
+pub(super) fn banner(body: &str) -> String {
     format!(
         "display notification {} with title \"kaika\"",
-        applescript_string(&body)
+        applescript_string(body)
     )
 }
 

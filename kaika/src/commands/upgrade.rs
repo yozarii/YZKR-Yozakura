@@ -12,6 +12,7 @@ use crate::direct::Job;
 use crate::manifest::{Entry, Manifest};
 use crate::plan::{Action, Plan};
 use crate::recipe;
+use crate::rules::{Rules, covers};
 use crate::runner::argv;
 
 /// Refresh Homebrew's indexes (the only backend with a separate index).
@@ -140,9 +141,17 @@ pub(super) fn upgrade(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
 /// Every backend's own upgrade-all, then every vendor download whose feed has something newer.
 fn plan_everything(ctx: &Ctx, plan: &mut Plan, act: Act) -> KResult {
     let m = Manifest::load(&ctx.dirs)?;
+    let rules = Rules::load(&ctx.dirs)?;
+    let rows = live_rows(ctx)?;
+    let held = |source: &str| -> Vec<&str> {
+        rows.iter()
+            .filter(|r| r.source == source && rules.held(&r.source, &r.name))
+            .map(|r| r.name.as_str())
+            .collect()
+    };
     if ctx.r.exists("brew") {
-        let rows = live_rows(ctx)?;
-        let casks = (Brew { cask: true }).outdated(ctx.r);
+        let mut casks = (Brew { cask: true }).outdated(ctx.r);
+        casks.retain(|p| !rules.held("cask", &p.name));
         if !casks.is_empty() {
             let named: Vec<String> = casks
                 .iter()
@@ -162,15 +171,40 @@ fn plan_everything(ctx: &Ctx, plan: &mut Plan, act: Act) -> KResult {
         }
     }
     for b in backend::available(ctx.r) {
-        let argv = b.upgrade_argv(None);
-        if !argv.is_empty() {
+        if b.upgrade_argv(None).is_empty() {
+            continue;
+        }
+        let kept = held(b.id());
+        // A bulk upgrade would take the held ones along, so the others are named one by one.
+        let wanted: Vec<Option<String>> = if kept.is_empty() {
+            vec![None]
+        } else {
+            let outdated = b.outdated(ctx.r);
+            if outdated.is_empty() {
+                plan.warnings.push(format!(
+                    "{}: nothing is upgraded in bulk while {} is held back",
+                    b.id(),
+                    kept.join(", ")
+                ));
+            }
+            outdated
+                .into_iter()
+                .filter(|p| !rules.held(b.id(), &p.name))
+                .map(|p| Some(p.reference))
+                .collect()
+        };
+        for reference in wanted {
             plan.actions.push(Action::Cmd {
-                argv,
+                argv: b.upgrade_argv(reference.as_deref()),
                 admin: b.needs_admin(),
             });
         }
     }
-    for e in m.packages.iter().filter(|e| e.source == "direct") {
+    for e in m
+        .packages
+        .iter()
+        .filter(|e| e.source == "direct" && !rules.held("direct", &e.name))
+    {
         if without_recipe(e) {
             hand_to_homebrew(ctx, plan, e, false, act.force);
             continue;
@@ -189,6 +223,20 @@ fn plan_everything(ctx: &Ctx, plan: &mut Plan, act: Act) -> KResult {
 
 fn plan_one(ctx: &Ctx, plan: &mut Plan, raw: &str, act: Act) -> KResult {
     let row = find_installed(ctx, raw)?;
+    let rules = Rules::load(&ctx.dirs)?;
+    if !act.force {
+        for (list, state, lift) in [
+            (&rules.blocked, "blocked", "unblock"),
+            (&rules.pinned, "pinned", "unpin"),
+        ] {
+            if covers(list, &row.source, &row.name) {
+                return Err(KErr::fail(format!(
+                    "{0} is {state}; `kaika {lift} {0}` lifts that (-f upgrades it anyway)",
+                    row.name
+                )));
+            }
+        }
+    }
     match row.source.as_str() {
         s if crate::browser::is_source(s) => {
             say(
