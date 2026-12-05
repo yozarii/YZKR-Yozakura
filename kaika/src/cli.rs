@@ -72,9 +72,19 @@ pub enum Cmd {
         #[arg(long)]
         all: bool,
     },
-    /// Ask for the groups of new items; `list` starts this in the background
+    /// Look again and save the results; the background job and `list` start this
     #[command(hide = true)]
-    Regroup,
+    Refresh,
+    /// What is installed, what has updates and what is waiting to be adopted
+    Status,
+    /// Take in what was installed without kaika, so that it can upgrade and uninstall it
+    Adopt {
+        names: Vec<String>,
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        act: Act,
+    },
     /// Search every backend and the recipes
     Search { query: String },
     /// Show details for a package
@@ -92,7 +102,7 @@ pub enum Cmd {
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
-    /// Check for updates once a day and tell you with a notification (it never installs): `schedule on [--at HH:MM]`, `schedule off`, `schedule status`
+    /// Daily update notification, and a watching job that keeps `list`, `status` and `outdated` ready (neither installs): `schedule on [--at HH:MM]`, `off`, `status`
     Schedule {
         /// on, off or status (default)
         #[arg(value_parser = ["on", "off", "status"], default_value = "status")]

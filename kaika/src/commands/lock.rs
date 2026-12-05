@@ -19,9 +19,9 @@ pub(super) fn free(ctx: &Ctx) -> KResult<Option<File>> {
     held_by_nobody(open(ctx, "lock")?)
 }
 
-/// The lock of the background grouping, which changes none of the records, if nobody holds it.
-pub(super) fn grouping(ctx: &Ctx) -> KResult<Option<File>> {
-    held_by_nobody(open(ctx, "groups.lock")?)
+/// The lock of the slow background work, which changes none of the records, if nobody holds it.
+pub(super) fn background(ctx: &Ctx) -> KResult<Option<File>> {
+    held_by_nobody(open(ctx, "refresh.lock")?)
 }
 
 fn held_by_nobody(file: File) -> KResult<Option<File>> {

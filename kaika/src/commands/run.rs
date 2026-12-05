@@ -154,6 +154,7 @@ enum Done {
         undo: bool,
     },
     Upgraded(String),
+    Adopted(String),
     Removed(String),
     HandedOver(String),
     /// Homebrew could not take the app over.
@@ -167,6 +168,7 @@ impl Done {
         match self {
             Done::Installed { name, .. } => format!("installed {name}"),
             Done::Upgraded(name) => format!("upgraded {name}"),
+            Done::Adopted(name) => format!("adopted {name}"),
             Done::Removed(name) => format!("removed {name}"),
             Done::HandedOver(name) => format!("handed {name} to Homebrew"),
             Done::Kept(name) => format!("left {name} as it is"),
@@ -262,6 +264,11 @@ fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KRe
         } => {
             let name = record_backend_install(ctx, m, source, name, reference, resolved_by)?;
             done.push(Done::Installed { name, undo: true });
+        }
+        Action::Adopt { entry, .. } => {
+            m.upsert((**entry).clone());
+            m.save()?;
+            done.push(Done::Adopted(entry.name.clone()));
         }
         Action::Unrecord { source, name } => {
             m.remove(source, name);

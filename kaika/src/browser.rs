@@ -195,6 +195,28 @@ pub fn addons(home: &Path) -> Vec<Addon> {
     v
 }
 
+/// The folders that change when an add-on or a mod is installed, in every profile there is.
+pub fn folders(home: &Path) -> Vec<PathBuf> {
+    let support = home.join("Library/Application Support");
+    let mut v = vec![];
+    for (_, dir) in CHROMIUM {
+        v.extend(
+            subfolders(&support.join(dir))
+                .iter()
+                .map(|p| p.join("Extensions")),
+        );
+    }
+    for (_, dir) in GECKO {
+        for profile in subfolders(&support.join(dir).join("Profiles")) {
+            v.push(profile.join("extensions"));
+            v.push(profile.join("chrome/sine-mods"));
+        }
+    }
+    v.retain(|p| p.is_dir());
+    v.sort();
+    v
+}
+
 fn subfolders(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir)
         .into_iter()

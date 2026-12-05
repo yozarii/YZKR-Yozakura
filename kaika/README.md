@@ -111,19 +111,34 @@ does not try again unless you name it.
 
 ## Apps installed without kaika
 
-Every command (except `doctor`, `config` and dry runs) first adopts everything kaika has not recorded: apps, also in
-folders inside the applications folders, packages
-that `brew`, `npm`, `uv`, `mas`, `pip`, `cargo` or an editor already has, and programs copied into `/usr/local/bin`,
-`~/.local/bin` or `~/bin`. Browser extensions and Sine mods are listed too. `uninstall` moves a Firefox or Zen
-extension, or a Sine mod, to the Trash; an open browser is quit first and opened again, as the plan says. Chrome, Brave
-and Edge put a deleted extension back, so for those kaika opens the extension's page and you click Remove. Only kaika's records
-change. Each gets the best update source found: the recipe of that name, the cask that installs exactly that bundle
-(handed to Homebrew at its first `upgrade`, shown in the plan), or the app's own Sparkle feed. An app with none can
-still be uninstalled (to the Trash). Apple's apps and other programs' helpers are listed as part of macOS and are not
-removed. `kaika config set adopt off` turns this off.
+They are listed, and `kaika status` shows them as waiting to be adopted: apps, also in folders inside the applications
+folders, packages that `brew`, `npm`, `uv`, `mas`, `pip`, `cargo` or an editor already has, and programs copied into
+`/usr/local/bin`, `~/.local/bin` or `~/bin`. `kaika adopt <name>` or `kaika adopt --all` takes them in, after showing
+the plan (`-n` only shows it). `kaika config set adopt on` makes every command do that by itself.
 
-`kaika schedule on` also adopts in the background: a launchd agent (`io.kaika.adopt`) runs `kaika list --json` when
-something appears in an applications or package folder, at login and hourly. `kaika schedule off` removes it.
+Adopting changes only kaika's records. Each thing gets the best update source found: the recipe of that name, the cask
+that installs exactly that bundle (handed to Homebrew at its first `upgrade`, shown in the plan), or the app's own
+Sparkle feed. An app with none can still be uninstalled (to the Trash). Apple's apps and other programs' helpers are
+recorded as part of macOS and are not removed.
+
+Browser extensions and Sine mods are listed without adopting. `uninstall` moves a Firefox or Zen extension, or a Sine
+mod, to the Trash; an open browser is quit first and opened again, as the plan says. Chrome, Brave and Edge put a
+deleted extension back, so for those kaika opens the extension's page and you click Remove.
+
+## Status, and answers without waiting
+
+`kaika status` shows how much is installed, which packages have updates and what is waiting to be adopted.
+
+`kaika schedule on` adds a daily update notification and a watching job (the launchd agent `io.kaika.watch`). The job
+looks again when something changes in an applications, package or add-on folder, at login and hourly, and saves what it
+finds. While it is on, `list`, `status` and `outdated` print the saved answer at once, with its age, and refresh it in
+the background. `--json` always looks again. The job never installs or adopts anything. It does not watch Downloads: a
+file there is not installed yet. `kaika schedule off` removes both.
+
+## Upgrading apps that update themselves
+
+Homebrew skips casks that claim to update themselves. kaika includes them, in `outdated` and in `upgrade`, because many
+do not (or were told not to). Homebrew quits a running app while it upgrades it, and the plan says which casks those are.
 
 ## The list
 

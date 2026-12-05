@@ -4,7 +4,7 @@
 use super::addons;
 use super::rows::find_installed;
 use super::run::run_plan;
-use super::{Ctx, KErr, KResult};
+use super::{Ctx, KErr, KResult, not_adopted};
 use crate::backend;
 use crate::browser;
 use crate::cli::Act;
@@ -24,12 +24,7 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
     for n in names {
         let row = find_installed(ctx, n)?;
         match row.source.as_str() {
-            "app" => {
-                return Err(KErr::fail(format!(
-                    "{} is managed by hand; kaika only lists it",
-                    row.name
-                )));
-            }
+            "app" | "tool" => return Err(not_adopted(&row.name)),
             "system" => {
                 return Err(KErr::fail(format!(
                     "{} is part of macOS or of another app and is not removed on its own",
