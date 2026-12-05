@@ -1,6 +1,7 @@
 //! Draws one frame of the header.
 
 use crate::claude::{Session, State};
+use crate::status::Kaika;
 use std::collections::VecDeque;
 use std::fmt::Write;
 
@@ -28,7 +29,7 @@ pub struct Data {
     pub uptime: i64,
     pub phase: u64,
     pub np: Option<String>,
-    pub kaika: Option<String>,
+    pub kaika: Option<Kaika>,
     pub vpn: Option<String>,
     pub apps: Option<String>,
     pub power: Option<String>,
@@ -178,27 +179,24 @@ fn status(line: &mut Line, label: &str, value: Option<&str>, color: Rgb) {
 }
 
 fn kaika(line: &mut Line, data: &Data) {
-    // Cached as "upgrades to-adopt".
-    let counts = data.kaika.as_deref().and_then(|v| {
-        let (upgrades, adopt) = v.split_once(' ')?;
-        Some((upgrades.parse::<u32>().ok()?, adopt.parse::<u32>().ok()?))
-    });
-    let (value, color) = match counts {
-        None => (None, MUTED),
-        Some((upgrades, adopt)) => {
-            let mut value = match upgrades {
-                0 => "up to date".to_owned(),
-                1 => "1 upgrade".to_owned(),
-                n => format!("{n} upgrades"),
+    let (value, color) = match data.kaika {
+        // Without the watching job there is nothing to read.
+        None => ("— (kaika schedule on)".to_owned(), MUTED),
+        Some(k) => {
+            let mut value = match k.upgrades {
+                None => "checking".to_owned(),
+                Some(0) => "up to date".to_owned(),
+                Some(1) => "1 upgrade".to_owned(),
+                Some(n) => format!("{n} upgrades"),
             };
-            if adopt > 0 {
-                value += &format!(" · {adopt} to adopt");
+            if k.to_adopt > 0 {
+                value += &format!(" · {} to adopt", k.to_adopt);
             }
-            let color = if upgrades + adopt > 0 { ORANGE } else { TEXT };
-            (Some(value), color)
+            let waiting = k.upgrades.unwrap_or(0) + k.to_adopt;
+            (value, if waiting > 0 { ORANGE } else { TEXT })
         }
     };
-    status(line, "kaika", value.as_deref(), color);
+    status(line, "kaika", Some(&value), color);
 }
 
 fn vpn(line: &mut Line, data: &Data) {

@@ -55,7 +55,7 @@ lower window and 2 in a very low one.
 | `running` | apps in the Dock, and all processes | every 10 seconds, processes every second |
 | `power` | `pmset -g batt`; blank without a battery | every 30 seconds |
 | `np` | `np whoami`, reduced to a state word; vault items are never read | after each `np` command, and every 2 minutes |
-| `kaika` | upgrades and packages waiting to be adopted, from `kaika status --json` | hourly, and when kaika's manifest or saved updates change |
+| `kaika` | upgrades and packages waiting to be adopted, from `~/.kaika/status.json`, which `kaika schedule on` keeps current | when the file changes |
 | `vpn` | whether the default route is a tunnel (any VPN counts) | every 10 seconds |
 
 Values that need another program are looked up on the side and cached in

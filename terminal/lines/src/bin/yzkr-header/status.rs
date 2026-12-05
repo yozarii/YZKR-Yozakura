@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
-/// After a failure (offline, say) slow lookups try again this soon.
+/// After a failure a lookup is tried again at least this soon.
 const RETRY: Duration = Duration::from_secs(600);
 
 /// The output of a command that succeeded within `limit`.
@@ -64,17 +64,49 @@ pub fn vpn_state(route: &str) -> &'static str {
     }
 }
 
-/// "upgrades to-adopt" from `kaika status --json`. Nothing while kaika has not
-/// checked for upgrades yet.
-pub fn kaika_state(json: &str) -> Option<String> {
-    let v: serde_json::Value =
-        serde_json::from_str(json.lines().find(|l| l.starts_with('{'))?).ok()?;
+/// What kaika's watching job last saved: packages with an upgrade, unless not
+/// checked yet, and packages waiting to be adopted.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct Kaika {
+    pub upgrades: Option<usize>,
+    pub to_adopt: usize,
+}
+
+fn parse_kaika(json: &str) -> Option<Kaika> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let count = |key: &str| v.get(key)?.as_array().map(Vec::len);
-    Some(format!(
-        "{} {}",
-        count("updates")?,
-        count("needs_adopting")?
-    ))
+    Some(Kaika {
+        upgrades: count("updates"),
+        to_adopt: count("needs_adopting")?,
+    })
+}
+
+/// `~/.kaika/status.json`, read again only when it changed.
+pub struct KaikaFile {
+    path: PathBuf,
+    read_at: Option<SystemTime>,
+    last: Option<Kaika>,
+}
+
+impl KaikaFile {
+    pub fn new(path: PathBuf) -> Self {
+        KaikaFile {
+            path,
+            read_at: None,
+            last: None,
+        }
+    }
+
+    pub fn read(&mut self) -> Option<Kaika> {
+        let changed = modified(&self.path);
+        if changed != self.read_at {
+            self.read_at = changed;
+            self.last = fs::read_to_string(&self.path)
+                .ok()
+                .and_then(|text| parse_kaika(&text));
+        }
+        self.last
+    }
 }
 
 /// "80% · charging" from `pmset -g batt`.
@@ -93,7 +125,6 @@ pub fn power_state(pmset: &str) -> Option<String> {
 #[derive(Clone, Copy)]
 pub enum Kind {
     Np,
-    Kaika,
     Vpn,
     Apps,
     Power,
@@ -103,7 +134,6 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Kind::Np => "np",
-            Kind::Kaika => "kaika",
             Kind::Vpn => "vpn",
             Kind::Apps => "apps",
             Kind::Power => "power",
@@ -113,23 +143,17 @@ impl Kind {
     fn every(self) -> Duration {
         Duration::from_secs(match self {
             Kind::Np => 120,
-            Kind::Kaika => 3600,
             Kind::Vpn | Kind::Apps => 10,
             Kind::Power => 30,
         })
     }
 
-    fn look(self, kaika: &PathBuf) -> Option<String> {
+    fn look(self) -> Option<String> {
         let short = Duration::from_secs(30);
         match self {
             Kind::Np => {
                 np_state(&output(Command::new("np").arg("whoami"), short)?).map(str::to_owned)
             }
-            // While `kaika schedule on` runs, kaika answers from what it saved.
-            Kind::Kaika => kaika_state(&output(
-                Command::new(kaika).args(["status", "--json"]),
-                Duration::from_secs(300),
-            )?),
             Kind::Vpn => Some(
                 vpn_state(
                     &output(
@@ -160,9 +184,6 @@ struct Lookup {
 
 pub struct Status {
     cache: PathBuf,
-    kaika: PathBuf,
-    /// Files of kaika's whose change means its status changed.
-    kaika_files: [PathBuf; 2],
     lookups: Vec<Lookup>,
 }
 
@@ -171,24 +192,16 @@ fn modified(path: &PathBuf) -> Option<SystemTime> {
 }
 
 impl Status {
-    pub fn new(cache: PathBuf, kaika: PathBuf, kaika_home: PathBuf) -> Self {
+    pub fn new(cache: PathBuf) -> Self {
         let _ = fs::create_dir_all(&cache);
-        let lookups = [Kind::Np, Kind::Kaika, Kind::Vpn, Kind::Apps, Kind::Power]
+        let lookups = [Kind::Np, Kind::Vpn, Kind::Apps, Kind::Power]
             .into_iter()
             .map(|kind| Lookup {
                 kind,
                 busy: Arc::default(),
             })
             .collect();
-        Status {
-            cache,
-            kaika,
-            kaika_files: [
-                kaika_home.join("manifest.toml"),
-                kaika_home.join("updates.json"),
-            ],
-            lookups,
-        }
+        Status { cache, lookups }
     }
 
     fn file(&self, kind: Kind, suffix: &str) -> PathBuf {
@@ -201,8 +214,8 @@ impl Status {
         (!text.is_empty()).then(|| text.to_owned())
     }
 
-    /// Whether to look again: the shell asked with `name.poke`, the value is
-    /// old, or kaika's records changed since.
+    /// Whether to look again: the shell asked with `name.poke`, or the value is
+    /// old.
     fn due(&self, kind: Kind) -> bool {
         if self.file(kind, ".poke").exists() {
             return true;
@@ -215,11 +228,6 @@ impl Status {
             every = every.min(RETRY);
         }
         last.elapsed().is_ok_and(|age| age >= every)
-            || matches!(kind, Kind::Kaika)
-                && self
-                    .kaika_files
-                    .iter()
-                    .any(|f| modified(f).is_some_and(|m| m > last))
     }
 
     /// Starts the lookups that are due. Returns at once.
@@ -238,10 +246,10 @@ impl Status {
                 self.file(kind, ".stamp"),
             );
             let _ = fs::write(&stamp, "");
-            let (busy, kaika) = (lookup.busy.clone(), self.kaika.clone());
+            let busy = lookup.busy.clone();
             busy.store(true, Ordering::Release);
             std::thread::spawn(move || {
-                match kind.look(&kaika) {
+                match kind.look() {
                     Some(found) => {
                         if fs::write(&new, found).is_ok() {
                             let _ = fs::rename(&new, &value);
@@ -256,7 +264,6 @@ impl Status {
                         }
                     }
                 }
-                // Looking may itself touch the watched file.
                 let _ = fs::write(&stamp, "");
                 busy.store(false, Ordering::Release);
             });
@@ -280,10 +287,23 @@ mod tests {
     }
 
     #[test]
-    fn kaika_status() {
-        let json = r#"{"installed":{"total":3},"updates":[{"package":"a:b"}],"needs_adopting":["app:c","app:d"],"checked_at":1}"#;
-        assert_eq!(kaika_state(json).as_deref(), Some("1 2"));
-        assert_eq!(kaika_state(r#"{"updates":null,"needs_adopting":[]}"#), None);
+    fn kaika_status_file() {
+        let json = r#"{"installed":{"total":3},"updates":[{"package":"a:b"}],"needs_adopting":["app:c","app:d"],"checked_at":1,"new":0}"#;
+        let found = Kaika {
+            upgrades: Some(1),
+            to_adopt: 2,
+        };
+        assert_eq!(parse_kaika(json), Some(found));
+        let unchecked = parse_kaika(r#"{"updates":null,"needs_adopting":[]}"#).unwrap();
+        assert_eq!(unchecked.upgrades, None);
+
+        let path = std::env::temp_dir().join(format!("yzkr-kaika-{}", std::process::id()));
+        let mut file = KaikaFile::new(path.clone());
+        assert_eq!(file.read(), None);
+        fs::write(&path, json).unwrap();
+        assert_eq!(file.read(), Some(found));
+        fs::remove_file(path).unwrap();
+        assert_eq!(file.read(), None);
     }
 
     #[test]
@@ -299,7 +319,7 @@ mod tests {
     #[test]
     fn a_poke_or_a_failure_changes_when_to_look() {
         let dir = std::env::temp_dir().join(format!("yzkr-status-{}", std::process::id()));
-        let status = Status::new(dir.clone(), "false".into(), dir.clone());
+        let status = Status::new(dir.clone());
         assert!(status.due(Kind::Np));
         fs::write(dir.join("np.stamp"), "").unwrap();
         assert!(!status.due(Kind::Np));

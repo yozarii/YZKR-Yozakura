@@ -9,7 +9,7 @@ mod status;
 mod sys;
 mod view;
 
-use status::{Kind, Status};
+use status::{KaikaFile, Kind, Status};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString};
 use std::fs::{File, OpenOptions};
@@ -226,12 +226,12 @@ impl Sampler {
 }
 
 /// The latest looked-up values and the time.
-fn update(data: &mut view::Data, status: &Status) {
+fn update(data: &mut view::Data, status: &Status, kaika: &mut KaikaFile) {
     data.now = now();
     data.clock = clock(data.now);
     data.phase = data.now as u64;
     data.np = status.value(Kind::Np);
-    data.kaika = status.value(Kind::Kaika);
+    data.kaika = kaika.read();
     data.vpn = status.value(Kind::Vpn);
     data.apps = status.value(Kind::Apps);
     data.power = status.value(Kind::Power);
@@ -298,27 +298,18 @@ fn main() {
         },
         PathBuf::from,
     );
-    // Ghostty starts the header with the system PATH only; np and what kaika
-    // calls are in Homebrew's.
+    // Ghostty starts the header with the system PATH only; np is in Homebrew's.
     let path = format!("/opt/homebrew/bin:{}", var("PATH").unwrap_or_default());
     // SAFETY: no other thread runs yet.
     unsafe { std::env::set_var("PATH", path) };
-    let kaika = [
-        terminal.join("../bin/kaika"),
-        PathBuf::from(&home).join("YZKR/bin/kaika"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
-    .unwrap_or_else(|| "kaika".into());
     let cache = var("YZKR_CACHE").map_or_else(
         || PathBuf::from(&home).join("Library/Caches/yzkr-terminal"),
         PathBuf::from,
     );
-    let status = Status::new(
-        cache,
-        kaika,
-        var("KAIKA_HOME").map_or_else(|| PathBuf::from(&home).join(".kaika"), PathBuf::from),
-    );
+    let status = Status::new(cache);
+    let kaika_home =
+        var("KAIKA_HOME").map_or_else(|| PathBuf::from(&home).join(".kaika"), PathBuf::from);
+    let mut kaika = KaikaFile::new(kaika_home.join("status.json"));
     // SAFETY: ttyname returns a string that is copied at once.
     let own_tty = unsafe {
         let name = libc::ttyname(0);
@@ -362,7 +353,7 @@ fn main() {
     data.disk_free = sys::disk_free(&sampler.home);
     data.processes = sys::pids().len();
     data.uptime = now() - sampler.boot;
-    update(&mut data, &status);
+    update(&mut data, &status, &mut kaika);
     draw(&data);
 
     // session.zsh sizes the split; wait until it is done.
@@ -391,7 +382,7 @@ fn main() {
             tick = Instant::now() + Duration::from_millis(u64::from(1000 - past.min(999)));
             sampler.sample(&mut data);
             status.refresh();
-            update(&mut data, &status);
+            update(&mut data, &status, &mut kaika);
             draw(&data);
         }
         let until = refit.map_or(tick, |r| r.min(tick));
