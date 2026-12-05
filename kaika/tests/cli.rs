@@ -3732,3 +3732,82 @@ fn an_extension_for_an_unnamed_browser_asks_which() {
         .code(1)
         .stderr(predicate::str::contains("zen, chrome"));
 }
+
+/// Two apps installed by hand that casks carry; `claude`'s cask says whether the app updates itself.
+fn two_adopted_cask_apps(s: &Sandbox, claude_updates_itself: bool) -> std::path::PathBuf {
+    let app = outside_app(s, "Claude", "com.anthropic.claude", "");
+    outside_app(s, "Gemini", "com.google.gemini", "");
+    s.reply(
+        "brew info --cask --json=v2 claude",
+        &format!(
+            r#"{{"casks":[{{"token":"claude","auto_updates":{claude_updates_itself},"artifacts":[{{"app":["Claude.app"]}}]}}]}}"#
+        ),
+    )
+    .reply(
+        "brew info --cask --json=v2 gemini",
+        r#"{"casks":[{"token":"gemini","artifacts":[{"app":["Gemini.app"]}]}]}"#,
+    );
+    s.cmd().arg("list").assert().success();
+    app
+}
+
+#[test]
+fn an_app_that_updates_itself_is_not_handed_to_homebrew() {
+    let s = sandbox();
+    two_adopted_cask_apps(&s, true);
+    s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
+    let c = s.calls();
+    assert!(!c.contains("--adopt claude"), "{c}");
+    assert!(c.contains("--adopt gemini"), "{c}");
+    s.cmd()
+        .args(["upgrade", "Claude", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("updates itself"));
+    assert!(!s.calls().contains("--adopt claude"));
+    s.cmd()
+        .args(["upgrade", "Claude", "-y", "-f"])
+        .assert()
+        .success();
+    assert!(s.calls().contains("brew install --cask --adopt claude"));
+}
+
+#[test]
+fn an_app_homebrew_cannot_take_over_is_left_and_the_upgrade_goes_on() {
+    let s = sandbox();
+    let app = two_adopted_cask_apps(&s, false);
+    s.reply_code("brew install --cask --adopt claude", 1);
+    s.cmd()
+        .args(["upgrade", "--all", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("left as it is")
+                .and(predicate::str::contains("handed Gemini to Homebrew")),
+        );
+    let c = s.calls();
+    assert!(!c.contains("brew upgrade --cask claude"), "{c}");
+    assert!(c.contains("brew upgrade --cask gemini"), "{c}");
+    assert!(app.exists() && s.manifest().contains("name = \"Claude\""));
+    // Not tried again on every run, with its download and password prompt; naming it does try.
+    s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
+    assert_eq!(s.calls().matches("--adopt claude").count(), 1);
+    s.cmd().args(["upgrade", "Claude", "-y"]).assert().success();
+    assert_eq!(s.calls().matches("--adopt claude").count(), 2);
+}
+
+#[test]
+fn one_failing_step_does_not_stop_upgrade_all() {
+    let s = sandbox();
+    s.reply_code("brew upgrade --formula", 1);
+    s.cmd()
+        .args(["upgrade", "--all", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("brew upgrade --formula"));
+    let c = s.calls();
+    assert!(
+        c.contains("npm update -g") && c.contains("mas upgrade"),
+        "{c}"
+    );
+}

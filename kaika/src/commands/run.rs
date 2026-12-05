@@ -8,6 +8,7 @@ use crate::direct::{self, DErr, Job};
 use crate::manifest::{Entry, Manifest, now};
 use crate::plan::{ARROW, Action, Decision, Plan, arrow, decide};
 use crate::recipe;
+use crate::runner::argv;
 use std::io::{IsTerminal, Read, Write};
 
 /// Is there a terminal to ask? `KAIKA_ASSUME_TTY=1` makes the prompt readable from stdin (tests).
@@ -155,6 +156,8 @@ enum Done {
     Upgraded(String),
     Removed(String),
     HandedOver(String),
+    /// Homebrew could not take the app over.
+    Kept(String),
     /// A browser extension, which the person still has to allow.
     Added(String),
 }
@@ -166,6 +169,7 @@ impl Done {
             Done::Upgraded(name) => format!("upgraded {name}"),
             Done::Removed(name) => format!("removed {name}"),
             Done::HandedOver(name) => format!("handed {name} to Homebrew"),
+            Done::Kept(name) => format!("left {name} as it is"),
             Done::Added(name) => format!("added {name} (switched off until you allow it)"),
         }
     }
@@ -200,12 +204,19 @@ fn shell_word(s: &str) -> String {
     }
 }
 
-/// Carry out each action in order, stopping at the first failure, which also says what had been done by then.
+/// Carry out each action in order. A failure stops the plan and says what had been done by then, unless the steps are
+/// independent: then the rest still run and every failure is reported at the end.
 fn execute(ctx: &Ctx, plan: &Plan) -> KResult {
     let mut m = Manifest::load(&ctx.dirs)?;
     let mut done = vec![];
+    let mut failed: Vec<KErr> = vec![];
     for a in &plan.actions {
         if let Err(mut e) = perform(ctx, &mut m, a, &mut done) {
+            if plan.keep_going {
+                eprintln!("{}", crate::ui::fit(&format!("failed: {}", e.msg)));
+                failed.push(e);
+                continue;
+            }
             if !done.is_empty() {
                 let what: Vec<String> = done.iter().map(Done::describe).collect();
                 e.msg += &format!("\nalready done before this: {}", what.join(", "));
@@ -216,7 +227,22 @@ fn execute(ctx: &Ctx, plan: &Plan) -> KResult {
     if !done.is_empty() {
         step(ctx, &summary(&done));
     }
-    Ok(())
+    let Some(first) = failed.first() else {
+        return Ok(());
+    };
+    Err(KErr {
+        code: first.code,
+        msg: format!(
+            "{} of {} steps failed; the others ran:\n{}",
+            failed.len(),
+            plan.actions.len(),
+            failed
+                .iter()
+                .map(|e| format!("  - {}", e.msg))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    })
 }
 
 /// One action. The manifest is written after every change that touches it, so an interrupted plan leaves a manifest
@@ -242,11 +268,7 @@ fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KRe
             m.save()?;
             done.push(Done::Removed(name.clone()));
         }
-        Action::HandOver { name, token } => {
-            m.remove("direct", name);
-            record_backend_install(ctx, m, "cask", token, token, "adopted")?;
-            done.push(Done::HandedOver(name.clone()));
-        }
+        Action::HandOver { name, token } => hand_over(ctx, m, name, token, done)?,
         Action::Quit { browser } => addons::quit(ctx, browser)?,
         Action::RemoveAddon {
             source,
@@ -282,6 +304,47 @@ fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KRe
         }
     }
     Ok(())
+}
+
+/// Homebrew takes over an app that is already there, then upgrades it. Taking over can fail for reasons nobody can fix
+/// from here (macOS protects some apps from being changed, even by root), so that leaves the app as it is, remembers
+/// not to try again unasked, and is not an error.
+fn hand_over(
+    ctx: &Ctx,
+    m: &mut Manifest,
+    name: &str,
+    token: &str,
+    done: &mut Vec<Done>,
+) -> KResult {
+    let adopt = argv(&["brew", "install", "--cask", "--adopt", token]);
+    step(ctx, &format!("Running {}", adopt.join(" ")));
+    let Some(entry) = m.get("direct", name).cloned() else {
+        return Err(KErr::fail("manifest entry missing"));
+    };
+    if let Err(e) = run_backend_command(ctx, &adopt) {
+        if !std::path::Path::new(&entry.path).exists() {
+            return Err(e); // the app itself is gone: that is not something to pass over
+        }
+        m.upsert(Entry {
+            update_source: format!("kept:{token}"),
+            ..entry
+        });
+        m.save()?;
+        say(
+            ctx,
+            &format!(
+                "{name}: Homebrew could not take it over, so it is left as it is. macOS protects some apps from being changed; `kaika upgrade {name}` tries again."
+            ),
+        );
+        done.push(Done::Kept(name.into()));
+        return Ok(());
+    }
+    m.remove("direct", name);
+    record_backend_install(ctx, m, "cask", token, token, "adopted")?;
+    done.push(Done::HandedOver(name.into()));
+    let upgrade = argv(&["brew", "upgrade", "--cask", token]);
+    step(ctx, &format!("Running {}", upgrade.join(" ")));
+    run_backend_command(ctx, &upgrade)
 }
 
 fn run_backend_command(ctx: &Ctx, argv: &[String]) -> KResult {

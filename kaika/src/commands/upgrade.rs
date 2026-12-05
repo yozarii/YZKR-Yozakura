@@ -1,7 +1,7 @@
 //! `kaika upgrade` and `kaika update`: refresh the indexes, and upgrade packages through their backend or, for vendor
 //! downloads, through the recipe's release feed.
 
-use super::adopt::{ADOPTED, cask_for};
+use super::adopt::{ADOPTED, cask_for, cask_updates_itself};
 use super::rows::find_installed;
 use super::run::run_plan;
 use super::{Ctx, KErr, KResult, say};
@@ -77,29 +77,39 @@ fn recipe_source(update_source: &str) -> Option<&str> {
         .find_map(|p| update_source.strip_prefix(p))
 }
 
-/// Plan the hand-over of an adopted app to its cask, then the cask's own upgrade. False when no cask carries it. A
-/// cask that was not found at adoption (kaika may have been offline) is looked for again.
-fn hand_to_homebrew(ctx: &Ctx, plan: &mut Plan, e: &Entry) -> bool {
-    let token = match e.update_source.strip_prefix("cask:") {
+/// What there is to do about an adopted app without a recipe.
+enum Handover {
+    Planned,
+    /// Its cask leaves upgrading to the app, so Homebrew would add nothing.
+    UpdatesItself,
+    /// Homebrew could not take it over before.
+    Refused,
+    NoCask,
+}
+
+/// Plan the hand-over of an adopted app to its cask. A cask that was not found at adoption (kaika may have been
+/// offline) is looked for again. An app that updates itself, or that Homebrew failed on before, is only handed over
+/// when named: with `-f` for the first.
+fn hand_to_homebrew(ctx: &Ctx, plan: &mut Plan, e: &Entry, named: bool, force: bool) -> Handover {
+    let refused = e.update_source.strip_prefix("kept:");
+    if refused.is_some() && !named {
+        return Handover::Refused;
+    }
+    let token = match refused.or_else(|| e.update_source.strip_prefix("cask:")) {
         Some(t) => t.to_string(),
         None => match cask_for(ctx, &e.name, "") {
             Some(t) => t,
-            None => return false,
+            None => return Handover::NoCask,
         },
     };
-    plan.actions.push(Action::Cmd {
-        argv: argv(&["brew", "install", "--cask", "--adopt", &token]),
-        admin: false,
-    });
+    if !(named && force) && cask_updates_itself(ctx, &token) {
+        return Handover::UpdatesItself;
+    }
     plan.actions.push(Action::HandOver {
         name: e.name.clone(),
-        token: token.clone(),
+        token,
     });
-    plan.actions.push(Action::Cmd {
-        argv: argv(&["brew", "upgrade", "--cask", &token]),
-        admin: false,
-    });
-    true
+    Handover::Planned
 }
 
 pub(super) fn upgrade(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResult {
@@ -114,6 +124,7 @@ pub(super) fn upgrade(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
         },
         actions: vec![],
         warnings: vec![],
+        keep_going: all,
     };
     if all {
         plan_everything(ctx, &mut plan, act)?;
@@ -140,7 +151,7 @@ fn plan_everything(ctx: &Ctx, plan: &mut Plan, act: Act) -> KResult {
     }
     for e in m.packages.iter().filter(|e| e.source == "direct") {
         if without_recipe(e) {
-            hand_to_homebrew(ctx, plan, e);
+            hand_to_homebrew(ctx, plan, e, false, act.force);
             continue;
         }
         match direct_upgrade_job(ctx, e, act.force) {
@@ -186,14 +197,22 @@ fn plan_one(ctx: &Ctx, plan: &mut Plan, raw: &str, act: Act) -> KResult {
                 .cloned()
                 .ok_or_else(|| KErr::fail("manifest entry missing"))?;
             if without_recipe(&e) {
-                if !hand_to_homebrew(ctx, plan, &e) {
-                    say(
+                match hand_to_homebrew(ctx, plan, &e, true, act.force) {
+                    Handover::Planned | Handover::Refused => {}
+                    Handover::UpdatesItself => say(
+                        ctx,
+                        &format!(
+                            "{} updates itself, so kaika leaves that to it (-f hands it to Homebrew anyway)",
+                            e.name
+                        ),
+                    ),
+                    Handover::NoCask => say(
                         ctx,
                         &format!(
                             "{}: no update source is known (it may update itself); kaika can still uninstall it",
                             e.name
                         ),
-                    );
+                    ),
                 }
                 return Ok(());
             }

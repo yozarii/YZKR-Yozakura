@@ -39,6 +39,7 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
         title: format!("install {}", names.join(", ")),
         actions: vec![],
         warnings: vec![],
+        keep_going: false,
     };
     let mut sources = vec![];
     let (mut browsers, mut extensions) = (vec![], vec![]);

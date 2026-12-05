@@ -75,6 +75,7 @@ fn tool_plan(ctx: &Ctx) -> Plan {
         title: "set up this Mac".into(),
         actions: vec![],
         warnings: vec![],
+        keep_going: false,
     };
     let brew = ctx.r.exists("brew");
     let command_line_tools = ctx

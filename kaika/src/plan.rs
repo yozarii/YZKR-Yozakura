@@ -24,7 +24,7 @@ pub enum Action {
         source: String,
         name: String,
     },
-    /// An adopted app now belongs to a cask: the manifest says so.
+    /// Let Homebrew take over an adopted app and upgrade it; the app is left as it is if Homebrew cannot.
     HandOver {
         name: String,
         token: String,
@@ -113,7 +113,9 @@ impl Action {
                 file.display()
             ),
             Action::HandOver { name, token } => {
-                format!("record cask:{token} in the manifest in place of the adopted {name}")
+                format!(
+                    "hand {name} to Homebrew (brew install --cask --adopt {token}, then brew upgrade --cask {token}); if that fails it stays as it is"
+                )
             }
             Action::RemoveDirect { entry, zap } => format!(
                 "move {} to the Trash{}",
@@ -150,6 +152,9 @@ pub struct Plan {
     pub title: String,
     pub actions: Vec<Action>,
     pub warnings: Vec<String>,
+    /// The steps do not depend on each other (`upgrade --all`): a failed one is reported at the end instead of
+    /// stopping the rest.
+    pub keep_going: bool,
 }
 
 impl Plan {
@@ -240,6 +245,7 @@ mod tests {
                 admin: false,
             }],
             warnings: vec!["w".into()],
+            keep_going: false,
         };
         let t = p.render();
         assert!(
