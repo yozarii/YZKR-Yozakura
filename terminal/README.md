@@ -48,14 +48,14 @@ lower window and 2 in a very low one.
 
 | Line | Source | Looked up |
 |---|---|---|
-| time, uptime, `cpu`, `cores`, `memory`, `disk` | read from macOS directly | every second |
+| time, uptime, `cpu`, `cores`, `memory`, free disk space | read from macOS directly | every second |
 | `down`, `up` | traffic of the Ethernet and Wi-Fi interfaces | every second |
 | `busiest` | your own processes that used the most processor time | every 3 seconds |
 | `claude` | state, title and folder of running Claude Code sessions, from `~/.claude/sessions` | every second |
 | `running` | apps in the Dock, and all processes | every 10 seconds, processes every second |
-| `power` | `pmset -g batt`; blank without a battery | every 30 seconds |
+| `power` | battery from `pmset -g batt`, then the free disk space | every 30 seconds |
 | `np` | `np whoami`, reduced to a state word; vault items are never read | after each `np` command, and every 2 minutes |
-| `kaika` | upgrades and packages waiting to be adopted, from `~/.kaika/status.json`, which `kaika schedule on` keeps current | when the file changes |
+| `kaika` | how many are outdated or wait to be adopted, which ones, and the installed apps, from `~/.kaika/status.json`, which `kaika schedule on` keeps current | when the file changes |
 | `vpn` | whether the default route is a tunnel (any VPN counts) | every 10 seconds |
 
 Values that need another program are looked up on the side and cached in
