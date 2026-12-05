@@ -72,6 +72,9 @@ pub enum Cmd {
         #[arg(long)]
         all: bool,
     },
+    /// Ask for the groups of new items; `list` starts this in the background
+    #[command(hide = true)]
+    Regroup,
     /// Search every backend and the recipes
     Search { query: String },
     /// Show details for a package

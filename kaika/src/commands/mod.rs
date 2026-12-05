@@ -128,17 +128,18 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
         Cmd::Install { .. } | Cmd::Setup { .. } | Cmd::Doctor | Cmd::Config { .. } => {
             (false, false)
         }
-        Cmd::Schedule { .. } => (false, false),
+        Cmd::Schedule { .. } | Cmd::Regroup => (false, false),
     };
     let _held = if changes {
         Some(lock::wait(ctx)?)
     } else {
         None
     };
+    let mut scanned = None;
     if changes {
         adopt::adopt(ctx)?;
     } else if adopts && let Some(_free) = lock::free(ctx)? {
-        adopt::adopt(ctx)?;
+        scanned = adopt::adopt(ctx)?;
     }
     match cmd {
         Cmd::Install { names, act } => {
@@ -155,7 +156,8 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
         Cmd::Uninstall { names, zap, act } => uninstall::uninstall(ctx, &names, zap, act),
         Cmd::Upgrade { names, all, act } => upgrade::upgrade(ctx, &names, all, act),
         Cmd::Update => upgrade::update(ctx),
-        Cmd::List { group, all } => rows::list(ctx, &group, all),
+        Cmd::List { group, all } => rows::list(ctx, &group, all, scanned),
+        Cmd::Regroup => rows::regroup(ctx),
         Cmd::Search { query } => query::search(ctx, &query),
         Cmd::Info { name } => query::info(ctx, &name),
         Cmd::Outdated { notify } => outdated::outdated(ctx, notify),

@@ -63,6 +63,11 @@ pub trait Decider {
     fn preload(&self) {}
     /// Choose one candidate id. Texts have already been quarantined and the list is non-empty and capped.
     fn choose(&self, task: Task, query: &str, cands: &[Cand]) -> Outcome<Pick>;
+    /// Whether [`group`](Decider::group) can take long (it asks over the network), so `list` leaves it to a
+    /// background process.
+    fn group_is_slow(&self) -> bool {
+        false
+    }
     /// Put each item into one of `groups`, for display. Only the hosted decider can.
     fn group(&self, _items: &[String], _groups: &[&str]) -> Result<Vec<(String, String)>, String> {
         Err("grouping needs a Gemini key (`kaika setup`)".into())

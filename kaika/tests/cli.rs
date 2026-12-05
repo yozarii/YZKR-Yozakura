@@ -3317,36 +3317,112 @@ fn packages_hand_copied_programs_and_browser_add_ons_are_all_taken_in() {
     assert!(!s.manifest().contains("name = \"jq\""), "{}", s.manifest());
 }
 
+/// Wait for what `list` leaves to a background process.
+fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("never happened: {what}");
+}
+
+/// A grouped `list` on an 80 column terminal with a Gemini key.
+fn grouped_list(s: &Sandbox, args: &[&str]) -> assert_cmd::assert::Assert {
+    s.cmd()
+        .env("COLUMNS", "80")
+        .env("KAIKA_MODELS", "on")
+        .env("GEMINI_API_KEY", "k")
+        .args(args.to_vec())
+        .assert()
+        .success()
+}
+
 #[test]
-fn on_a_terminal_the_list_is_grouped_by_gemini_and_folds_the_clutter() {
+fn on_a_terminal_the_list_never_waits_for_gemini_and_is_grouped_the_next_time() {
     let s = sandbox();
     s.reply("brew leaves", "node\nripgrep\n")
         .reply("brew list --formula --versions", "node 26\nripgrep 14\n");
     let answer = serde_json::json!({"candidates":[{"content":{"parts":[{"text": serde_json::json!([
         {"item":"brew:node","group":"Runtimes & package managers"},
         {"item":"brew:ripgrep","group":"Developer tools"}]).to_string()}]}}]});
+    // Gemini answers only once it is let go, as slowly as it likes.
+    let release = s.root.path().join("release");
     s.custom_stub(
         "curl",
-        &format!("case \"$*\" in *-K*) cat >/dev/null; printf '%s' '{answer}' ;; esac"),
+        &format!(
+            "case \"$*\" in *-K*) cat >/dev/null; i=0; while [ ! -f '{}' ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done; printf '%s' '{answer}' ;; esac",
+            release.display()
+        ),
     );
-    let run = |args: &[&str]| {
-        s.cmd()
-            .env("COLUMNS", "80")
-            .env("KAIKA_MODELS", "on")
-            .env("GEMINI_API_KEY", "k")
-            .args(args.to_vec())
-            .assert()
-            .success()
-    };
-    run(&["list"]).stdout(
+    let started = std::time::Instant::now();
+    grouped_list(&s, &["list"]).stdout(
+        predicate::str::contains("==> Developer tools (2)")
+            .and(predicate::str::contains("in the background")),
+    );
+    assert!(started.elapsed().as_secs() < 10, "list waited for Gemini");
+    std::fs::write(&release, "").unwrap();
+    let groups = s.kaika_home().join("groups.toml");
+    eventually("the groups are saved", || groups.exists());
+    grouped_list(&s, &["list"]).stdout(
         predicate::str::contains("==> Developer tools (1)\nripgrep")
             .and(predicate::str::contains("Runtimes & package managers (1)"))
-            .and(predicate::str::contains("node\n").not()),
+            .and(predicate::str::contains("node\n").not())
+            .and(predicate::str::contains("in the background").not()),
     );
-    run(&["list", "runtimes"])
+    grouped_list(&s, &["list", "runtimes"])
         .stdout(predicate::str::contains("node").and(predicate::str::contains("26")));
     // Remembered: asked only once.
     assert_eq!(s.calls().matches("-K -").count(), 1, "{}", s.calls());
+}
+
+#[test]
+fn a_grouping_that_failed_is_explained_and_not_retried_at_once() {
+    let s = sandbox();
+    s.reply("brew leaves", "ripgrep\n")
+        .reply("brew list --formula --versions", "ripgrep 14\n");
+    s.custom_stub(
+        "curl",
+        "case \"$*\" in *-K*) cat >/dev/null; printf '%s' '{\"error\":{\"message\":\"quota used up\"}}' ;; esac",
+    );
+    grouped_list(&s, &["list"]);
+    let failed = s.kaika_home().join("groups.error");
+    eventually("the failure is noted", || failed.exists());
+    grouped_list(&s, &["list"]).stdout(
+        predicate::str::contains("Grouped by source only")
+            .and(predicate::str::contains("quota used up")),
+    );
+    assert_eq!(s.calls().matches("-K -").count(), 1, "{}", s.calls());
+}
+
+#[test]
+fn list_asks_each_package_manager_once() {
+    let s = sandbox();
+    s.cmd().arg("list").assert().success();
+    for call in ["brew leaves", "brew list --cask --versions", "uv tool list"] {
+        assert_eq!(s.calls().matches(call).count(), 1, "{call}: {}", s.calls());
+    }
+}
+
+#[test]
+fn the_package_managers_are_asked_at_the_same_time() {
+    let s = sandbox();
+    // brew only answers once npm has been asked too: asked one after the other, it would give up empty.
+    let asked = s.root.path().join("npm-asked");
+    s.custom_stub(
+        "brew",
+        &format!(
+            "case \"$*\" in leaves) i=0; while [ ! -f '{0}' ]; do [ $i -ge 50 ] && exit 0; sleep 0.1; i=$((i+1)); done; echo jq ;; 'list --formula --versions') echo 'jq 1.7' ;; esac",
+            asked.display()
+        ),
+    );
+    s.custom_stub("npm", &format!(": > '{}'", asked.display()));
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("jq"));
 }
 
 #[test]

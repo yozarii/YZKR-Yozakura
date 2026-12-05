@@ -7,6 +7,9 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **`list` is quick.** The package managers are asked once, all at the same time, and Gemini groups new items in the
+  background instead of keeping the list waiting.
+
 - **`upgrade --all` goes on.** Self-updating apps are no longer handed to Homebrew, an app Homebrew cannot take over is
   left as it is, and one failed step no longer stops the others.
 

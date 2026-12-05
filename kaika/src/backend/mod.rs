@@ -32,7 +32,7 @@ pub struct Candidate {
 
 /// One package source. An adapter shells out to the real tool through a `Runner` and parses its output; it never
 /// decides anything about trust (that is `select` and `decision`).
-pub trait Backend {
+pub trait Backend: Sync {
     /// Source id as used in `source:name` and in the manifest.
     fn id(&self) -> &'static str;
     /// Program that must be on PATH for this backend to be usable.

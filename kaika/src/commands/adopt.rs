@@ -7,7 +7,7 @@
 //! apps are recorded as part of macOS; folders without a bundle identifier are left alone. App Store apps and cask apps are
 //! already managed by their backend. `kaika config set adopt off` turns this off.
 
-use super::rows::{Row, live_rows};
+use super::rows::{Row, Scan, rows_from, scan};
 use super::{Ctx, KResult, step};
 use crate::backend;
 use crate::manifest::{Entry, Manifest, now};
@@ -19,13 +19,15 @@ use std::path::Path;
 /// `resolved_by` of an entry kaika did not install.
 pub(super) const ADOPTED: &str = "adopted";
 
-/// Record everything kaika has not recorded yet, and forget adopted things that are gone.
-pub(super) fn adopt(ctx: &Ctx) -> KResult {
+/// Record everything kaika has not recorded yet, and forget adopted things that are gone. Returns the scan of the
+/// package managers it made, for a command that goes on to list them; `None` when adopting is off.
+pub(super) fn adopt(ctx: &Ctx) -> KResult<Option<Scan>> {
     if !ctx.cfg.adopt_enabled() {
-        return Ok(());
+        return Ok(None);
     }
     let mut m = Manifest::load(&ctx.dirs)?;
-    let rows = live_rows(ctx)?;
+    let scanned = scan(ctx);
+    let rows = rows_from(ctx, &scanned)?;
     // Adopted things that are gone: a file that was deleted, or a package its backend no longer reports.
     let gone: Vec<(String, String)> = m
         .packages
@@ -97,7 +99,7 @@ pub(super) fn adopt(ctx: &Ctx) -> KResult {
         m.upsert(entry);
         m.save()?;
     }
-    Ok(())
+    Ok(Some(scanned))
 }
 
 /// Programs someone copied into a `bin` folder: plain executables, not links into a package manager.
