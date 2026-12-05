@@ -4452,3 +4452,13 @@ fn what_appears_later_is_reported_as_new_and_announced_once() {
         "{status}"
     );
 }
+
+#[test]
+fn taking_something_in_does_not_make_it_new() {
+    let s = sandbox();
+    app_at(&s, "Foo", "x.foo", "1.0");
+    s.cmd().arg("status").assert().success();
+    s.cmd().args(["adopt", "Foo", "-y"]).assert().success();
+    let status = stdout_of(&s, &["status"]);
+    assert!(!status.contains("==> New"), "{status}");
+}

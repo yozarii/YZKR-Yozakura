@@ -4,6 +4,7 @@
 
 use super::rows::Row;
 use super::{Ctx, say};
+use crate::backend::app::norm;
 use crate::browser;
 use crate::manifest::now;
 use crate::rules::{Rules, covers};
@@ -67,6 +68,11 @@ fn save(ctx: &Ctx, ledger: &Ledger) {
     }
 }
 
+fn same_name(a: &str, b: &str) -> bool {
+    let name = |k: &str| norm(k.split_once(':').map_or(k, |(_, n)| n));
+    name(a) == name(b)
+}
+
 /// Write down what is there now, and return the ledger.
 fn record(ctx: &Ctx, present: &[String]) -> Ledger {
     let old: Option<Ledger> = std::fs::read_to_string(path(ctx))
@@ -76,10 +82,21 @@ fn record(ctx: &Ctx, present: &[String]) -> Ledger {
     let mut ledger = old.unwrap_or_default();
     let before = ledger.len();
     for key in present {
-        ledger.entry(key.clone()).or_insert(Seen {
-            first: if begun { 0 } else { now() },
-            told: begun,
-        });
+        if ledger.contains_key(key) {
+            continue;
+        }
+        // The same thing under another source, as after adopting it, is as old as it was.
+        let moved = ledger
+            .iter()
+            .find(|(k, _)| !present.contains(k) && same_name(k, key))
+            .map(|(_, s)| *s);
+        ledger.insert(
+            key.clone(),
+            moved.unwrap_or(Seen {
+                first: if begun { 0 } else { now() },
+                told: begun,
+            }),
+        );
     }
     if begun || ledger.len() != before {
         save(ctx, &ledger);
