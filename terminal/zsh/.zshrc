@@ -13,6 +13,8 @@ unsetopt prompt_sp
 
 _yzkr_preexec() {
   _yzkr_start=$EPOCHREALTIME
+  local -a words=(${(z)3})
+  _yzkr_np=${words[(Ie)np]}
   # 133;C: the command's output starts here.
   printf '\e]133;C\a'
   [[ -n $YZKR_LINES_FD ]] && printf '\e]7771;s\a'
@@ -67,6 +69,11 @@ _yzkr_precmd() {
   if [[ -n $_yzkr_start ]]; then
     _yzkr_close $_yzkr_exit && print
     _yzkr_start=
+    # np may have signed in, locked or unlocked: have the header look again.
+    if (( _yzkr_np )); then
+      local cache=${YZKR_CACHE:-$HOME/Library/Caches/yzkr-terminal}
+      [[ -d $cache ]] && : >| $cache/np.poke
+    fi
   fi
   _yzkr_git
   # The path with ~ for home, ending in a slash.

@@ -47,13 +47,13 @@ Ghostty is running.
 
 | Line | Source | Looked up |
 |---|---|---|
-| `np` | `np whoami`, reduced to a state word; vault items are never read | every 2 minutes |
+| `np` | `np whoami`, reduced to a state word; vault items are never read | after each `np` command, and every 2 minutes |
 | `kaika` | `kaika outdated --json` | every 6 hours, and when kaika's manifest changes |
 | `vpn` | whether the default route is a tunnel (any VPN counts) | every 10 seconds |
 
 ## Known limits
 
-- `locked` and `unlocked` for `np` are matched from its wording and have only been seen signed out.
+- `locked` for `np` is matched from its wording and has not been seen yet.
 
 - Line counts are printed lines, however often they wrap. Progress bars that redraw in place count as one.
 - Full-screen programs run below the header, not over it.
