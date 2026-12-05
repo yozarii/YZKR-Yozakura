@@ -301,12 +301,13 @@ fn uninstalling_something_not_installed_fails() {
 #[test]
 fn a_hand_managed_app_is_listed_but_never_touched() {
     let s = sandbox();
+    adopting_by_itself(&s);
     std::fs::create_dir(s.apps.join("Safari.app")).unwrap();
     s.cmd()
         .args(["uninstall", "Safari", "-y"])
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("managed by hand"));
+        .stderr(predicate::str::contains("kaika adopt Safari"));
 }
 
 #[test]
@@ -3002,6 +3003,15 @@ fn the_first_install_on_a_mac_without_homebrew_runs_setup_after_asking() {
 // ---------- adopting what was installed without kaika ----------
 
 /// An app someone dragged into the applications folder.
+/// `kaika config set adopt on`.
+fn adopting_by_itself(s: &Sandbox) {
+    std::fs::create_dir_all(s.kaika_home()).unwrap();
+    let file = s.kaika_home().join("kaika.toml");
+    let mut config = std::fs::read_to_string(&file).unwrap_or_default();
+    config.push_str("adopt = \"on\"\n");
+    std::fs::write(file, config).unwrap();
+}
+
 fn outside_app(s: &Sandbox, name: &str, bundle_id: &str, extra: &str) -> std::path::PathBuf {
     let app = s.apps.join(format!("{name}.app"));
     std::fs::create_dir_all(app.join("Contents")).unwrap();
@@ -3019,6 +3029,7 @@ fn outside_app(s: &Sandbox, name: &str, bundle_id: &str, extra: &str) -> std::pa
 #[test]
 fn an_outside_app_is_adopted_on_sight_and_can_be_uninstalled() {
     let s = sandbox();
+    adopting_by_itself(&s);
     let app = outside_app(&s, "Wall Paper", "x.Wallpaper", "");
     s.cmd()
         .arg("list")
@@ -3056,6 +3067,7 @@ fn an_outside_app_is_adopted_on_sight_and_can_be_uninstalled() {
 #[test]
 fn apples_own_apps_and_adoption_switched_off_are_left_alone() {
     let s = sandbox();
+    adopting_by_itself(&s);
     outside_app(&s, "Safari", "com.apple.Safari", "");
     s.cmd().arg("list").assert().success();
     assert!(
@@ -3091,6 +3103,7 @@ fn a_dry_run_adopts_nothing() {
 #[test]
 fn an_adopted_app_that_a_cask_carries_is_handed_to_homebrew_on_upgrade() {
     let s = sandbox();
+    adopting_by_itself(&s);
     let app = outside_app(&s, "Claude", "com.anthropic.claude", "");
     // A same-named cask for another product must not match.
     outside_app(&s, "Gemini", "com.google.GeminiMacOS", "");
@@ -3132,6 +3145,7 @@ fn an_adopted_app_that_a_cask_carries_is_handed_to_homebrew_on_upgrade() {
 #[test]
 fn an_adopted_app_with_an_update_feed_is_checked_against_it() {
     let s = sandbox();
+    adopting_by_itself(&s);
     outside_app(
         &s,
         "Feedy",
@@ -3269,6 +3283,7 @@ fn plugin_kinds_that_are_not_built_yet_say_so_and_change_nothing() {
 fn packages_hand_copied_programs_and_browser_add_ons_are_all_taken_in() {
     use std::os::unix::fs::PermissionsExt;
     let s = sandbox();
+    adopting_by_itself(&s);
     s.reply("brew leaves", "jq\n")
         .reply("brew list --formula --versions", "jq 1.7\n");
     let bin = s.root.path().join("localbin");
@@ -3510,6 +3525,7 @@ fn installing_and_searching_take_in_outside_apps_too() {
         vec!["search", "cowsay"],
     ] {
         let s = sandbox();
+        adopting_by_itself(&s);
         outside_app(&s, "Other", "x.other", "");
         let _ = s.cmd().args(&args).assert();
         assert!(
@@ -3523,6 +3539,7 @@ fn installing_and_searching_take_in_outside_apps_too() {
 #[test]
 fn apps_in_folders_inside_applications_are_found() {
     let s = sandbox();
+    adopting_by_itself(&s);
     let app = outside_app(&s, "Nested", "x.nested", "");
     let folder = s.apps.join("Web Apps");
     std::fs::create_dir_all(&folder).unwrap();
@@ -3538,6 +3555,7 @@ fn apps_in_folders_inside_applications_are_found() {
 #[test]
 fn a_command_that_only_reads_does_not_write_while_another_kaika_is_at_work() {
     let s = sandbox();
+    adopting_by_itself(&s);
     outside_app(&s, "Other", "x.other", "");
     std::fs::create_dir_all(s.kaika_home()).unwrap();
     let lock = std::fs::File::create(s.kaika_home().join("lock")).unwrap();
@@ -3550,19 +3568,33 @@ fn a_command_that_only_reads_does_not_write_while_another_kaika_is_at_work() {
 }
 
 #[test]
-fn the_schedule_also_adopts_in_the_background_whenever_something_is_added() {
+fn the_schedule_also_watches_what_gets_installed_and_adopts_nothing() {
     let s = sandbox();
-    let file = s.home.join("Library/LaunchAgents/io.kaika.adopt.plist");
+    zen_profile(&s);
+    let agents = s.home.join("Library/LaunchAgents");
+    let old = agents.join("io.kaika.adopt.plist");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(&old, "").unwrap();
+    std::fs::create_dir_all(s.root.path().join("brew/lib/python3.13/site-packages")).unwrap();
+    let file = agents.join("io.kaika.watch.plist");
     s.cmd().args(["schedule", "on"]).assert().success();
-    let plist = std::fs::read_to_string(&file).unwrap();
     assert!(
-        plist.contains("<key>WatchPaths</key>")
-            && plist.contains(&s.apps.display().to_string())
-            && plist.contains("/Cellar</string>")
-            && plist.contains("<string>list</string>")
-            && plist.contains("<key>RunAtLoad</key><true/>"),
-        "{plist}"
+        !old.exists(),
+        "the job that adopted by itself is still there"
     );
+    let plist = std::fs::read_to_string(&file).unwrap();
+    for want in [
+        "<key>WatchPaths</key>".to_string(),
+        s.apps.display().to_string(),
+        "/Cellar</string>".into(),
+        "/python3.13/site-packages</string>".into(),
+        "/p.default/extensions</string>".into(),
+        "/p.default/chrome/sine-mods</string>".into(),
+        "<string>refresh</string>".into(),
+        "<key>RunAtLoad</key><true/>".into(),
+    ] {
+        assert!(plist.contains(&want), "{want} missing from {plist}");
+    }
     s.cmd().args(["schedule", "off"]).assert().success();
     assert!(!file.exists());
 }
@@ -3830,6 +3862,7 @@ fn two_adopted_cask_apps(s: &Sandbox, claude_updates_itself: bool) -> std::path:
 #[test]
 fn an_app_that_updates_itself_is_not_handed_to_homebrew() {
     let s = sandbox();
+    adopting_by_itself(&s);
     two_adopted_cask_apps(&s, true);
     s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
     let c = s.calls();
@@ -3851,6 +3884,7 @@ fn an_app_that_updates_itself_is_not_handed_to_homebrew() {
 #[test]
 fn an_app_homebrew_cannot_take_over_is_left_and_the_upgrade_goes_on() {
     let s = sandbox();
+    adopting_by_itself(&s);
     let app = two_adopted_cask_apps(&s, false);
     s.reply_code("brew install --cask --adopt claude", 1);
     s.cmd()
@@ -3886,4 +3920,197 @@ fn one_failing_step_does_not_stop_upgrade_all() {
         c.contains("npm update -g") && c.contains("mas upgrade"),
         "{c}"
     );
+}
+
+// ---------- adopting on request, status, saved results ----------
+
+/// What `kaika schedule on` leaves behind, as far as the saved results are concerned.
+fn watching(s: &Sandbox) {
+    let dir = s.home.join("Library/LaunchAgents");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("io.kaika.watch.plist"), "").unwrap();
+}
+
+fn one_formula(s: &Sandbox, name: &str, version: &str) {
+    s.reply("brew leaves", &format!("{name}\n")).reply(
+        "brew list --formula --versions",
+        &format!("{name} {version}\n"),
+    );
+}
+
+fn stdout_of(s: &Sandbox, args: &[&str]) -> String {
+    let out = s.cmd().args(args.to_vec()).assert().success();
+    String::from_utf8_lossy(&out.get_output().stdout).into_owned()
+}
+
+#[test]
+fn nothing_is_adopted_without_being_asked() {
+    let s = sandbox();
+    outside_app(&s, "Other", "x.other", "");
+    one_formula(&s, "jq", "1.7");
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Other").and(predicate::str::contains("Adopted").not()));
+    assert!(!s.manifest().contains("name = "), "{}", s.manifest());
+    s.cmd()
+        .args(["uninstall", "Other", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("kaika adopt Other"));
+}
+
+#[test]
+fn adopt_takes_in_what_is_named_or_everything() {
+    let s = sandbox();
+    outside_app(&s, "Other", "x.other", "");
+    one_formula(&s, "jq", "1.7");
+    s.cmd().arg("adopt").assert().code(2);
+    s.cmd()
+        .args(["adopt", "--all", "-n"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("adopt Other").and(predicate::str::contains("adopt jq")));
+    assert!(!s.manifest().contains("name = "), "{}", s.manifest());
+    s.cmd().args(["adopt", "other", "-y"]).assert().success();
+    let m = s.manifest();
+    assert!(
+        m.contains("name = \"Other\"") && !m.contains("name = \"jq\""),
+        "{m}"
+    );
+    s.cmd().args(["adopt", "--all", "-y"]).assert().success();
+    assert!(s.manifest().contains("name = \"jq\""), "{}", s.manifest());
+    s.cmd()
+        .args(["adopt", "--all", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("nothing to adopt"));
+}
+
+#[test]
+fn upgrading_includes_the_casks_that_update_themselves_and_says_they_are_quit() {
+    let s = sandbox();
+    s.reply("brew list --cask --versions", "zen 1.0\n").reply(
+        "brew outdated --cask --verbose --greedy-auto-updates",
+        "zen (1.0) != 1.1\n",
+    );
+    s.cmd()
+        .args(["upgrade", "--all", "-n"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("brew upgrade --cask --greedy-auto-updates")
+                .and(predicate::str::contains("zen 1.0 -> 1.1"))
+                .and(predicate::str::contains("quits a running app")),
+        );
+    s.cmd()
+        .arg("outdated")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("cask:zen"));
+}
+
+#[test]
+fn status_counts_what_is_installed_outdated_and_not_adopted() {
+    let s = sandbox();
+    outside_app(&s, "Other", "x.other", "");
+    one_formula(&s, "jq", "1.7");
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.cmd().arg("status").assert().success().stdout(
+        predicate::str::contains("==> Installed (2)")
+            .and(predicate::str::contains("1 app, 1 command-line tool"))
+            .and(predicate::str::contains("==> Updates (1)"))
+            .and(predicate::str::contains("brew:jq"))
+            .and(predicate::str::contains("==> Needs adopting (2)"))
+            .and(predicate::str::contains("app:Other")),
+    );
+    let v: serde_json::Value = serde_json::from_str(&stdout_of(&s, &["status", "--json"])).unwrap();
+    assert_eq!(v["installed"]["total"], 2, "{v}");
+    assert_eq!(v["updates"][0]["package"], "brew:jq", "{v}");
+    assert_eq!(v["needs_adopting"].as_array().unwrap().len(), 2, "{v}");
+}
+
+#[test]
+fn while_watching_list_status_and_outdated_answer_from_what_was_saved() {
+    let s = sandbox();
+    watching(&s);
+    one_formula(&s, "jq", "1.7");
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.cmd().arg("refresh").assert().success();
+    // Something is installed behind kaika's back: the saved answer comes first, the news the next time.
+    one_formula(&s, "fzf", "0.5");
+    let first = stdout_of(&s, &["list"]);
+    assert!(
+        first.contains("jq") && !first.contains("fzf"),
+        "not the saved list: {first}"
+    );
+    eventually("the list is refreshed", || {
+        stdout_of(&s, &["list"]).contains("fzf")
+    });
+}
+
+#[test]
+fn saved_updates_are_shown_with_their_age_even_offline() {
+    let s = sandbox();
+    watching(&s);
+    one_formula(&s, "jq", "1.7");
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.cmd().arg("refresh").assert().success();
+    s.custom_stub("curl", "exit 7"); // offline
+    s.cmd()
+        .arg("outdated")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("brew:jq").and(predicate::str::contains("as of")));
+    s.cmd()
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("==> Updates (1)").and(predicate::str::contains("as of")));
+    // Upgraded since: no longer an update.
+    one_formula(&s, "jq", "1.8");
+    s.cmd().args(["list", "--json"]).assert().success();
+    s.cmd()
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("==> Updates (0)"));
+}
+
+#[test]
+fn after_a_change_the_list_is_fresh() {
+    let s = sandbox();
+    watching(&s);
+    one_formula(&s, "jq", "1.7");
+    s.cmd().arg("refresh").assert().success();
+    s.cmd().args(["uninstall", "jq", "-y"]).assert().success();
+    s.reply("brew leaves", "")
+        .reply("brew list --formula --versions", "");
+    let now = stdout_of(&s, &["list"]);
+    assert!(!now.contains("jq"), "{now}");
+}
+
+#[test]
+fn while_watching_the_status_is_also_kept_in_a_file_for_other_programs() {
+    let s = sandbox();
+    watching(&s);
+    one_formula(&s, "jq", "1.7");
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.cmd().arg("refresh").assert().success();
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(s.kaika_home().join("status.json")).unwrap())
+            .unwrap()
+    };
+    let v = read();
+    assert_eq!(v["installed"]["total"], 1, "{v}");
+    assert_eq!(v["updates"][0]["package"], "brew:jq", "{v}");
+    assert_eq!(v["needs_adopting"][0], "brew:jq", "{v}");
+    assert!(v["checked_at"].is_u64(), "{v}");
+    // The same as `status --json` says.
+    let said: serde_json::Value =
+        serde_json::from_str(&stdout_of(&s, &["status", "--json"])).unwrap();
+    for key in ["installed", "updates", "needs_adopting"] {
+        assert_eq!(said[key], v[key], "{key}");
+    }
 }

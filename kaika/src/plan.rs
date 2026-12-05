@@ -24,6 +24,11 @@ pub enum Action {
         source: String,
         name: String,
     },
+    /// Write down something installed without kaika; `how` says what that means for it.
+    Adopt {
+        entry: Box<Entry>,
+        how: String,
+    },
     /// Let Homebrew take over an adopted app and upgrade it; the app is left as it is if Homebrew cannot.
     HandOver {
         name: String,
@@ -80,6 +85,7 @@ impl Action {
             Action::Record { source, name, .. } => {
                 format!("record {source}:{name} in the manifest")
             }
+            Action::Adopt { entry, how } => format!("adopt {} ({how})", entry.name),
             Action::Unrecord { source, name } => {
                 format!("remove {source}:{name} from the manifest")
             }

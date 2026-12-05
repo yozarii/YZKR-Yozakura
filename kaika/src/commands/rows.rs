@@ -1,11 +1,10 @@
 //! What is installed, from every source: the rows behind `list`, `info`, `uninstall` and `upgrade`.
 
-use super::{Ctx, KErr, KResult, lock, say, step};
+use super::{Ctx, KErr, KResult, saved, say, step};
 use crate::backend::{self, Pkg, app};
 use crate::browser;
 use crate::groups;
 use crate::manifest::Manifest;
-use crate::runner::argv;
 use crate::select;
 use crate::ui;
 use serde::Serialize;
@@ -23,6 +22,20 @@ pub(super) struct Row {
     pub reference: String,
     /// Whether kaika's manifest knows it.
     pub managed: bool,
+    /// A vendor download that is an application.
+    #[serde(skip)]
+    pub app: bool,
+}
+
+impl Row {
+    /// Is this an application, as opposed to a command-line tool or an add-on?
+    pub fn is_app(&self) -> bool {
+        match self.source.as_str() {
+            "cask" | "mas" | "app" | "system" => true,
+            "direct" => self.app,
+            _ => false,
+        }
+    }
 }
 
 /// Every backend's installed packages, kaika's vendor downloads, and the apps in the applications folder that
@@ -32,7 +45,7 @@ pub(super) fn live_rows(ctx: &Ctx) -> KResult<Vec<Row>> {
 }
 
 /// What each available backend reports as installed, by backend id. This is the slow part of listing.
-pub(super) type Scan = Vec<(&'static str, Vec<Pkg>)>;
+pub(super) type Scan = Vec<(String, Vec<Pkg>)>;
 
 /// Ask every available package manager what is installed, all at the same time.
 pub(super) fn scan(ctx: &Ctx) -> Scan {
@@ -41,7 +54,7 @@ pub(super) fn scan(ctx: &Ctx) -> Scan {
     std::thread::scope(|s| {
         let asked: Vec<_> = backends
             .iter()
-            .map(|b| s.spawn(move || (b.id(), b.installed(r))))
+            .map(|b| s.spawn(move || (b.id().to_string(), b.installed(r))))
             .collect();
         asked
             .into_iter()
@@ -57,12 +70,13 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
     let mut owned: HashSet<String> = HashSet::new();
     for (id, packages) in scan {
         for p in packages {
-            if *id == "cask" {
+            if id == "cask" {
                 owned.insert(app::norm(&p.name));
             }
             rows.push(Row {
-                source: (*id).into(),
+                source: id.clone(),
                 managed: m.get(id, &p.name).is_some(),
+                app: false,
                 name: p.name.clone(),
                 version: p.version.clone(),
                 reference: p.reference.clone(),
@@ -84,6 +98,7 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
             version: e.version.clone(),
             reference: e.reference.clone(),
             managed: true,
+            app: e.path.ends_with(".app"),
         });
     }
     let from_store = rows.iter().any(|r| r.source == "mas");
@@ -100,9 +115,11 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
                 version: String::new(),
                 reference: path.to_string_lossy().into_owned(),
                 managed: false,
+                app: true,
             });
         }
     }
+    rows.extend(loose_tools(ctx, &m));
     for a in browser::addons(&ctx.dirs.home) {
         rows.push(Row {
             source: a.source.into(),
@@ -110,12 +127,50 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
             version: a.version,
             reference: a.id,
             managed: true,
+            app: false,
         });
     }
     rows.sort_by(|a, b| {
         (&a.source, a.name.to_lowercase()).cmp(&(&b.source, b.name.to_lowercase()))
     });
     Ok(rows)
+}
+
+/// Programs someone copied into a `bin` folder and kaika has not adopted: plain executables, not links into a package
+/// manager.
+fn loose_tools(ctx: &Ctx, m: &Manifest) -> Vec<Row> {
+    use std::os::unix::fs::PermissionsExt;
+    bin_folders(ctx)
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten())
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            std::fs::symlink_metadata(p)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .filter_map(|p| {
+            let name = p.file_name()?.to_str()?.to_string();
+            m.get("direct", &name).is_none().then(|| Row {
+                source: "tool".into(),
+                name,
+                version: String::new(),
+                reference: p.to_string_lossy().into_owned(),
+                managed: false,
+                app: false,
+            })
+        })
+        .collect()
+}
+
+/// Where programs get copied by hand.
+pub(super) fn bin_folders(ctx: &Ctx) -> [PathBuf; 3] {
+    let home = &ctx.dirs.home;
+    [
+        ctx.dirs.local_bin.clone(),
+        home.join(".local/bin"),
+        home.join("bin"),
+    ]
 }
 
 /// The applications folders and the folders directly inside them, where people sort their apps.
@@ -136,22 +191,54 @@ pub(super) fn app_folders(ctx: &Ctx) -> Vec<PathBuf> {
     v
 }
 
+/// What is installed, for a command that only shows it.
+pub(super) struct Known {
+    pub rows: Vec<Row>,
+    /// When the package managers were asked, if this answer comes from what was saved.
+    pub as_of: Option<u64>,
+}
+
+/// With `from_saved`, the saved scan, which a background refresh then brings up to date; else the scan just made, or
+/// one made now.
+pub(super) fn known(ctx: &Ctx, from_saved: bool, scanned: Option<Scan>) -> KResult<Known> {
+    if from_saved && let Some(seen) = saved::scan(ctx) {
+        saved::refresh_later(ctx);
+        return Ok(Known {
+            rows: rows_from(ctx, &seen.scan)?,
+            as_of: Some(seen.at),
+        });
+    }
+    let scanned = scanned.unwrap_or_else(|| scan(ctx));
+    saved::keep_scan(ctx, &scanned);
+    Ok(Known {
+        rows: rows_from(ctx, &scanned)?,
+        as_of: None,
+    })
+}
+
 /// On a terminal the list is grouped and laid out in columns; in a pipe it stays one table row per package.
-pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool, scanned: Option<Scan>) -> KResult {
-    let rows = rows_from(ctx, &scanned.unwrap_or_else(|| scan(ctx)))?;
+pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool, known: Known) -> KResult {
+    let rows = &known.rows;
     if ctx.json {
         println!(
             "{}",
-            serde_json::to_string(&rows).map_err(anyhow::Error::from)?
+            serde_json::to_string(rows).map_err(anyhow::Error::from)?
         );
         return Ok(());
     }
     let width = ui::width();
     if width.is_none() && wanted.is_empty() {
         table(&rows.iter().collect::<Vec<_>>(), None);
-        return Ok(());
+    } else {
+        grouped(ctx, &known, &wanted.join(" "), all, width.unwrap_or(80))?;
     }
-    grouped(ctx, &rows, &wanted.join(" "), all, width.unwrap_or(80))
+    if let Some(at) = known.as_of {
+        // Not part of the table a script reads.
+        if width.is_some() {
+            say(ctx, &saved::as_of(at));
+        }
+    }
+    Ok(())
 }
 
 /// Columns as wide as their contents need; at a known terminal width a long name is cut short to keep the row on
@@ -192,13 +279,15 @@ fn lines(rows: &[&Row], name: usize, version: usize) {
     }
 }
 
-fn grouped(ctx: &Ctx, rows: &[Row], wanted: &str, all: bool, width: usize) -> KResult {
+fn grouped(ctx: &Ctx, known: &Known, wanted: &str, all: bool, width: usize) -> KResult {
+    let rows = &known.rows;
     let items = items(rows);
     let decider = ctx.cfg.models_enabled().then_some(ctx.decider);
     let assigned = groups::assign(&ctx.dirs, decider, &items);
     let of = assigned.groups;
-    if assigned.pending > 0 {
-        group_in_background(ctx);
+    // A saved answer has a refresh on its way already, and that groups too.
+    if assigned.pending > 0 && known.as_of.is_none() {
+        saved::refresh_later(ctx);
     }
     let members = |g: &str| -> Vec<&Row> {
         let mut v: Vec<&Row> = rows
@@ -257,6 +346,19 @@ fn grouped(ctx: &Ctx, rows: &[Row], wanted: &str, all: bool, width: usize) -> KR
         step(ctx, "Folded");
         print!("{}", ui::columns(&folded, width));
     }
+    let waiting: Vec<String> = rows
+        .iter()
+        .filter(|r| !r.managed)
+        .map(|r| r.name.clone())
+        .collect();
+    if !waiting.is_empty() {
+        step(ctx, &format!("Needs adopting ({})", waiting.len()));
+        print!("{}", ui::columns(&waiting, width));
+        say(
+            ctx,
+            "`kaika adopt <name>` or `kaika adopt --all` takes them in.",
+        );
+    }
     say(
         ctx,
         "\n`kaika list <group>` shows versions and sources, `kaika list --all` opens every group.",
@@ -273,29 +375,8 @@ fn grouped(ctx: &Ctx, rows: &[Row], wanted: &str, all: bool, width: usize) -> KR
     Ok(())
 }
 
-/// Start `kaika regroup` and leave it running: Gemini may take half a minute, and the list does not wait.
-fn group_in_background(ctx: &Ctx) {
-    if let Ok(me) = std::env::current_exe() {
-        // Without it the list is still complete; the next one tries again.
-        let _ = ctx.r.start(&argv(&[&me.to_string_lossy(), "regroup"]));
-    }
-}
-
-/// `kaika regroup`: ask for the groups of what has none yet. One at a time is enough.
-pub(super) fn regroup(ctx: &Ctx) -> KResult {
-    if !ctx.cfg.models_enabled() {
-        return Ok(());
-    }
-    let Some(_alone) = lock::grouping(ctx)? else {
-        return Ok(());
-    };
-    let items = items(&live_rows(ctx)?);
-    groups::learn(&ctx.dirs, ctx.decider, &items);
-    Ok(())
-}
-
 /// The rows as grouping knows them: source and name.
-fn items(rows: &[Row]) -> Vec<(String, String)> {
+pub(super) fn items(rows: &[Row]) -> Vec<(String, String)> {
     rows.iter()
         .map(|r| (r.source.clone(), r.name.clone()))
         .collect()

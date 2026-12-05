@@ -1,26 +1,35 @@
 //! `kaika schedule`: two launchd user agents. One is the daily update check (`kaika outdated --notify`); the other
-//! adopts in the background: it runs `kaika list` when something appears in an applications or package folder, at
-//! login and hourly.
+//! watches: it runs `kaika refresh` when something appears in an applications, package or add-on folder, at login and
+//! hourly, so that `list`, `status` and `outdated` have their answers ready.
 //!
 //! Like macOS Software Update it only suggests: it refreshes the indexes, and when there are new updates it posts
 //! one notification ("Run: kaika upgrade --all"). It never installs anything; you decide. It is a plain
 //! LaunchAgent in `~/Library/LaunchAgents` (no daemon of kaika's own, nothing resident between runs); offline runs
 //! exit 69 and stay quiet; everything it prints goes to `~/.kaika/logs/upgrade.log`.
 
-use super::rows::app_folders;
+use super::rows::{app_folders, bin_folders};
 use super::{Ctx, KErr, KResult, say};
+use crate::browser;
 use crate::runner::argv;
 use std::path::PathBuf;
 
 /// The launchd label, and the agent file's name.
 pub(super) const LABEL: &str = "io.kaika.upgrade";
 
-/// The background adoption's label.
-const ADOPT_LABEL: &str = "io.kaika.adopt";
+/// The watching job's label.
+const WATCH_LABEL: &str = "io.kaika.watch";
+
+/// What the watching job was called while it adopted everything by itself; turned off along with the others.
+const OLD_LABEL: &str = "io.kaika.adopt";
 
 /// Where the agent's plist lives; also how `doctor` knows whether the check is scheduled.
 pub(super) fn agent_path(ctx: &Ctx) -> PathBuf {
     plist_path(ctx, LABEL)
+}
+
+/// The watching job's plist; whether results are kept ready goes by it.
+pub(super) fn watch_path(ctx: &Ctx) -> PathBuf {
+    plist_path(ctx, WATCH_LABEL)
 }
 
 fn plist_path(ctx: &Ctx, label: &str) -> PathBuf {
@@ -38,8 +47,33 @@ fn watched(ctx: &Ctx) -> Vec<PathBuf> {
     );
     let mut v = app_folders(ctx);
     v.extend(["Cellar", "Caskroom", "lib/node_modules"].map(|d| brew.join(d)));
-    v.push(ctx.dirs.local_bin.clone());
-    v.extend([".local/bin", "bin", ".cargo/bin", ".local/share/uv/tools"].map(|d| home.join(d)));
+    v.extend(bin_folders(ctx));
+    v.extend(
+        [
+            ".cargo/bin",
+            ".local/share/uv/tools",
+            ".vscode/extensions",
+            ".cursor/extensions",
+            ".windsurf/extensions",
+        ]
+        .map(|d| home.join(d)),
+    );
+    // Python packages, per interpreter version.
+    for (libs, packages) in [
+        (brew.join("lib"), "site-packages"),
+        (home.join("Library/Python"), "lib/python/site-packages"),
+    ] {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(libs)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path().join(packages))
+            .filter(|p| p.is_dir())
+            .collect();
+        found.sort();
+        v.extend(found);
+    }
+    v.extend(browser::folders(home));
     v
 }
 
@@ -59,8 +93,8 @@ fn status(ctx: &Ctx) -> KResult {
                 ctx,
                 &format!(
                     "scheduled: kaika checks for updates every day at {h:02}:{m:02} and notifies you; it installs nothing{} (log: {})",
-                    if plist_path(ctx, ADOPT_LABEL).exists() {
-                        "; what you install without it is adopted as it appears"
+                    if watch_path(ctx).exists() {
+                        "; it watches what gets installed and keeps `list`, `status` and `outdated` ready"
                     } else {
                         ""
                     },
@@ -92,8 +126,8 @@ fn turn_on(ctx: &Ctx, at: &str, dry_run: bool) -> KResult {
     let jobs = [
         (LABEL, plist(&exe, &log.display().to_string(), &path, h, m)),
         (
-            ADOPT_LABEL,
-            adopt_plist(&exe, &log.display().to_string(), &path, &watched(ctx)),
+            WATCH_LABEL,
+            watch_plist(&exe, &log.display().to_string(), &path, &watched(ctx)),
         ),
     ];
     let verb = if dry_run { "would " } else { "" };
@@ -107,14 +141,15 @@ fn turn_on(ctx: &Ctx, at: &str, dry_run: bool) -> KResult {
     say(
         ctx,
         &format!(
-            "{verb}schedule: write {} and load it; adopts whatever you install without kaika, as it appears",
-            plist_path(ctx, ADOPT_LABEL).display()
+            "{verb}schedule: write {} and load it; watches what gets installed and keeps `list`, `status` and `outdated` ready",
+            watch_path(ctx).display()
         ),
     );
     if dry_run {
         return Ok(());
     }
     let target = launchd_target(ctx);
+    remove(ctx, OLD_LABEL)?;
     for (label, body) in jobs {
         let file = plist_path(ctx, label);
         for dir in [file.parent(), log.parent()].into_iter().flatten() {
@@ -146,7 +181,7 @@ fn turn_on(ctx: &Ctx, at: &str, dry_run: bool) -> KResult {
 }
 
 fn turn_off(ctx: &Ctx, dry_run: bool) -> KResult {
-    let there: Vec<&str> = [LABEL, ADOPT_LABEL]
+    let there: Vec<&str> = [LABEL, WATCH_LABEL, OLD_LABEL]
         .into_iter()
         .filter(|l| plist_path(ctx, l).exists())
         .collect();
@@ -164,19 +199,28 @@ fn turn_off(ctx: &Ctx, dry_run: bool) -> KResult {
                 file.display()
             ),
         );
-        if dry_run {
-            continue;
+        if !dry_run {
+            remove(ctx, label)?;
         }
-        let _ = ctx.r.run(&argv(&[
-            "launchctl",
-            "bootout",
-            &format!("{}/{label}", launchd_target(ctx)),
-        ]));
-        std::fs::remove_file(&file).map_err(anyhow::Error::from)?;
     }
     if !dry_run {
         say(ctx, "schedule removed");
     }
+    Ok(())
+}
+
+/// Unload an agent and delete its file, if it is there.
+fn remove(ctx: &Ctx, label: &str) -> KResult {
+    let file = plist_path(ctx, label);
+    if !file.exists() {
+        return Ok(());
+    }
+    let _ = ctx.r.run(&argv(&[
+        "launchctl",
+        "bootout",
+        &format!("{}/{label}", launchd_target(ctx)),
+    ]));
+    std::fs::remove_file(&file).map_err(anyhow::Error::from)?;
     Ok(())
 }
 
@@ -246,8 +290,8 @@ fn plist(exe: &str, log: &str, path: &str, hour: u8, minute: u8) -> String {
     )
 }
 
-/// The background adoption: `list --json` adopts without a word and without asking Gemini for groups.
-fn adopt_plist(exe: &str, log: &str, path: &str, watch: &[PathBuf]) -> String {
+/// The watching job: `refresh` looks, saves, and installs nothing.
+fn watch_plist(exe: &str, log: &str, path: &str, watch: &[PathBuf]) -> String {
     let watch: String = watch
         .iter()
         .map(|p| {
@@ -262,12 +306,11 @@ fn adopt_plist(exe: &str, log: &str, path: &str, watch: &[PathBuf]) -> String {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>{ADOPT_LABEL}</string>
+  <key>Label</key><string>{WATCH_LABEL}</string>
   <key>ProgramArguments</key>
   <array>
     <string>{exe}</string>
-    <string>list</string>
-    <string>--json</string>
+    <string>refresh</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict><key>PATH</key><string>{path}</string></dict>

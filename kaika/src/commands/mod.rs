@@ -6,7 +6,8 @@
 //!
 //! | module | commands |
 //! |---|---|
-//! | `adopt` | apps installed without kaika, recorded before `list`, `info`, `outdated`, `upgrade`, `uninstall` |
+//! | `adopt` | `adopt`: taking in what was installed without kaika; forgetting what is gone |
+//! | `status`, `saved`, `refresh` | `status`; the results the background job keeps ready, and the job itself |
 //! | `install` | `install`: resolving a name or URL to a backend or a vendor download |
 //! | `uninstall`, `upgrade` | `uninstall`, `upgrade`, `update` |
 //! | `query` | `search`, `info`; `rows` (what is installed) backs `list` and the others |
@@ -24,10 +25,13 @@ mod lock;
 mod needs;
 mod outdated;
 mod query;
+mod refresh;
 mod rows;
 mod run;
+mod saved;
 mod schedule;
 mod setup;
+mod status;
 mod store;
 mod uninstall;
 mod upgrade;
@@ -84,6 +88,13 @@ impl From<anyhow::Error> for KErr {
     }
 }
 
+/// Something installed without kaika that it has not been asked to take in.
+fn not_adopted(name: &str) -> KErr {
+    KErr::fail(format!(
+        "{name} was installed without kaika; `kaika adopt {name}` takes it in"
+    ))
+}
+
 /// What every command handler returns.
 pub type KResult<T = ()> = Result<T, KErr>;
 
@@ -102,45 +113,68 @@ fn needs_network(cmd: &Cmd) -> bool {
     )
 }
 
-/// Run one parsed command. Offline, the commands that need the network exit 69 before anything starts.
+/// Run one parsed command. Offline, the commands that need the network exit 69 before anything starts; `outdated`
+/// does not need it while it can answer from what was saved.
 pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
-    if needs_network(&cmd) && !net::online(ctx.r) {
+    let from_saved = !ctx.json
+        && matches!(
+            cmd,
+            Cmd::List { .. } | Cmd::Status | Cmd::Outdated { notify: false }
+        )
+        && saved::scan(ctx).is_some();
+    let saved_updates = from_saved && saved::updates(ctx).is_some();
+    let offline_is_fine = matches!(cmd, Cmd::Outdated { .. }) && saved_updates;
+    if needs_network(&cmd) && !offline_is_fine && !net::online(ctx.r) {
         return Err(KErr {
             code: EX_UNAVAILABLE,
             msg: format!(
-                "offline: could not reach {} within 2 s, so nothing was started or changed. list, info, uninstall, cleanup, doctor and config still work offline",
+                "offline: could not reach {} within 2 s, so nothing was started or changed. list, status, info, uninstall, cleanup, doctor and config still work offline",
                 net::PROBE
             ),
         });
     }
-    // Every command first takes in what was installed without kaika; not under -n, and not `doctor` or `config`,
-    // which must work when kaika's records are broken. What changes things holds the lock for as long as it runs;
-    // what only reads skips adopting while someone else holds it.
-    let (adopts, changes) = match &cmd {
+    // Most commands first forget what is gone (and adopt, if the user asked for that by itself); not under -n, not
+    // `doctor` or `config`, which must work when kaika's records are broken, and not an answer from what was saved,
+    // which must not wait. What changes things holds the lock for as long as it runs; what only reads skips this
+    // while someone else holds it.
+    let (tidies, changes) = match &cmd {
         Cmd::Uninstall { act, .. } | Cmd::Upgrade { act, .. } => (!act.dry_run, !act.dry_run),
-        Cmd::List { .. }
-        | Cmd::Info { .. }
-        | Cmd::Outdated { .. }
-        | Cmd::Search { .. }
-        | Cmd::Update => (true, false),
+        Cmd::Adopt { act, .. } => (false, !act.dry_run),
+        Cmd::List { .. } | Cmd::Status | Cmd::Outdated { .. } => (!from_saved, false),
+        Cmd::Info { .. } | Cmd::Search { .. } | Cmd::Update => (true, false),
         Cmd::Cleanup { dry_run } => (!dry_run, false),
-        // These adopt on their own, after the first-run setup.
+        // These do it on their own: after the first-run setup, or in the background.
         Cmd::Install { .. } | Cmd::Setup { .. } | Cmd::Doctor | Cmd::Config { .. } => {
             (false, false)
         }
-        Cmd::Schedule { .. } | Cmd::Regroup => (false, false),
+        Cmd::Schedule { .. } | Cmd::Refresh => (false, false),
     };
-    let _held = if changes {
+    let changing =
+        changes || matches!(&cmd, Cmd::Install { act, .. } | Cmd::Setup { act } if !act.dry_run);
+    let held = if changes {
         Some(lock::wait(ctx)?)
     } else {
         None
     };
     let mut scanned = None;
-    if changes {
-        adopt::adopt(ctx)?;
-    } else if adopts && let Some(_free) = lock::free(ctx)? {
-        scanned = adopt::adopt(ctx)?;
+    if tidies {
+        if changes {
+            adopt::adopt(ctx)?;
+        } else if let Some(_free) = lock::free(ctx)? {
+            scanned = Some(adopt::adopt(ctx)?);
+        }
     }
+    let result = run(ctx, cmd, from_saved, scanned);
+    drop(held);
+    // Even a command that failed may have changed something.
+    if changing {
+        saved::changed(ctx);
+    }
+    result
+}
+
+/// Hand the command to its module; `from_saved` and `scanned` say where `list` and `status` get what is installed.
+fn run(ctx: &Ctx, cmd: Cmd, from_saved: bool, scanned: Option<rows::Scan>) -> KResult {
     match cmd {
         Cmd::Install { names, act } => {
             setup::first_run(ctx, act)?;
@@ -155,9 +189,13 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
         }
         Cmd::Uninstall { names, zap, act } => uninstall::uninstall(ctx, &names, zap, act),
         Cmd::Upgrade { names, all, act } => upgrade::upgrade(ctx, &names, all, act),
+        Cmd::Adopt { names, all, act } => adopt::command(ctx, &names, all, act),
         Cmd::Update => upgrade::update(ctx),
-        Cmd::List { group, all } => rows::list(ctx, &group, all, scanned),
-        Cmd::Regroup => rows::regroup(ctx),
+        Cmd::List { group, all } => {
+            rows::list(ctx, &group, all, rows::known(ctx, from_saved, scanned)?)
+        }
+        Cmd::Status => status::status(ctx, rows::known(ctx, from_saved, scanned)?),
+        Cmd::Refresh => refresh::refresh(ctx),
         Cmd::Search { query } => query::search(ctx, &query),
         Cmd::Info { name } => query::info(ctx, &name),
         Cmd::Outdated { notify } => outdated::outdated(ctx, notify),

@@ -2,11 +2,11 @@
 //! downloads, through the recipe's release feed.
 
 use super::adopt::{ADOPTED, cask_for, cask_updates_itself};
-use super::rows::find_installed;
+use super::rows::{find_installed, live_rows};
 use super::run::run_plan;
-use super::{Ctx, KErr, KResult, say};
+use super::{Ctx, KErr, KResult, not_adopted, say};
 use crate::asset::norm_version;
-use crate::backend;
+use crate::backend::{self, Backend, brew::Brew};
 use crate::cli::Act;
 use crate::direct::Job;
 use crate::manifest::{Entry, Manifest};
@@ -140,6 +140,27 @@ pub(super) fn upgrade(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
 /// Every backend's own upgrade-all, then every vendor download whose feed has something newer.
 fn plan_everything(ctx: &Ctx, plan: &mut Plan, act: Act) -> KResult {
     let m = Manifest::load(&ctx.dirs)?;
+    if ctx.r.exists("brew") {
+        let rows = live_rows(ctx)?;
+        let casks = (Brew { cask: true }).outdated(ctx.r);
+        if !casks.is_empty() {
+            let named: Vec<String> = casks
+                .iter()
+                .map(|p| {
+                    let now = rows
+                        .iter()
+                        .find(|r| r.source == "cask" && r.name == p.name)
+                        .map(|r| r.version.as_str())
+                        .unwrap_or("?");
+                    format!("{} {now} -> {}", p.name, p.version)
+                })
+                .collect();
+            plan.warnings.push(format!(
+                "casks to upgrade: {}. Homebrew quits a running app while it upgrades it",
+                named.join(", ")
+            ));
+        }
+    }
     for b in backend::available(ctx.r) {
         let argv = b.upgrade_argv(None);
         if !argv.is_empty() {
@@ -186,10 +207,7 @@ fn plan_one(ctx: &Ctx, plan: &mut Plan, raw: &str, act: Act) -> KResult {
             );
             Ok(())
         }
-        "app" => Err(KErr::fail(format!(
-            "{} is managed by hand; kaika only lists it",
-            row.name
-        ))),
+        "app" | "tool" => Err(not_adopted(&row.name)),
         "direct" => {
             let m = Manifest::load(&ctx.dirs)?;
             let e = m
@@ -226,6 +244,10 @@ fn plan_one(ctx: &Ctx, plan: &mut Plan, raw: &str, act: Act) -> KResult {
             Ok(())
         }
         src => {
+            if src == "cask" {
+                plan.warnings
+                    .push(format!("Homebrew quits {} if it is running", row.name));
+            }
             let b = backend::by_id(src).ok_or_else(|| KErr::fail("unknown backend"))?;
             plan.actions.push(Action::Cmd {
                 argv: b.upgrade_argv(Some(&row.reference)),

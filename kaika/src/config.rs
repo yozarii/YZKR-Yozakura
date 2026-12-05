@@ -23,7 +23,7 @@ pub struct Config {
     /// "keychain" once `kaika setup` has stored the key in the macOS Keychain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_store: Option<String>,
-    /// "off" stops kaika from recording apps that were installed without it.
+    /// "on" makes kaika adopt what was installed without it by itself; otherwise `kaika adopt` does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopt: Option<String>,
 }
@@ -104,9 +104,9 @@ impl Config {
         Ok(())
     }
 
-    /// Apps installed without kaika are recorded unless `kaika config set adopt off`.
+    /// Whether `kaika config set adopt on` asked for adopting by itself.
     pub fn adopt_enabled(&self) -> bool {
-        self.adopt.as_deref() != Some("off")
+        self.adopt.as_deref() == Some("on")
     }
 
     /// Models, and web discovery of vendor downloads, can be switched off: `KAIKA_MODELS=off`, or `kaika config set models off`.

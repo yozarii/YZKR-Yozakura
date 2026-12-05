@@ -10,10 +10,10 @@ pub mod pip;
 pub mod uv;
 
 use crate::runner::{Runner, argv};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A package as a backend reports it: installed, or outdated with its newer version.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Pkg {
     pub name: String,
     pub version: String,
