@@ -8,6 +8,7 @@
 //! programs copied into a `bin` folder. Apple's own apps are recorded as part of macOS; folders without a bundle
 //! identifier are left alone. Adopted things that are gone are forgotten.
 
+use super::check::part_of_app;
 use super::rows::{Row, Scan, rows_from, scan};
 use super::run::run_plan;
 use super::{Ctx, KErr, KResult, say, step};
@@ -16,6 +17,7 @@ use crate::cli::Act;
 use crate::manifest::{Entry, Manifest, now};
 use crate::plan::{Action, Plan};
 use crate::recipe::{self, Recipe};
+use crate::runner::Runner;
 use crate::runner::argv;
 use crate::select;
 use crate::verify::parse_team_id;
@@ -29,6 +31,7 @@ pub(super) const ADOPTED: &str = "adopted";
 /// them.
 pub(super) fn adopt(ctx: &Ctx) -> KResult<Scan> {
     let mut m = Manifest::load(&ctx.dirs)?;
+    follow_disk(ctx, &mut m)?;
     let scanned = scan(ctx);
     let rows = rows_from(ctx, &scanned)?;
     // Adopted things that are gone: a file that was deleted, or a package its backend no longer reports.
@@ -85,6 +88,30 @@ pub(super) fn adopt(ctx: &Ctx) -> KResult<Scan> {
     Ok(scanned)
 }
 
+/// Apps update themselves; the record of a vendor-installed one follows the app that is really there.
+fn follow_disk(ctx: &Ctx, m: &mut Manifest) -> KResult {
+    let changed: Vec<Entry> = m
+        .packages
+        .iter()
+        .filter(|e| e.source == "direct" && e.path.ends_with(".app") && Path::new(&e.path).exists())
+        .filter_map(|e| {
+            let version = info(ctx.r, &e.path, "CFBundleShortVersionString");
+            (!version.is_empty() && version != e.version).then(|| Entry {
+                version,
+                ..e.clone()
+            })
+        })
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    for e in changed {
+        m.upsert(e);
+    }
+    m.save()?;
+    Ok(())
+}
+
 /// `kaika adopt`: record the named things, or everything, as a plan like any other change.
 pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResult {
     if names.is_empty() && !all {
@@ -93,7 +120,7 @@ pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
         ));
     }
     let rows = rows_from(ctx, &scan(ctx))?;
-    let loose: Vec<&Row> = rows.iter().filter(|r| !r.managed).collect();
+    let loose: Vec<&Row> = rows.iter().filter(|r| r.waiting).collect();
     let mut wanted: Vec<&Row> = vec![];
     if all {
         wanted = loose;
@@ -120,9 +147,23 @@ pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
         say(ctx, "nothing to adopt");
         return Ok(());
     }
+    let m = Manifest::load(&ctx.dirs)?;
     let actions = wanted
         .into_iter()
         .map(|row| {
+            // Already recorded: what is left is for Homebrew to take it over.
+            if row.managed
+                && let Some(token) = m.get("direct", &row.name).and_then(|e| {
+                    ["cask:", "kept:"]
+                        .iter()
+                        .find_map(|p| e.update_source.strip_prefix(p))
+                })
+            {
+                return Action::HandOver {
+                    name: row.name.clone(),
+                    token: token.into(),
+                };
+            }
             let entry = if backend::by_id(&row.source).is_some() {
                 package(row)
             } else {
@@ -181,7 +222,7 @@ fn part_of_another(ctx: &Ctx, row: &Row) -> Entry {
     Entry {
         name: row.name.clone(),
         source: "system".into(),
-        version: info(ctx, &row.reference, "CFBundleShortVersionString"),
+        version: info(ctx.r, &row.reference, "CFBundleShortVersionString"),
         path: row.reference.clone(),
         resolved_by: ADOPTED.into(),
         installed_at: now(),
@@ -209,32 +250,34 @@ fn how(entry: &Entry) -> String {
 }
 
 /// One value of the app's `Info.plist`, empty when it has none.
-fn info(ctx: &Ctx, app: &str, key: &str) -> String {
+pub(super) fn info(r: &dyn Runner, app: &str, key: &str) -> String {
     let plist = format!("{app}/Contents/Info.plist");
-    ctx.r
-        .run(&argv(&[
-            "plutil", "-extract", key, "raw", "-o", "-", &plist,
-        ]))
-        .ok()
-        .filter(|o| o.ok())
-        .map(|o| o.stdout.trim().to_string())
-        .unwrap_or_default()
+    r.run(&argv(&[
+        "plutil", "-extract", key, "raw", "-o", "-", &plist,
+    ]))
+    .ok()
+    .filter(|o| o.ok())
+    .map(|o| o.stdout.trim().to_string())
+    .unwrap_or_default()
 }
 
 /// The manifest entry for an unmanaged app, or `None` when it is not ours to take: Apple's, or a cask's already.
 fn adoptable(ctx: &Ctx, row: &Row, rows: &[Row]) -> Option<Entry> {
     let path = row.reference.as_str();
-    let bundle_id = info(ctx, path, "CFBundleIdentifier");
+    let bundle_id = info(ctx.r, path, "CFBundleIdentifier");
     // No identifier: not a real app bundle.
     if bundle_id.is_empty() {
         return None;
     }
     // Apple's own apps, and helpers another program installs for itself, are listed but never removed on their own.
-    if bundle_id.starts_with("com.apple.") || bundle_id.contains("url-handler") {
+    if bundle_id.starts_with("com.apple.")
+        || bundle_id.contains("url-handler")
+        || part_of_app(ctx, &bundle_id)
+    {
         return Some(Entry {
             name: row.name.clone(),
             source: "system".into(),
-            version: info(ctx, path, "CFBundleShortVersionString"),
+            version: info(ctx.r, path, "CFBundleShortVersionString"),
             path: path.into(),
             resolved_by: ADOPTED.into(),
             installed_at: now(),
@@ -260,7 +303,7 @@ fn adoptable(ctx: &Ctx, row: &Row, rows: &[Row]) -> Option<Entry> {
     Some(Entry {
         name: row.name.clone(),
         source: "direct".into(),
-        version: info(ctx, path, "CFBundleShortVersionString"),
+        version: info(ctx.r, path, "CFBundleShortVersionString"),
         path: path.into(),
         reference: String::new(),
         team_id,
@@ -326,7 +369,7 @@ pub(super) fn cask_updates_itself(ctx: &Ctx, token: &str) -> bool {
 
 /// An app with a Sparkle feed gets a recipe for it, so `outdated` and `upgrade` work like for any vendor download.
 fn feed_recipe(ctx: &Ctx, row: &Row, path: &str, team_id: &str) -> Option<String> {
-    let feed = info(ctx, path, "SUFeedURL");
+    let feed = info(ctx.r, path, "SUFeedURL");
     if !feed.starts_with("https://") {
         return None;
     }

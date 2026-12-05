@@ -29,7 +29,7 @@ fn report(rows: &[Row], updates: Option<(&[Update], Option<u64>)>) -> Value {
     let (apps, tools, addons) = counts(rows);
     let loose: Vec<String> = rows
         .iter()
-        .filter(|r| !r.managed)
+        .filter(|r| r.waiting)
         .map(|r| format!("{}:{}", r.source, r.name))
         .collect();
     json!({
@@ -72,7 +72,7 @@ pub(super) fn status(ctx: &Ctx, known: Known) -> KResult {
         saved::refresh_later(ctx);
     }
     let (apps, tools, addons) = counts(rows);
-    let loose: Vec<&Row> = rows.iter().filter(|r| !r.managed).collect();
+    let loose: Vec<&Row> = rows.iter().filter(|r| r.waiting).collect();
     if ctx.json {
         let updates = found.as_ref().ok().map(|(items, _, at)| (&items[..], *at));
         println!("{}", report(rows, updates));
@@ -92,7 +92,10 @@ pub(super) fn status(ctx: &Ctx, known: Known) -> KResult {
                 say(ctx, &format!("    {}", update_line(u)));
             }
             if !items.is_empty() {
-                say(ctx, "    `kaika upgrade --all` installs them.");
+                say(
+                    ctx,
+                    "    `kaika upgrade --all` installs those without a note.",
+                );
             }
             for w in warnings {
                 say(ctx, &format!("    warning: {w}"));

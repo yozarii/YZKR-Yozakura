@@ -7,6 +7,7 @@
 //! | module | commands |
 //! |---|---|
 //! | `adopt` | `adopt`: taking in what was installed without kaika; forgetting what is gone |
+//! | `check` | what is out there: casks, vendor releases, the App Store and Rust toolchains against what is on disk |
 //! | `status`, `saved`, `refresh` | `status`; the results the background job keeps ready, and the job itself |
 //! | `install` | `install`: resolving a name or URL to a backend or a vendor download |
 //! | `uninstall`, `upgrade` | `uninstall`, `upgrade`, `update` |
@@ -19,6 +20,7 @@
 
 mod addons;
 mod adopt;
+mod check;
 mod housekeeping;
 mod install;
 mod lock;

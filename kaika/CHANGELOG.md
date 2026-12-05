@@ -7,6 +7,8 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **Updates are checked at the source.** Every app is compared with what is on disk, using the App Store, the update
+  feed the app declares or its cask and vendor releases; App Store apps and Rust toolchains are covered too.
 - **`kaika status`** shows how much is installed, what has updates and what is waiting to be adopted.
 - **Adopting is yours to decide.** `kaika adopt <name>` or `--all` takes things in; `config set adopt on` restores
   doing it by itself.

@@ -22,6 +22,9 @@ pub(super) struct Row {
     pub reference: String,
     /// Whether kaika's manifest knows it.
     pub managed: bool,
+    /// Waiting to be adopted: not recorded, or an app Homebrew carries that it has not taken over.
+    #[serde(skip)]
+    pub waiting: bool,
     /// A vendor download that is an application.
     #[serde(skip)]
     pub app: bool,
@@ -76,6 +79,7 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
             rows.push(Row {
                 source: id.clone(),
                 managed: m.get(id, &p.name).is_some(),
+                waiting: m.get(id, &p.name).is_none(),
                 app: false,
                 name: p.name.clone(),
                 version: p.version.clone(),
@@ -98,6 +102,9 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
             version: e.version.clone(),
             reference: e.reference.clone(),
             managed: true,
+            waiting: ["cask:", "kept:"]
+                .iter()
+                .any(|p| e.update_source.starts_with(p)),
             app: e.path.ends_with(".app"),
         });
     }
@@ -115,6 +122,7 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
                 version: String::new(),
                 reference: path.to_string_lossy().into_owned(),
                 managed: false,
+                waiting: true,
                 app: true,
             });
         }
@@ -127,6 +135,7 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
             version: a.version,
             reference: a.id,
             managed: true,
+            waiting: false,
             app: false,
         });
     }
@@ -157,6 +166,7 @@ fn loose_tools(ctx: &Ctx, m: &Manifest) -> Vec<Row> {
                 version: String::new(),
                 reference: p.to_string_lossy().into_owned(),
                 managed: false,
+                waiting: true,
                 app: false,
             })
         })
@@ -348,7 +358,7 @@ fn grouped(ctx: &Ctx, known: &Known, wanted: &str, all: bool, width: usize) -> K
     }
     let waiting: Vec<String> = rows
         .iter()
-        .filter(|r| !r.managed)
+        .filter(|r| r.waiting)
         .map(|r| r.name.clone())
         .collect();
     if !waiting.is_empty() {
