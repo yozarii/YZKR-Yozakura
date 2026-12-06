@@ -537,6 +537,23 @@ fn name_from_url(url: &str) -> String {
     {
         return repo.to_string();
     }
+    // A download names its app (`.../Antigravity.dmg`), where a storage host (`storage.googleapis.com`) names nothing.
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let file = path.rsplit('/').next().unwrap_or_default();
+    let lower = file.to_lowercase();
+    if [".dmg", ".zip", ".pkg", ".tar.gz", ".tgz"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+    {
+        let word: String = file
+            .chars()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect::<String>()
+            .to_lowercase();
+        if word.len() >= 2 {
+            return word;
+        }
+    }
     let labels: Vec<&str> = host.split('.').collect();
     labels
         .get(labels.len().saturating_sub(2))
@@ -552,5 +569,20 @@ fn from_url(ctx: &Ctx, url: &str, act: Act) -> KResult<Resolution> {
         Outcome::Unsure(why) => Err(KErr::fail(format!(
             "could not find a download at {url}: {why}; nothing changed"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::name_from_url;
+
+    #[test]
+    fn a_download_names_its_app_and_a_site_names_itself() {
+        assert_eq!(
+            name_from_url("https://storage.googleapis.com/x/darwin-arm/Antigravity.dmg?v=1"),
+            "antigravity"
+        );
+        assert_eq!(name_from_url("https://github.com/o/tool/releases"), "tool");
+        assert_eq!(name_from_url("https://www.vendor.com/download"), "vendor");
     }
 }

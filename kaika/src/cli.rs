@@ -70,6 +70,16 @@ pub enum Cmd {
         #[command(flatten)]
         act: Act,
     },
+    /// Quit running apps, as their own Quit menu does, and open them again; the terminal this runs in stays
+    Restart {
+        /// Apps to restart, by name
+        names: Vec<String>,
+        /// Every running app
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        act: Act,
+    },
     /// Refresh package indexes
     Update,
     /// Everything installed, in groups; name a group to see it in full

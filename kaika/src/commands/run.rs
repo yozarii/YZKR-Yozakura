@@ -102,6 +102,10 @@ pub(super) fn run_plan(ctx: &Ctx, plan: Plan, act: Act) -> KResult<bool> {
 /// Whether to run the plan. Prints it when it is shown.
 fn confirm(ctx: &Ctx, plan: &Plan, act: Act) -> KResult<bool> {
     if plan.is_empty() {
+        // What kept something out of the plan still matters (a download from another vendor, a held-back package).
+        for w in &plan.warnings {
+            say(ctx, &format!("warning: {w}"));
+        }
         say(ctx, "nothing to do");
         return Ok(false);
     }
@@ -276,6 +280,7 @@ fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KRe
             done.push(Done::Removed(name.clone()));
         }
         Action::HandOver { name, token } => hand_over(ctx, m, name, token, done)?,
+        Action::Restart { apps } => super::restart::perform(ctx, apps)?,
         Action::Quit { browser } => addons::quit(ctx, browser)?,
         Action::RemoveAddon {
             source,

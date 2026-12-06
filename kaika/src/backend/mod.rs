@@ -46,6 +46,11 @@ pub trait Backend: Sync {
     fn outdated(&self, _r: &dyn Runner) -> Vec<Pkg> {
         Vec::new()
     }
+    /// Whether `outdated` really asks the tool (an empty answer then means there is nothing to upgrade, where
+    /// otherwise it only means this backend cannot tell).
+    fn reports_outdated(&self) -> bool {
+        false
+    }
     /// One line saying what the package is, fetched only when a decision needs it.
     fn describe(&self, _r: &dyn Runner, _reference: &str) -> String {
         String::new()

@@ -215,6 +215,9 @@ esac"#,
         self.stub("open", 0, Match::Any);
         // Never ask the real process list: no browser is open unless a test says so.
         self.stub("pgrep", 1, Match::Any);
+        // Nor the real list of running apps: `restart` would quit them.
+        self.stub("lsappinfo", 0, Match::Any);
+        self.stub("ps", 0, Match::Any);
         self.good_signature("ABCDE12345");
         self.reply(Sandbox::PROBE, "");
         self

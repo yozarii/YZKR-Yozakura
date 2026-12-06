@@ -29,6 +29,10 @@ pub enum Action {
         entry: Box<Entry>,
         how: String,
     },
+    /// Quit these running apps and open them again.
+    Restart {
+        apps: Vec<crate::commands::Running>,
+    },
     /// Let Homebrew take over an adopted app and upgrade it; the app is left as it is if Homebrew cannot.
     HandOver {
         name: String,
@@ -117,6 +121,13 @@ impl Action {
             Action::AddExternal { name, file } => format!(
                 "write {}, so that Chrome installs {name} from the Web Store",
                 file.display()
+            ),
+            Action::Restart { apps } => format!(
+                "quit and open again: {}",
+                apps.iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             Action::HandOver { name, token } => {
                 format!(

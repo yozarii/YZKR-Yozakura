@@ -94,7 +94,11 @@ fn follow_disk(ctx: &Ctx, m: &mut Manifest) -> KResult {
     let changed: Vec<Entry> = m
         .packages
         .iter()
-        .filter(|e| e.source == "direct" && e.path.ends_with(".app") && Path::new(&e.path).exists())
+        .filter(|e| {
+            (e.source == "direct" || e.source == "system")
+                && e.path.ends_with(".app")
+                && Path::new(&e.path).exists()
+        })
         .filter_map(|e| {
             let version = info(ctx.r, &e.path, "CFBundleShortVersionString");
             (!version.is_empty() && version != e.version).then(|| Entry {

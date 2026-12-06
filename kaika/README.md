@@ -12,6 +12,7 @@ kaika install https://vendor.com/app  # an app no database knows: kaika scans th
 kaika install rectangle -n             # print the plan only
 kaika install ghost -y                 # no prompt (needed when there is no terminal)
 kaika upgrade --all                    # every backend, plus vendor-site apps via their release feeds
+kaika restart --all                    # quit and reopen every running app (not the terminal it runs in)
 kaika uninstall zen --zap              # also remove support files, caches and preferences
 kaika list | search | info | update | outdated | doctor | cleanup | config
 kaika --version                        # doctor prints the version too
