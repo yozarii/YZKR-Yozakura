@@ -134,7 +134,15 @@ pub(super) fn upgrade(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
             plan_one(ctx, &mut plan, n, act)?;
         }
     }
-    run_plan(ctx, plan, act)?;
+    // Updates replace whole apps, so what was added to one is noted before and put back after, failed steps or not.
+    if !act.dry_run {
+        super::additions::keep_up(ctx);
+    }
+    let ran = run_plan(ctx, plan, act);
+    if !act.dry_run {
+        super::additions::keep_up(ctx);
+    }
+    ran?;
     Ok(())
 }
 
@@ -143,17 +151,12 @@ fn plan_everything(ctx: &Ctx, plan: &mut Plan, act: Act) -> KResult {
     let m = Manifest::load(&ctx.dirs)?;
     let rules = Rules::load(&ctx.dirs)?;
     let rows = live_rows(ctx)?;
-    let held = |source: &str| -> Vec<&str> {
-        rows.iter()
-            .filter(|r| r.source == source && rules.held(&r.source, &r.name))
-            .map(|r| r.name.as_str())
-            .collect()
-    };
+    let mut brew_casks = vec![];
     if ctx.r.exists("brew") {
-        let mut casks = (Brew { cask: true }).outdated(ctx.r);
-        casks.retain(|p| !rules.held("cask", &p.name));
-        if !casks.is_empty() {
-            let named: Vec<String> = casks
+        brew_casks = (Brew { cask: true }).outdated(ctx.r);
+        brew_casks.retain(|p| !rules.held("cask", &p.name));
+        if !brew_casks.is_empty() {
+            let named: Vec<String> = brew_casks
                 .iter()
                 .map(|p| {
                     let now = rows
@@ -174,31 +177,90 @@ fn plan_everything(ctx: &Ctx, plan: &mut Plan, act: Act) -> KResult {
         if b.upgrade_argv(None).is_empty() {
             continue;
         }
-        let kept = held(b.id());
-        // A bulk upgrade would take the held ones along, so the others are named one by one.
-        let wanted: Vec<Option<String>> = if kept.is_empty() {
-            vec![None]
-        } else {
-            let outdated = b.outdated(ctx.r);
-            if outdated.is_empty() {
+        let held_rows: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.source == b.id() && rules.held(&r.source, &r.name))
+            .map(|r| r.name.as_str())
+            .collect();
+        if !b.reports_outdated() {
+            // It cannot say what is outdated: ask for everything, unless something is held back.
+            if held_rows.is_empty() {
+                plan.actions.push(Action::Cmd {
+                    argv: b.upgrade_argv(None),
+                    admin: b.needs_admin(),
+                });
+            } else {
                 plan.warnings.push(format!(
                     "{}: nothing is upgraded in bulk while {} is held back",
                     b.id(),
-                    kept.join(", ")
+                    held_rows.join(", ")
                 ));
             }
-            outdated
-                .into_iter()
-                .filter(|p| !rules.held(b.id(), &p.name))
-                .map(|p| Some(p.reference))
-                .collect()
-        };
-        for reference in wanted {
+            continue;
+        }
+        let (held_back, wanted): (Vec<_>, Vec<_>) = b
+            .outdated(ctx.r)
+            .into_iter()
+            .partition(|p| rules.held(b.id(), &p.name));
+        if !held_back.is_empty() {
+            plan.warnings.push(format!(
+                "{}: {} stays as it is (held back)",
+                b.id(),
+                held_back
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        // Nothing outdated: no command, so no administrator prompt and no noise from a backend with nothing to do.
+        if wanted.is_empty() {
+            continue;
+        }
+        // A bulk upgrade would take the held ones along, so then the others are named one by one.
+        if held_rows.is_empty() {
             plan.actions.push(Action::Cmd {
-                argv: b.upgrade_argv(reference.as_deref()),
+                argv: b.upgrade_argv(None),
                 admin: b.needs_admin(),
             });
+        } else {
+            for p in wanted {
+                plan.actions.push(Action::Cmd {
+                    argv: b.upgrade_argv(Some(&p.reference)),
+                    admin: b.needs_admin(),
+                });
+            }
         }
+    }
+    // Homebrew's record can run ahead of the disk (an upgrade that was interrupted, or an app that was put back by
+    // hand): `brew upgrade` then sees nothing to do, and only a reinstall brings the app up to what it records.
+    let (mut seen, mut ignored) = (vec![], vec![]);
+    super::check::apps(ctx, &rows, &mut seen, &mut ignored)?;
+    for u in seen.iter().filter(|u| u.note.is_empty()) {
+        let Some(token) = u.package.strip_prefix("cask:") else {
+            continue;
+        };
+        if rules.held("cask", token) || brew_casks.iter().any(|p| p.name == token) {
+            continue;
+        }
+        plan.warnings.push(format!(
+            "{token}: the app is {} but Homebrew has {} recorded, so it is reinstalled; Homebrew quits it if it is running",
+            u.current, u.latest
+        ));
+        plan.actions.push(Action::Cmd {
+            argv: argv(&["brew", "reinstall", "--cask", token]),
+            admin: false,
+        });
+    }
+    // Rust toolchains are upgraded by rustup itself.
+    let mut toolchains = vec![];
+    super::check::rust(ctx, &mut toolchains);
+    toolchains.retain(|u| rules.offers(&u.package));
+    if !toolchains.is_empty() {
+        plan.actions.push(Action::Cmd {
+            argv: argv(&["rustup", "update"]),
+            admin: false,
+        });
     }
     for e in m
         .packages

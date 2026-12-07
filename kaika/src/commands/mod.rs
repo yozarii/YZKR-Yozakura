@@ -6,6 +6,7 @@
 //!
 //! | module | commands |
 //! |---|---|
+//! | `additions` | files added to apps, kept across updates |
 //! | `adopt` | `adopt`: taking in what was installed without kaika; forgetting what is gone |
 //! | `check` | what is out there: casks, vendor releases, the App Store and Rust toolchains against what is on disk |
 //! | `holds` | `hide`, `pin`, `block` and their opposites |
@@ -13,6 +14,7 @@
 //! | `status`, `saved`, `refresh` | `status`; the results the background job keeps ready, and the job itself |
 //! | `install` | `install`: resolving a name or URL to a backend or a vendor download |
 //! | `uninstall`, `upgrade` | `uninstall`, `upgrade`, `update` |
+//! | `restart` | `restart`: quit running apps politely and open them again |
 //! | `query` | `search`, `info`; `rows` (what is installed) backs `list` and the others |
 //! | `outdated` | `outdated`, and its `--notify` daily check |
 //! | `schedule` | `schedule`: the launchd job that runs that check |
@@ -20,6 +22,7 @@
 //! | `setup` | `setup`: missing tools, Python, the Gemini key; runs by itself on a Mac without Homebrew |
 //! | `run` | the plan: confirm it, then carry it out |
 
+mod additions;
 mod addons;
 mod adopt;
 mod check;
@@ -32,6 +35,8 @@ mod news;
 mod outdated;
 mod query;
 mod refresh;
+mod restart;
+pub use restart::Running;
 mod rows;
 mod run;
 mod saved;
@@ -153,7 +158,7 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
         Cmd::Install { .. } | Cmd::Setup { .. } | Cmd::Doctor | Cmd::Config { .. } => {
             (false, false)
         }
-        Cmd::Schedule { .. } | Cmd::Refresh => (false, false),
+        Cmd::Schedule { .. } | Cmd::Refresh | Cmd::Restart { .. } => (false, false),
         Cmd::Hide { names } | Cmd::Pin { names } | Cmd::Block { names } => {
             (false, !names.is_empty())
         }
@@ -199,6 +204,7 @@ fn run(ctx: &Ctx, cmd: Cmd, from_saved: bool, scanned: Option<rows::Scan>) -> KR
         }
         Cmd::Uninstall { names, zap, act } => uninstall::uninstall(ctx, &names, zap, act),
         Cmd::Upgrade { names, all, act } => upgrade::upgrade(ctx, &names, all, act),
+        Cmd::Restart { names, all, act } => restart::restart(ctx, &names, all, act),
         Cmd::Adopt { names, all, act } => adopt::command(ctx, &names, all, act),
         Cmd::Update => upgrade::update(ctx),
         Cmd::Hide { names } => holds::add(ctx, Hold::Hide, &names),

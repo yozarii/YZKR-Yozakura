@@ -140,6 +140,9 @@ impl Backend for Brew {
         parse_desc(&out(r, &["brew", "desc", kind, reference]))
     }
 
+    fn reports_outdated(&self) -> bool {
+        true
+    }
     fn outdated(&self, r: &dyn Runner) -> Vec<Pkg> {
         let mut a = vec![
             "brew",

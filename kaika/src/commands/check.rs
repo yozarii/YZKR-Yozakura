@@ -19,7 +19,6 @@ const NOT_IN_BREW_YET: &str = "Homebrew does not have it yet";
 const UPDATES_ITSELF: &str = "updates itself when opened";
 const NOT_BY_KAIKA: &str = "kaika cannot install this one yet";
 const APP_STORE: &str = "update it in the App Store";
-const RUSTUP: &str = "`rustup update` installs it";
 
 /// What Homebrew knows about one cask.
 struct Cask {
@@ -137,7 +136,7 @@ fn latest(r: &dyn Runner, cask: &Cask) -> String {
 }
 
 /// Every application bundle in the folders kaika looks at.
-fn bundles(ctx: &Ctx) -> Vec<PathBuf> {
+pub(super) fn bundles(ctx: &Ctx) -> Vec<PathBuf> {
     app_folders(ctx)
         .iter()
         .flat_map(|d| std::fs::read_dir(d).into_iter().flatten())
@@ -596,7 +595,7 @@ pub(super) fn rust(ctx: &Ctx, updates: &mut Vec<Update>) {
             current: from,
             latest: to,
             recorded: String::new(),
-            note: RUSTUP.into(),
+            note: String::new(),
         });
     }
 }

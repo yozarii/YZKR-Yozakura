@@ -85,6 +85,9 @@ impl Backend for Npm {
         }
         a
     }
+    fn reports_outdated(&self) -> bool {
+        true
+    }
     fn outdated(&self, r: &dyn Runner) -> Vec<Pkg> {
         parse_outdated(&out(r, &["npm", "outdated", "-g", "--json"]))
     }

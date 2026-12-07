@@ -23,6 +23,18 @@ Mac, whatever carries it.
 - **`upgrade --all` goes on.** Self-updating apps are no longer handed to Homebrew, an app Homebrew cannot take over is
   left as it is, and one failed step no longer stops the others.
 
+- **`upgrade --all` only runs what has something to do.** A backend with nothing outdated adds no step (and no
+  administrator prompt), a held-back package is named in a warning, and a cask that Homebrew records ahead of the app on
+  disk (an interrupted upgrade) is reinstalled, since `brew upgrade` sees nothing to do there.
+
+- **`kaika restart --all`** quits every running app as its Quit menu would, then opens them again in the background.
+  The terminal kaika runs in (and any other app it runs inside) stays; an app that asks to save stays open too.
+
+- **Files added to an app survive its updates.** What a mod loader (such as Sine in Zen) puts inside an app is kept
+  and put back after `upgrade`, or by the background job when the app updated itself.
+
+- **A download URL names its app**, not the storage host it is served from.
+
 - **Browser extensions can be installed** into Zen and Firefox from Mozilla's store (checksum verified) and into Chrome
   from the Web Store, by name or store address.
 

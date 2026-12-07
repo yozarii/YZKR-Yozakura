@@ -67,6 +67,9 @@ impl Backend for Mas {
         }
         a
     }
+    fn reports_outdated(&self) -> bool {
+        true
+    }
     fn outdated(&self, r: &dyn Runner) -> Vec<Pkg> {
         // `id  Name  (old -> new)`
         out(r, &["mas", "outdated"])

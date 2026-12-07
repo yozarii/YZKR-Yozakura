@@ -337,6 +337,7 @@ fn upgrade_needs_names_or_all() {
 fn an_app_store_upgrade_says_up_front_that_administrator_rights_are_needed() {
     let s = sandbox();
     s.reply("mas list", "497799835  Xcode  (15.0)\n");
+    s.reply("mas outdated", "497799835  Xcode  (15.0 -> 15.1)\n");
     s.cmd()
         .args(["upgrade", "Xcode", "-n"])
         .assert()
@@ -353,9 +354,24 @@ fn an_app_store_upgrade_says_up_front_that_administrator_rights_are_needed() {
         ));
 }
 
+/// Something is outdated in every backend that can say so.
+fn outdated_everywhere(s: &Sandbox) {
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.reply(
+        "brew outdated --cask --verbose --greedy-auto-updates",
+        "zen (1.0) < 1.2\n",
+    );
+    s.reply("mas outdated", "497799835  Xcode  (15.0 -> 15.1)\n");
+    s.reply(
+        "npm outdated -g --json",
+        r#"{"typescript":{"current":"5.4.0","latest":"5.5.0"}}"#,
+    );
+}
+
 #[test]
-fn upgrade_all_asks_every_available_backend() {
+fn upgrade_all_asks_every_backend_that_has_something_to_upgrade() {
     let s = sandbox();
+    outdated_everywhere(&s);
     s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
     let c = s.calls();
     for want in [
@@ -374,6 +390,7 @@ fn a_backend_that_is_not_installed_is_skipped() {
     let s = Sandbox::new();
     s.stub("brew", 0, Match::Exact);
     s.stub("curl", 0, Match::Any); // the connectivity probe must not reach the real network
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
     s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
     assert!(!s.calls().contains("npm") && s.calls().contains("brew upgrade"));
 }
@@ -3909,6 +3926,7 @@ fn an_app_homebrew_cannot_take_over_is_left_and_the_upgrade_goes_on() {
 #[test]
 fn one_failing_step_does_not_stop_upgrade_all() {
     let s = sandbox();
+    outdated_everywhere(&s);
     s.reply_code("brew upgrade --formula", 1);
     s.cmd()
         .args(["upgrade", "--all", "-y"])
@@ -4461,4 +4479,118 @@ fn taking_something_in_does_not_make_it_new() {
     s.cmd().args(["adopt", "Foo", "-y"]).assert().success();
     let status = stdout_of(&s, &["status"]);
     assert!(!status.contains("==> New"), "{status}");
+}
+
+// ---------- restart ----------
+
+const RUNNING: &str = r#" 1) "Ghostty" ASN:0x0-0x3003:
+    bundleID="com.mitchellh.ghostty"
+    bundle path="/Applications/Ghostty.app"
+    pid = 2147483001 token=[sess=1] type="Foreground" flavor=3
+ 2) "Zen" ASN:0x0-0x4004:
+    bundleID="app.zen-browser.zen"
+    bundle path="/Applications/Zen.app"
+    pid = 2147483002 token=[sess=1] type="Foreground" flavor=3
+10) "Mos" ASN:0x0-0x5005:
+    bundleID="com.mos"
+    bundle path="/Applications/Mos.app"
+    pid = 2147483003 token=[sess=1] type="UIElement" flavor=3
+"#;
+
+#[test]
+fn restart_all_quits_and_reopens_every_app_but_the_terminal_it_runs_in() {
+    let s = sandbox();
+    s.custom_stub("lsappinfo", &format!("cat <<'EOF'\n{RUNNING}EOF"));
+    s.cmd()
+        .env("__CFBundleIdentifier", "com.mitchellh.ghostty")
+        .args(["restart", "--all", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("quit and open again: Zen, Mos")
+                .and(predicate::str::contains("kaika runs inside it: Ghostty")),
+        );
+    let c = s.calls();
+    assert!(c.contains("osascript -l JavaScript"), "{c}");
+    assert!(c.contains("open -g /Applications/Zen.app"), "{c}");
+    assert!(c.contains("open -g /Applications/Mos.app"), "{c}");
+    assert!(!c.contains("Ghostty.app"), "{c}");
+}
+
+#[test]
+fn restart_needs_names_or_all_and_does_nothing_for_an_app_that_is_not_running() {
+    let s = sandbox();
+    s.cmd().args(["restart"]).assert().code(2);
+    s.custom_stub("lsappinfo", &format!("cat <<'EOF'\n{RUNNING}EOF"));
+    s.cmd()
+        .args(["restart", "Nope", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("nothing to restart"));
+    assert!(!s.calls().contains("open -g"));
+    s.cmd()
+        .args(["restart", "zen", "-n"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("quit and open again: Zen"));
+}
+
+#[test]
+fn a_cask_that_homebrew_records_ahead_of_the_app_on_disk_is_reinstalled() {
+    let s = sandbox();
+    app_at(&s, "Gemini", "com.google.gemini", "1.0");
+    s.reply("brew list --cask --versions", "google-gemini 2.0\n")
+        .reply(
+            "brew info --cask --json=v2 google-gemini",
+            &format!(
+                r#"{{"casks":[{}]}}"#,
+                cask("google-gemini", "2.0,99", "https://x/g.dmg", "Gemini.app")
+            ),
+        );
+    s.cmd()
+        .args(["upgrade", "--all", "-n"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("run: brew reinstall --cask google-gemini")
+                .and(predicate::str::contains("Homebrew has 2.0 recorded")),
+        );
+}
+
+// ---------- files added to apps ----------
+
+#[test]
+fn files_added_to_an_app_are_put_back_after_an_update_and_forgotten_when_removed() {
+    let s = sandbox();
+    // Like codesign: name whatever is in Resources, since the app shipped with nothing there.
+    s.custom_stub(
+        "codesign",
+        r#"for a; do app="$a"; done
+find "$app/Contents/Resources" -type f 2>/dev/null | sed 's/^/file added: /'"#,
+    );
+    let install = |version: &str| {
+        let _ = std::fs::remove_dir_all(s.apps.join("Zen.app"));
+        app_at(&s, "Zen", "app.zen", version)
+    };
+    let app = install("1.0");
+    let loader = app.join("Contents/Resources/defaults/config.js");
+    std::fs::create_dir_all(loader.parent().unwrap()).unwrap();
+    std::fs::write(&loader, "load").unwrap();
+    s.cmd().arg("refresh").assert().success();
+
+    install("2.0");
+    assert!(!loader.exists());
+    s.cmd()
+        .arg("refresh")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Zen: put back files"));
+    assert_eq!(std::fs::read_to_string(&loader).unwrap(), "load");
+
+    // Taken out while the app stays the same: it is wanted gone, now and after the next update.
+    std::fs::remove_file(&loader).unwrap();
+    s.cmd().arg("refresh").assert().success();
+    install("3.0");
+    s.cmd().arg("refresh").assert().success();
+    assert!(!loader.exists());
 }
