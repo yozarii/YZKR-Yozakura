@@ -8,10 +8,12 @@ on:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
     paths:
       - "kaika/**"
+      - "bin/kaika"
       - ".github/workflows/kaika.yml"
   pull_request:
     paths:
       - "kaika/**"
+      - "bin/kaika"
       - ".github/workflows/kaika.yml"
 
 permissions:
@@ -26,10 +28,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.89.0
+        with:
+          components: rustfmt, clippy
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
       - name: Test (hermetic; opt-in real_model tests are not run)
         run: cargo test --locked
       - name: Release build
         run: cargo build --release --locked
+      - name: Launcher syntax
+        run: sh -n ../bin/kaika
       - name: The binary reports the package version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)

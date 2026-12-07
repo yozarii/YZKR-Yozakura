@@ -1,0 +1,53 @@
+name: terminal
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "terminal/**"
+      - "bin/yzkr-home"
+      - ".github/workflows/terminal.yml"
+  pull_request:
+    paths:
+      - "terminal/**"
+      - "bin/yzkr-home"
+      - ".github/workflows/terminal.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89.0
+        with:
+          components: rustfmt, clippy
+      - name: Format check
+        working-directory: terminal/lines
+        run: cargo fmt --check
+      - name: Clippy
+        working-directory: terminal/lines
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        working-directory: terminal/lines
+        run: cargo test --locked
+      - name: Release build
+        working-directory: terminal/lines
+        run: cargo build --release --locked
+      - name: Shell script syntax
+        run: |
+          for f in \
+            terminal/install \
+            terminal/uninstall \
+            terminal/session.zsh \
+            terminal/setup.zsh \
+            terminal/zsh/.zshrc \
+            terminal/zsh/.zprofile \
+            terminal/zsh/.zshenv; do
+            zsh -n "$f"
+          done
+          for f in bin/kaika bin/yzkr-home; do
+            sh -n "$f"
+          done
