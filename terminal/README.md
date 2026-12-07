@@ -14,27 +14,27 @@ It shows its plan and asks first (`-n` only shows it, `-y` does not ask). It ins
 `.command` files to Ghostty and puts Ghostty in Terminal's place in the Dock. Run it again to update.
 `terminal/uninstall` undoes all of it except installed software. Terminal.app itself stays.
 
-To try a checkout without installing: build the counter with
+To try a checkout without installing: build `yzkr-lines` and `yzkr-header` with
 `cargo build --release --manifest-path terminal/lines/Cargo.toml`, then run `bin/yzkr-home` while no other
 Ghostty is running.
 
 | File | What it does |
 |---|---|
-| `ghostty.conf` | Window size and position, transparency, blur, colors |
+| `ghostty.conf` | Window size and position (centered inside `fuda`'s `1251 × 938` pt Compact frame), transparency, blur, colors |
 | `session.zsh` | Starts one window: asks for the header split, then becomes your shell |
 | `ghostty.js` | The few things asked of Ghostty through its scripting |
-| `lines/` | The Rust programs: `yzkr-lines` passes the shell through and counts its output, `yzkr-header` is the live header |
-| `install`, `uninstall`, `setup.zsh` | Set this up as the everyday terminal, or undo it |
-| `zsh/.zshrc` | Loads your `.zshrc`, then the prompt and closing line |
+| `lines/` | The Rust programs: `yzkr-lines` passes the shell through and counts its output; `yzkr-header` is the event-driven live header |
+| `install`, `uninstall`, `setup.zsh` | Set this up as the everyday terminal, or undo it (including clearing the cache) |
+| `zsh/.zshrc` | Loads your `.zshrc`, emits OSC 7 / OSC 133 shell integration, and draws the prompt and closing line |
 
 ## Using it
 
 - Scrolling, selecting, copying and ⌘K are Ghostty's own.
 - Clicking the header or moving the divider is undone at once.
-- A new Ghostty window or tab gets its own header and shell.
+- A new Ghostty window or tab (`⌘N`, `⌘T`) gets its own header and inherits the current working directory via OSC 7.
 - Ghostty stays running after the last window closes, so the next one opens faster. ⌘Q quits it.
 - ⌘W closes the tab with its header, and `exit` does the same. Nothing asks for confirmation, also not while a command runs.
-- ⌘↑ and ⌘↓ jump between prompts.
+- ⌘↑ and ⌘↓ jump between prompts (via OSC 133 `A`/`B`/`C`/`D`).
 
 ## Not done yet
 
@@ -43,23 +43,28 @@ Ghostty is running.
 
 ## The header
 
-It redraws each second, and at once when the window changes size. It is 11 lines high, 8 in a
-lower window and 2 in a very low one.
+`yzkr-header` runs on a single macOS `kqueue` event loop (monitoring shell exit via `EVFILT_PROC`,
+window resizes via `SIGWINCH`, directory changes via `EVFILT_VNODE`, power source changes via
+`notify_register_file_descriptor`, routing changes via `PF_ROUTE`, and background worker completion).
+Every frame is wrapped in DEC Synchronized Output and emits only lines that changed. It is 11 lines
+high, 8 in a lower window and 2 in a very low one, and adapts its column widths cleanly down to ~110 columns.
 
 | Line | Source | Looked up |
 |---|---|---|
-| time, uptime, `cpu`, `cores`, `memory`, free disk space | read from macOS directly | every second |
-| `down`, `up` | traffic of the Ethernet and Wi-Fi interfaces | every second |
-| `busiest` | your own processes that used the most processor time | every 3 seconds |
-| `claude` | state, title and folder of running Claude Code sessions, from `~/.claude/sessions` | every second |
-| `running` | apps in the Dock, and all processes | every 10 seconds, processes every second |
-| `power` | battery from `pmset -g batt`, then the free disk space | every 30 seconds |
-| `np` | `np whoami`, reduced to a state word; vault items are never read | after each `np` command, and every 2 minutes |
-| `kaika` | how many are outdated or wait to be adopted, which ones, and the installed apps, from `~/.kaika/status.json`, which `kaika schedule on` keeps current | when the file changes |
-| `vpn` | whether the default route is a tunnel (any VPN counts) | every 10 seconds |
+| `cpu`, `cores`, `memory`, `down`, `up` | read from macOS Mach / interface counters directly (smoothed) | every ~333 ms (3 Hz) |
+| time, uptime | system clock and boot time | every second |
+| `busiest`, process count | your own processes that used the most processor time | every 3 seconds |
+| `disk` (on `power` line) | free space on `$HOME` volume | every 15 seconds |
+| `claude` | state, title and folder of running Claude Code sessions, from `~/.claude/sessions` (mtime-cached) | on directory change (`EVFILT_VNODE`), active sessions checked every second |
+| `running` | apps in the Dock (`lsappinfo`), and process count | every 10 seconds (apps), every 3 seconds (processes) |
+| `power` | battery from `pmset -g batt`, then free disk space | on power-source notification (`notify_register_file_descriptor`), 60 s fallback |
+| `np` | `np whoami`, reduced to a state word; vault items are never read | on `np.poke` after each `np` command (`EVFILT_VNODE`), and every 2 minutes |
+| `kaika` | how many are outdated or wait to be adopted, which ones, and the installed apps, from `~/.kaika/status.json`, which `kaika schedule on` keeps current | on directory change (`EVFILT_VNODE`) |
+| `vpn` | whether the default route is a tunnel (any VPN counts) | on routing table change (`PF_ROUTE`), 60 s fallback (10 s if unavailable) |
 
-Values that need another program are looked up on the side and cached in
-`~/Library/Caches/yzkr-terminal`, shared by all windows.
+Values that need another program are looked up on background threads with atomic lock files and
+cached in `~/Library/Caches/yzkr-terminal`, shared across all windows so multiple windows never
+duplicate subprocesses and all windows redraw immediately when any cache file updates.
 
 ## Known limits
 

@@ -1,14 +1,17 @@
 //! The pinned header, a Ghostty split above the shell: a live view of the Mac.
-//! It redraws each second and at once when the window changes size, keeps its
-//! height and never keeps the keyboard.
+//! Driven by macOS `kqueue` for instant state updates, smooth 3 Hz sparklines,
+//! and flicker-free line-diffed rendering. Keeps its height and never keeps the keyboard.
 //!
 //!   yzkr-header SHELL_PID SHELL_TTY [READY_FILE]
 
 mod claude;
+mod events;
 mod status;
 mod sys;
 mod view;
 
+use claude::SessionCache;
+use events::Events;
 use status::{KaikaFile, Kind, Status};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString};
@@ -18,39 +21,20 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SECOND: Duration = Duration::from_secs(1);
-
-/// The write end of the pipe that wakes the loop when the size changes.
-static WAKE: AtomicI32 = AtomicI32::new(-1);
-
-extern "C" fn resized(_: libc::c_int) {
-    // SAFETY: write is allowed in a signal handler; a full pipe is fine to miss.
-    unsafe { libc::write(WAKE.load(Ordering::Relaxed), [0u8].as_ptr().cast(), 1) };
-}
-
-fn watch_size() -> RawFd {
-    let mut ends = [0; 2];
-    // SAFETY: plain calls on a new pipe; the handler only writes to it.
-    unsafe {
-        if libc::pipe(ends.as_mut_ptr()) != 0 {
-            return -1;
-        }
-        for fd in ends {
-            libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
-            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-        }
-        WAKE.store(ends[1], Ordering::Relaxed);
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = resized as extern "C" fn(libc::c_int) as usize;
-        action.sa_flags = libc::SA_RESTART;
-        libc::sigaction(libc::SIGWINCH, &action, std::ptr::null_mut());
-    }
-    ends[0]
-}
+const FAST_TICK: Duration = Duration::from_millis(333);
+const BUSIEST_EVERY: Duration = Duration::from_secs(3);
+const DISK_EVERY: Duration = Duration::from_secs(15);
+const DIR_RETRY_EVERY: Duration = Duration::from_secs(10);
+const REFIT_DEBOUNCE: Duration = Duration::from_millis(300);
+const ROUTE_DEBOUNCE: Duration = Duration::from_millis(150);
+/// Gentle EMA factor for 3 Hz sparkline smoothing (0 < alpha <= 1).
+const EMA_ALPHA: f64 = 0.45;
 
 fn size(fd: RawFd) -> (u16, u16) {
     // SAFETY: TIOCGWINSZ fills a winsize.
@@ -76,6 +60,7 @@ fn quiet_input() {
 struct Ghostty {
     script: PathBuf,
     tty: String,
+    giving_back: Arc<AtomicBool>,
 }
 
 impl Ghostty {
@@ -94,9 +79,22 @@ impl Ghostty {
     }
 
     /// Hands the keyboard back to the shell below, without waiting.
+    /// Guarded so rapid focus events never pile up `osascript` threads.
     fn give_back(&self) {
-        if let Ok(mut child) = self.command("do", Some("goto_split:down")).spawn() {
-            std::thread::spawn(move || child.wait());
+        if self.giving_back.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let flag = self.giving_back.clone();
+        match self.command("do", Some("goto_split:down")).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                    flag.store(false, Ordering::Release);
+                });
+            }
+            Err(_) => {
+                flag.store(false, Ordering::Release);
+            }
         }
     }
 
@@ -140,6 +138,13 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+fn next_second() -> Instant {
+    let past = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_millis());
+    Instant::now() + Duration::from_millis(u64::from(1000 - past.min(999)))
+}
+
 fn clock(now: i64) -> String {
     let mut out = [0u8; 32];
     // SAFETY: localtime_r fills `parts`; strftime writes at most `out.len()`.
@@ -164,116 +169,155 @@ fn push(history: &mut VecDeque<f64>, value: f64) {
     history.push_back(value);
 }
 
-/// The readings that are compared with the ones before.
+fn ema(prev: Option<f64>, raw: f64) -> f64 {
+    match prev {
+        Some(p) => p + EMA_ALPHA * (raw - p),
+        None => raw,
+    }
+}
+
+/// The readings that are compared with the ones before, split across fast (Mach-only)
+/// and slow (process table / disk) cadences.
 struct Sampler {
     host: libc::host_t,
+    mem_total: u64,
+    page_size: u64,
+    timebase_scale: f64,
     home: CString,
-    sessions: PathBuf,
+    sessions: SessionCache,
     boot: i64,
-    at: Instant,
+    fast_at: Instant,
     cores: Vec<sys::Ticks>,
+    smoothed_cores: Vec<f64>,
+    smoothed_cpu: Option<f64>,
     network: HashMap<String, (u32, u32)>,
+    smoothed_down: Option<f64>,
+    smoothed_up: Option<f64>,
+    pids_buf: Vec<i32>,
     times: HashMap<i32, u64>,
     times_at: Instant,
+    disk_at: Instant,
 }
 
 impl Sampler {
     fn new(home: &str) -> Self {
         let host = sys::host();
+        let mem_total = sys::memory_total();
+        let page_size = sys::page_size();
+        let timebase_scale = sys::timebase_scale();
+        let mut pids_buf = Vec::new();
+        sys::fill_pids(&mut pids_buf);
+        let times = sys::process_times(&pids_buf, timebase_scale);
+        let now_inst = Instant::now();
         Sampler {
             host,
+            mem_total,
+            page_size,
+            timebase_scale,
             home: CString::new(home).unwrap_or_default(),
-            sessions: PathBuf::from(home).join(".claude/sessions"),
+            sessions: SessionCache::new(PathBuf::from(home).join(".claude/sessions")),
             boot: sys::boot_time(),
-            at: Instant::now(),
+            fast_at: now_inst,
             cores: sys::cores(host),
+            smoothed_cores: Vec::new(),
+            smoothed_cpu: None,
             network: sys::network(),
-            times: sys::process_times(&sys::pids()),
-            times_at: Instant::now(),
+            smoothed_down: None,
+            smoothed_up: None,
+            pids_buf,
+            times,
+            times_at: now_inst,
+            disk_at: now_inst,
         }
     }
 
-    fn sample(&mut self, data: &mut view::Data) {
-        let seconds = self.at.elapsed().as_secs_f64();
-        self.at = Instant::now();
+    fn seed(&mut self, data: &mut view::Data) {
+        data.sessions = self.sessions.sessions(true, sys::alive);
+        data.memory = (sys::memory_used(self.host, self.page_size), self.mem_total);
+        data.disk_free = sys::disk_free(&self.home);
+        data.processes = self.pids_buf.len();
+        data.uptime = now() - self.boot;
+    }
+
+    /// Cheap Mach-only readings (~333 ms): CPU, per-core load, network, and RAM.
+    fn sample_fast(&mut self, data: &mut view::Data) {
+        let seconds = self.fast_at.elapsed().as_secs_f64().max(0.05);
+        self.fast_at = Instant::now();
 
         let cores = sys::cores(self.host);
-        data.cores = sys::load(&self.cores, &cores);
+        let raw_cores = sys::load(&self.cores, &cores);
         self.cores = cores;
-        let total: f64 = data.cores.iter().sum();
-        push(&mut data.cpu, total / data.cores.len().max(1) as f64);
+        if self.smoothed_cores.len() != raw_cores.len() {
+            self.smoothed_cores = raw_cores;
+        } else {
+            for (s, raw) in self.smoothed_cores.iter_mut().zip(raw_cores) {
+                *s = ema(Some(*s), raw);
+            }
+        }
+        data.cores = self.smoothed_cores.clone();
+        let raw_cpu = data.cores.iter().sum::<f64>() / data.cores.len().max(1) as f64;
+        let cpu = ema(self.smoothed_cpu, raw_cpu);
+        self.smoothed_cpu = Some(cpu);
+        push(&mut data.cpu, cpu);
 
         let network = sys::network();
         let (down, up) = sys::traffic(&self.network, &network);
         self.network = network;
-        push(&mut data.down, down as f64 / seconds.max(0.1));
-        push(&mut data.up, up as f64 / seconds.max(0.1));
+        let down_rate = ema(self.smoothed_down, down as f64 / seconds);
+        let up_rate = ema(self.smoothed_up, up as f64 / seconds);
+        self.smoothed_down = Some(down_rate);
+        self.smoothed_up = Some(up_rate);
+        push(&mut data.down, down_rate);
+        push(&mut data.up, up_rate);
 
-        data.memory = (sys::memory_used(self.host), sys::memory_total());
-        data.disk_free = sys::disk_free(&self.home);
-        let pids = sys::pids();
-        data.processes = pids.len();
-        let since = self.times_at.elapsed();
-        if since >= 3 * SECOND || data.busiest.is_empty() && since >= SECOND {
-            let times = sys::process_times(&pids);
-            data.busiest = sys::busiest(&self.times, &times, since.as_secs_f64(), 3);
+        data.memory = (sys::memory_used(self.host, self.page_size), self.mem_total);
+    }
+
+    /// Slower readings: Claude sessions (1 s / event), top-CPU processes (3 s), disk free (15 s).
+    fn sample_slow(&mut self, data: &mut view::Data, force_claude_scan: bool) {
+        let since_times = self.times_at.elapsed();
+        if since_times >= BUSIEST_EVERY || (data.busiest.is_empty() && since_times >= SECOND) {
+            sys::fill_pids(&mut self.pids_buf);
+            data.processes = self.pids_buf.len();
+            let times = sys::process_times(&self.pids_buf, self.timebase_scale);
+            data.busiest = sys::busiest(&self.times, &times, since_times.as_secs_f64(), 3);
             self.times = times;
             self.times_at = Instant::now();
         }
-        data.sessions = claude::sessions(&self.sessions, sys::alive);
-        data.uptime = now() - self.boot;
+        if self.disk_at.elapsed() >= DISK_EVERY {
+            data.disk_free = sys::disk_free(&self.home);
+            self.disk_at = Instant::now();
+        }
+        data.sessions = self.sessions.sessions(force_claude_scan, sys::alive);
+    }
+
+    fn refresh_claude(&mut self, data: &mut view::Data, force_scan: bool) {
+        data.sessions = self.sessions.sessions(force_scan, sys::alive);
     }
 }
 
-/// The latest looked-up values and the time.
-fn update(data: &mut view::Data, status: &Status, kaika: &mut KaikaFile) {
+fn update_clock(data: &mut view::Data, boot: i64) {
     data.now = now();
     data.clock = clock(data.now);
     data.phase = data.now as u64;
+    data.uptime = data.now - boot;
+}
+
+fn update_status(data: &mut view::Data, status: &mut Status) {
     data.np = status.value(Kind::Np);
-    data.kaika = kaika.read();
     data.vpn = status.value(Kind::Vpn);
     data.apps = status.value(Kind::Apps);
     data.power = status.value(Kind::Power);
 }
 
-fn draw(data: &view::Data) {
+fn draw(screen: &mut view::Screen, data: &view::Data) {
     let (rows, cols) = size(0);
-    let mut out = std::io::stdout().lock();
-    let _ = out
-        .write_all(view::frame(data, rows, cols).as_bytes())
-        .and_then(|()| out.flush());
-}
-
-/// Waits for typing, a focus report or a new size.
-fn wait(wake: RawFd, limit: Duration) -> (bool, bool) {
-    let ready = |fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let mut fds = [ready(0), ready(wake)];
-    let mut buffer = [0u8; 256];
-    let (mut focused, mut resized) = (false, false);
-    // SAFETY: two valid entries, and reads into a buffer of the given length.
-    unsafe {
-        if libc::poll(fds.as_mut_ptr(), 2, limit.as_millis() as i32 + 1) <= 0 {
-            return (false, false);
-        }
-        if fds[0].revents != 0 {
-            let n = libc::read(0, buffer.as_mut_ptr().cast(), buffer.len());
-            if n <= 0 {
-                // The terminal is gone.
-                std::process::exit(0);
-            }
-            focused = buffer[..n as usize].windows(3).any(|w| w == b"\x1b[I");
-        }
-        if fds[1].revents != 0 {
-            while libc::read(wake, buffer.as_mut_ptr().cast(), buffer.len()) > 0 {}
-            resized = true;
-        }
+    let diff = screen.draw(data, rows, cols);
+    if diff.is_empty() {
+        return;
     }
-    (focused, resized)
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(diff.as_bytes()).and_then(|()| out.flush());
 }
 
 fn main() {
@@ -306,10 +350,12 @@ fn main() {
         || PathBuf::from(&home).join("Library/Caches/yzkr-terminal"),
         PathBuf::from,
     );
-    let status = Status::new(cache);
+    let _ = std::fs::create_dir_all(&cache);
     let kaika_home =
         var("KAIKA_HOME").map_or_else(|| PathBuf::from(&home).join(".kaika"), PathBuf::from);
+    let sessions_dir = PathBuf::from(&home).join(".claude/sessions");
     let mut kaika = KaikaFile::new(kaika_home.join("status.json"));
+
     // SAFETY: ttyname returns a string that is copied at once.
     let own_tty = unsafe {
         let name = libc::ttyname(0);
@@ -322,6 +368,7 @@ fn main() {
     let ghostty = Ghostty {
         script: terminal.join("ghostty.js"),
         tty: own_tty,
+        giving_back: Arc::default(),
     };
     // Open without taking it over: it only tells the shell's height.
     let shell = OpenOptions::new()
@@ -330,10 +377,24 @@ fn main() {
         .open(shell_tty)
         .ok();
 
-    let wake = watch_size();
+    let mut events = match Events::new(shell_pid, true, kaika_home, sessions_dir, cache.clone()) {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("yzkr-header: kqueue setup failed: {err}");
+            std::process::exit(1);
+        }
+    };
+    let mut status = Status::new(
+        cache,
+        Some(events.worker_wake_fd()),
+        events.has_route_events(),
+        events.has_power_events(),
+    );
+
     quiet_input();
     // 1004 reports when the header gets focus.
     print!("\x1b[?1004h");
+    let mut screen = view::Screen::default();
     let mut data = view::Data {
         system: format!(
             "macOS {} · zsh · {}",
@@ -348,13 +409,11 @@ fn main() {
     };
     let mut sampler = Sampler::new(&home);
     status.refresh();
-    data.sessions = claude::sessions(&sampler.sessions, sys::alive);
-    data.memory = (sys::memory_used(sampler.host), sys::memory_total());
-    data.disk_free = sys::disk_free(&sampler.home);
-    data.processes = sys::pids().len();
-    data.uptime = now() - sampler.boot;
-    update(&mut data, &status, &mut kaika);
-    draw(&data);
+    sampler.seed(&mut data);
+    update_clock(&mut data, sampler.boot);
+    update_status(&mut data, &mut status);
+    data.kaika = kaika.read();
+    draw(&mut screen, &data);
 
     // session.zsh sizes the split; wait until it is done.
     if let Some(ready) = args.get(2).map(PathBuf::from) {
@@ -367,41 +426,105 @@ fn main() {
         let _ = std::fs::remove_file(ready);
     }
     ghostty.fit(shell.as_ref());
-    let mut settled = size(0).0;
-    draw(&data);
+    draw(&mut screen, &data);
 
-    // The first reading comes early so the graphs start moving at once.
-    let mut tick = Instant::now() + Duration::from_millis(250);
+    // First fast reading comes early so sparklines start moving right away.
+    let mut fast_tick = Instant::now() + Duration::from_millis(200);
+    let mut sec_tick = next_second();
+    let mut dir_retry = Instant::now() + DIR_RETRY_EVERY;
     let mut refit: Option<Instant> = None;
-    while sys::alive(shell_pid) {
-        if Instant::now() >= tick {
-            // Ticks follow the clock's seconds.
-            let past = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.subsec_millis());
-            tick = Instant::now() + Duration::from_millis(u64::from(1000 - past.min(999)));
-            sampler.sample(&mut data);
-            status.refresh();
-            update(&mut data, &status, &mut kaika);
-            draw(&data);
+    let mut vpn_debounce: Option<Instant> = None;
+
+    while !events.shell_exited() {
+        let now_inst = Instant::now();
+        let mut dirty = false;
+
+        if now_inst >= fast_tick {
+            sampler.sample_fast(&mut data);
+            fast_tick = Instant::now() + FAST_TICK;
+            dirty = true;
         }
-        let until = refit.map_or(tick, |r| r.min(tick));
-        let (focused, resized) = wait(wake, until.saturating_duration_since(Instant::now()));
-        if focused {
+        if now_inst >= sec_tick {
+            if !sys::alive(shell_pid) {
+                break;
+            }
+            update_clock(&mut data, sampler.boot);
+            sampler.sample_slow(&mut data, false);
+            status.refresh();
+            update_status(&mut data, &mut status);
+            data.kaika = kaika.read();
+            sec_tick = next_second();
+            dirty = true;
+        }
+        if now_inst >= dir_retry {
+            events.ensure_dirs();
+            dir_retry = Instant::now() + DIR_RETRY_EVERY;
+        }
+        if vpn_debounce.is_some_and(|t| now_inst >= t) {
+            vpn_debounce = None;
+            status.trigger(Kind::Vpn);
+        }
+        if refit.is_some_and(|t| now_inst >= t) {
+            refit = None;
+            let have = size(0).0;
+            let shell_rows = shell
+                .as_ref()
+                .map_or(u16::MAX / 2, |f| size(f.as_raw_fd()).0);
+            if have != Ghostty::wanted(have, shell_rows) {
+                ghostty.fit(shell.as_ref());
+                dirty = true;
+            }
+        }
+        if dirty {
+            draw(&mut screen, &data);
+        }
+
+        let mut until = fast_tick.min(sec_tick).min(dir_retry);
+        if let Some(t) = refit {
+            until = until.min(t);
+        }
+        if let Some(t) = vpn_debounce {
+            until = until.min(t);
+        }
+
+        let batch = events.wait(until.saturating_duration_since(Instant::now()));
+        if batch.exit {
+            break;
+        }
+        if batch.focused {
             ghostty.give_back();
         }
-        if resized {
-            draw(&data);
+        let mut immediate_redraw = false;
+        if batch.resized {
+            immediate_redraw = true;
             // A moved divider or resized window: act once it has stopped changing.
-            refit = Some(Instant::now() + Duration::from_millis(300));
+            refit = Some(Instant::now() + REFIT_DEBOUNCE);
         }
-        if refit.is_some_and(|r| Instant::now() >= r) {
-            refit = None;
-            if size(0).0 != settled {
-                ghostty.fit(shell.as_ref());
-                settled = size(0).0;
-                draw(&data);
-            }
+        if batch.kaika_changed {
+            data.kaika = kaika.read();
+            immediate_redraw = true;
+        }
+        if batch.claude_changed {
+            sampler.refresh_claude(&mut data, true);
+            immediate_redraw = true;
+        }
+        if batch.cache_changed {
+            status.refresh();
+            update_status(&mut data, &mut status);
+            immediate_redraw = true;
+        }
+        if batch.worker_done {
+            update_status(&mut data, &mut status);
+            immediate_redraw = true;
+        }
+        if batch.power_changed {
+            status.trigger(Kind::Power);
+        }
+        if batch.route_changed {
+            vpn_debounce = Some(Instant::now() + ROUTE_DEBOUNCE);
+        }
+        if immediate_redraw {
+            draw(&mut screen, &data);
         }
     }
     // The shell is gone. Ghostty would keep this split open, so ask for it to close.

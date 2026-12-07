@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::mem;
+use std::sync::OnceLock;
 
 /// Busy and total ticks of one core since boot.
 #[derive(Clone, Copy)]
@@ -98,7 +99,27 @@ pub fn macos_version() -> String {
 }
 
 pub fn memory_total() -> u64 {
-    sysctl::<u64>(c"hw.memsize").unwrap_or(0)
+    static TOTAL: OnceLock<u64> = OnceLock::new();
+    *TOTAL.get_or_init(|| sysctl::<u64>(c"hw.memsize").unwrap_or(0))
+}
+
+pub fn page_size() -> u64 {
+    static PAGE_SIZE: OnceLock<u64> = OnceLock::new();
+    *PAGE_SIZE.get_or_init(|| {
+        // SAFETY: constant system query.
+        let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        size.max(0) as u64
+    })
+}
+
+pub fn timebase_scale() -> f64 {
+    static SCALE: OnceLock<f64> = OnceLock::new();
+    *SCALE.get_or_init(|| {
+        let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: fills the two integers.
+        unsafe { libc::mach_timebase_info(&mut base) };
+        f64::from(base.numer) / f64::from(base.denom.max(1))
+    })
 }
 
 /// Seconds since 1970 at which the Mac started.
@@ -107,7 +128,7 @@ pub fn boot_time() -> i64 {
 }
 
 /// Memory in use as Activity Monitor counts it: app, wired and compressed.
-pub fn memory_used(host: libc::host_t) -> u64 {
+pub fn memory_used(host: libc::host_t, page_size: u64) -> u64 {
     // SAFETY: the structure is plain integers and `count` is its size in them.
     unsafe {
         let mut vm: libc::vm_statistics64 = mem::zeroed();
@@ -120,7 +141,7 @@ pub fn memory_used(host: libc::host_t) -> u64 {
         let pages = u64::from(vm.internal_page_count.saturating_sub(vm.purgeable_count))
             + u64::from(vm.wire_count)
             + u64::from(vm.compressor_page_count);
-        pages * libc::sysconf(libc::_SC_PAGESIZE) as u64
+        pages * page_size
     }
 }
 
@@ -170,25 +191,29 @@ pub fn traffic(
         })
 }
 
-pub fn pids() -> Vec<i32> {
-    let mut pids = vec![0i32; 16384];
+/// Fills `buf` with all current PIDs, reusing its allocation across ticks.
+pub fn fill_pids(buf: &mut Vec<i32>) {
+    const MAX_PIDS: usize = 16384;
+    buf.resize(MAX_PIDS, 0);
     // SAFETY: the size passed is the size of the buffer in bytes.
     let count = unsafe {
         libc::proc_listallpids(
-            pids.as_mut_ptr().cast(),
-            (pids.len() * mem::size_of::<i32>()) as i32,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * mem::size_of::<i32>()) as i32,
         )
     };
-    pids.truncate(count.max(0) as usize);
-    pids
+    buf.truncate(count.max(0) as usize);
+}
+
+#[cfg(test)]
+pub fn pids() -> Vec<i32> {
+    let mut buf = Vec::new();
+    fill_pids(&mut buf);
+    buf
 }
 
 /// Processor time each process of yours has used so far, in nanoseconds.
-pub fn process_times(pids: &[i32]) -> HashMap<i32, u64> {
-    let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
-    // SAFETY: fills the two integers.
-    unsafe { libc::mach_timebase_info(&mut base) };
-    let scale = f64::from(base.numer) / f64::from(base.denom.max(1));
+pub fn process_times(pids: &[i32], scale: f64) -> HashMap<i32, u64> {
     pids.iter()
         .filter_map(|&pid| {
             // SAFETY: V2 asks for exactly this structure. Others' processes fail.
@@ -226,8 +251,11 @@ pub fn busiest(
         .collect();
     used.sort_by_key(|(_, nanos)| std::cmp::Reverse(*nanos));
     used.into_iter()
+        .filter_map(|(pid, nanos)| {
+            let name = process_name(pid);
+            (!name.is_empty()).then_some((name, nanos as f64 / (seconds * 1e9)))
+        })
         .take(count)
-        .map(|(pid, nanos)| (process_name(pid), nanos as f64 / (seconds * 1e9)))
         .collect()
 }
 
@@ -255,8 +283,9 @@ mod tests {
     #[test]
     fn reads_this_mac() {
         let host = host();
+        let ps = page_size();
         assert!(!cores(host).is_empty());
-        assert!(memory_used(host) > 0 && memory_used(host) < memory_total());
+        assert!(memory_used(host, ps) > 0 && memory_used(host, ps) < memory_total());
         assert!(boot_time() > 0);
         assert!(!macos_version().is_empty());
         assert!(pids().contains(&(std::process::id() as i32)));
@@ -266,17 +295,25 @@ mod tests {
     #[test]
     fn process_time_is_in_nanoseconds() {
         let me = [std::process::id() as i32];
-        let (before, start) = (process_times(&me), std::time::Instant::now());
+        let scale = timebase_scale();
+        let (before, start) = (process_times(&me, scale), std::time::Instant::now());
         while start.elapsed().as_millis() < 200 {
             std::hint::spin_loop();
         }
         let top = busiest(
             &before,
-            &process_times(&me),
+            &process_times(&me, scale),
             start.elapsed().as_secs_f64(),
             1,
         );
         assert!(top[0].1 > 0.5 && top[0].1 < 8.0, "{}", top[0].1);
+    }
+
+    #[test]
+    fn busiest_skips_exited_unnamed_pids() {
+        let before = HashMap::from([(999_999, 100)]);
+        let after = HashMap::from([(999_999, 1_000_000_100)]);
+        assert!(busiest(&before, &after, 1.0, 3).is_empty());
     }
 
     #[test]

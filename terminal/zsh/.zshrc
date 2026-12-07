@@ -1,7 +1,10 @@
 # Your own .zshrc, then the home prompt and the closing line.
 ZDOTDIR=$YZKR_USER_ZDOTDIR
-HISTFILE=$ZDOTDIR/.zsh_history
+: ${HISTFILE:=$ZDOTDIR/.zsh_history}
 [[ -r $ZDOTDIR/.zshrc ]] && source $ZDOTDIR/.zshrc
+
+typeset -U path
+[[ -d /opt/homebrew/opt/rustup/bin ]] && path+=(/opt/homebrew/opt/rustup/bin)
 
 zmodload zsh/datetime
 setopt prompt_subst
@@ -10,6 +13,26 @@ unsetopt prompt_sp
 # yzkr-lines counts the output between these two markers and answers on a pipe.
 # Programs started from here are not told about it.
 [[ -n $YZKR_LINES_FD ]] && typeset +x YZKR_LINES_FD
+
+# Tells Ghostty the current directory (OSC 7) so ⌘T and ⌘N inherit it even with
+# shell-integration = none. Pure zsh (no forks), percent-encoding unsafe bytes.
+_yzkr_osc7() {
+  local p=$PWD out= hex
+  if [[ $p != *[^a-zA-Z0-9/._~-]* ]]; then
+    printf '\e]7;file://%s%s\a' "$HOST" "$p"
+    return
+  fi
+  local LC_ALL=C c
+  local -i i
+  for (( i = 1; i <= $#p; i++ )); do
+    c=$p[i]
+    case $c in
+      ([a-zA-Z0-9/._~-]) out+=$c ;;
+      (*) printf -v hex '%%%02X' "'$c"; out+=$hex ;;
+    esac
+  done
+  printf '\e]7;file://%s%s\a' "$HOST" "$out"
+}
 
 _yzkr_preexec() {
   _yzkr_start=$EPOCHREALTIME
@@ -35,9 +58,14 @@ _yzkr_close() {
   local code=$1 took lines= word=done color='#ffe680' note=
   local -F secs=$(( EPOCHREALTIME - _yzkr_start ))
   local -i ms='secs * 1000 + 0.5'
-  if (( ms < 1000 )); then took=${ms}ms
-  elif (( secs < 60 )); then took=$(printf '%.1fs' $secs)
-  else took="$(( int(secs) / 60 ))m $(( int(secs) % 60 ))s"; fi
+  if (( ms < 1000 )); then
+    took=${ms}ms
+  elif (( secs < 60 )); then
+    printf -v took '%.1fs' $secs
+  else
+    local -i s=secs
+    took="$(( s / 60 ))m $(( s % 60 ))s"
+  fi
   if _yzkr_count; then
     # `clear` gets no closing line.
     (( reply[4] )) && return 1
@@ -67,6 +95,8 @@ _yzkr_git() {
 _yzkr_status() { _yzkr_exit=$? }
 _yzkr_precmd() {
   if [[ -n $_yzkr_start ]]; then
+    # 133;D: command finished with exit code, completing the OSC 133 cycle.
+    printf '\e]133;D;%d\a' "$_yzkr_exit"
     _yzkr_close $_yzkr_exit && print
     _yzkr_start=
     # np may have signed in, locked or unlocked: have the header look again.
@@ -75,6 +105,7 @@ _yzkr_precmd() {
       [[ -d $cache ]] && : >| $cache/np.poke
     fi
   fi
+  _yzkr_osc7
   _yzkr_git
   # The path with ~ for home, ending in a slash.
   _yzkr_dir=${(%):-%~}
@@ -88,3 +119,4 @@ _yzkr_precmd() {
 
 precmd_functions=(_yzkr_status $precmd_functions _yzkr_precmd)
 preexec_functions+=(_yzkr_preexec)
+chpwd_functions+=(_yzkr_osc7)

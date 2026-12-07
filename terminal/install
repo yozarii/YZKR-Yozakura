@@ -22,13 +22,19 @@ confirm "Make the YZKR terminal your everyday terminal:"
 
 if (( $#needed )); then
   if [[ ! -x $kaika ]] || ! $kaika --version >/dev/null 2>&1; then
+    [[ -r $here/../kaika/Cargo.toml ]] || die "kaika is not installed and its source is not here; run install from the YZKR checkout"
     command -v cargo >/dev/null || die "kaika is not built and there is no cargo to build it with. See $here/../kaika/README.md"
     cargo build --release --locked --manifest-path $here/../kaika/Cargo.toml || die "kaika did not build"
     $here/../bin/kaika setup ${yes:+-y} || die "kaika setup failed"
     kaika=$here/../bin/kaika
   fi
   $kaika install -y $needed || die "installing $needed failed"
+  [[ -d /opt/homebrew/opt/rustup/bin ]] && path+=(/opt/homebrew/opt/rustup/bin)
   rehash
+fi
+
+if command -v rustup >/dev/null && ! rustup show active-toolchain >/dev/null 2>&1; then
+  rustup default stable || die "could not configure a Rust toolchain"
 fi
 
 if [[ $here != ${dest:A}/terminal ]]; then

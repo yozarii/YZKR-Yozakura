@@ -1,10 +1,12 @@
 # Shared by install and uninstall. Flags and prompt follow kaika: -n, -y, [y/n].
 dest=$HOME/.local/share/yzkr-terminal
 backup=$dest/backup
+cache=${YZKR_CACHE:-$HOME/Library/Caches/yzkr-terminal}
 config=$HOME/.config/ghostty/config
 marker='# Written by YZKR terminal/install.'
 ghostty=${YZKR_GHOSTTY:-/Applications/Ghostty.app}
 terminal=/System/Applications/Utilities/Terminal.app
+typeset -U path
 path+=(/opt/homebrew/bin /opt/homebrew/opt/rustup/bin)
 
 die() { print -ru2 -- "$name: $*"; exit 1 }
@@ -65,12 +67,14 @@ dock() {
   result=$(python3 -I - $1 $work/dock.plist $backup/dock-tile.plist $ghostty $terminal <<'PY'
 import os, plistlib, sys, urllib.parse
 verb, dock_path, saved_path, ghostty, terminal = sys.argv[1:]
-dock = plistlib.load(open(dock_path, 'rb'))
+with open(dock_path, 'rb') as f:
+    dock = plistlib.load(f)
 apps = dock.get('persistent-apps', [])
 def at(app):
+    want = app.rstrip('/')
     for i, tile in enumerate(apps):
         url = tile.get('tile-data', {}).get('file-data', {}).get('_CFURLString', '')
-        if urllib.parse.unquote(url).rstrip('/').removeprefix('file://') == app:
+        if urllib.parse.unquote(urllib.parse.urlparse(url).path).rstrip('/') == want:
             return i
 if verb == 'swap':
     i = at(terminal)
@@ -78,7 +82,8 @@ if verb == 'swap':
         sys.exit(0)
     os.makedirs(os.path.dirname(saved_path), exist_ok=True)
     added = at(ghostty) is None
-    plistlib.dump({'index': i, 'tile': apps[i], 'added': added}, open(saved_path, 'wb'))
+    with open(saved_path, 'wb') as f:
+        plistlib.dump({'index': i, 'tile': apps[i], 'added': added}, f)
     if added:
         url = 'file://' + urllib.parse.quote(ghostty) + '/'
         apps[i] = {'tile-type': 'file-tile', 'tile-data': {
@@ -88,16 +93,19 @@ if verb == 'swap':
 else:
     if not os.path.exists(saved_path):
         sys.exit(0)
-    saved = plistlib.load(open(saved_path, 'rb'))
-    if at(terminal) is None:
-        ours = at(ghostty) if saved['added'] else None
-        if ours is None:
-            apps.insert(min(saved['index'], len(apps)), saved['tile'])
-        else:
-            apps[ours] = saved['tile']
+    with open(saved_path, 'rb') as f:
+        saved = plistlib.load(f)
     os.remove(saved_path)
+    if at(terminal) is not None:
+        sys.exit(0)
+    ours = at(ghostty) if saved['added'] else None
+    if ours is None:
+        apps.insert(min(saved['index'], len(apps)), saved['tile'])
+    else:
+        apps[ours] = saved['tile']
 dock['persistent-apps'] = apps
-plistlib.dump(dock, open(dock_path, 'wb'))
+with open(dock_path, 'wb') as f:
+    plistlib.dump(dock, f)
 print('changed')
 PY
   ) || { rm -rf $work; return 1 }

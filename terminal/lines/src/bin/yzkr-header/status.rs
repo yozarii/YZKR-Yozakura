@@ -2,38 +2,70 @@
 //! thread and cached in a file shared by all windows, so drawing never waits.
 //! Only a short state is kept: never account details or vault items.
 
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+use std::os::fd::RawFd;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-/// After a failure a lookup is tried again at least this soon.
-const RETRY: Duration = Duration::from_secs(600);
+/// A lock file older than this (longer than the 30s command timeout) is treated as abandoned.
+const STALE_LOCK: Duration = Duration::from_secs(45);
+/// Coalesces back-to-back multi-window event triggers for the same probe.
+const TRIGGER_DEDUP: Duration = Duration::from_secs(1);
 
 /// The output of a command that succeeded within `limit`.
+/// Owns `Child` until exit or kill so there is no PID-reuse race.
 fn output(command: &mut Command, limit: Duration) -> Option<String> {
-    let child = command
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
-    let pid = child.id() as i32;
-    let (done, result) = mpsc::channel();
-    std::thread::spawn(move || done.send(child.wait_with_output()));
-    let Ok(Ok(out)) = result.recv_timeout(limit) else {
-        // SAFETY: the child has not been waited for, so the pid is still its own.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-        return None;
+    let mut stdout = child.stdout.take()?;
+    let mut stderr = child.stderr.take()?;
+    let read_out = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let read_err = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(20)));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
     };
-    out.status.success().then(|| {
-        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-        text.push_str(&String::from_utf8_lossy(&out.stderr));
-        text
-    })
+    let status = status?;
+    if !status.success() {
+        return None;
+    }
+    let out_bytes = read_out.join().unwrap_or_default();
+    let err_bytes = read_err.join().unwrap_or_default();
+    let mut text = String::from_utf8_lossy(&out_bytes).into_owned();
+    text.push_str(&String::from_utf8_lossy(&err_bytes));
+    Some(text)
 }
 
 pub fn np_state(whoami: &str) -> Option<&'static str> {
@@ -144,7 +176,7 @@ pub fn power_state(pmset: &str) -> Option<String> {
     Some(format!("{percent} · {state}"))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Np,
     Vpn,
@@ -153,6 +185,15 @@ pub enum Kind {
 }
 
 impl Kind {
+    fn index(self) -> usize {
+        match self {
+            Kind::Np => 0,
+            Kind::Vpn => 1,
+            Kind::Apps => 2,
+            Kind::Power => 3,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Kind::Np => "np",
@@ -162,11 +203,24 @@ impl Kind {
         }
     }
 
-    fn every(self) -> Duration {
+    fn every(self, vpn_events: bool, power_events: bool) -> Duration {
         Duration::from_secs(match self {
             Kind::Np => 120,
-            Kind::Vpn | Kind::Apps => 10,
-            Kind::Power => 30,
+            Kind::Vpn => {
+                if vpn_events {
+                    60
+                } else {
+                    10
+                }
+            }
+            Kind::Apps => 10,
+            Kind::Power => {
+                if power_events {
+                    60
+                } else {
+                    30
+                }
+            }
         })
     }
 
@@ -199,45 +253,101 @@ impl Kind {
     }
 }
 
+struct LockGuard(PathBuf);
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Atomically claims `path` with O_CREAT|O_EXCL so only one window runs a probe at once.
+fn claim_lock(path: &Path) -> Option<LockGuard> {
+    for attempt in 0..2 {
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(_) => return Some(LockGuard(path.to_path_buf())),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt == 0 => {
+                if modified(path).is_some_and(|m| m.elapsed().is_ok_and(|age| age >= STALE_LOCK)) {
+                    let _ = fs::remove_file(path);
+                    continue;
+                }
+                return None;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn wake(fd: Option<RawFd>) {
+    if let Some(fd) = fd {
+        // SAFETY: non-blocking 1-byte write to the process's own wake pipe.
+        unsafe { libc::write(fd, [1u8].as_ptr().cast(), 1) };
+    }
+}
+
 struct Lookup {
     kind: Kind,
     busy: Arc<AtomicBool>,
+    cached_mtime: Option<SystemTime>,
+    cached_value: Option<String>,
 }
 
 pub struct Status {
     cache: PathBuf,
-    lookups: Vec<Lookup>,
+    wake_fd: Option<RawFd>,
+    vpn_events: bool,
+    power_events: bool,
+    lookups: [Lookup; 4],
 }
 
-fn modified(path: &PathBuf) -> Option<SystemTime> {
+fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 impl Status {
-    pub fn new(cache: PathBuf) -> Self {
+    pub fn new(
+        cache: PathBuf,
+        wake_fd: Option<RawFd>,
+        vpn_events: bool,
+        power_events: bool,
+    ) -> Self {
         let _ = fs::create_dir_all(&cache);
-        let lookups = [Kind::Np, Kind::Vpn, Kind::Apps, Kind::Power]
-            .into_iter()
-            .map(|kind| Lookup {
-                kind,
-                busy: Arc::default(),
-            })
-            .collect();
-        Status { cache, lookups }
+        let mk = |kind| Lookup {
+            kind,
+            busy: Arc::default(),
+            cached_mtime: None,
+            cached_value: None,
+        };
+        Status {
+            cache,
+            wake_fd,
+            vpn_events,
+            power_events,
+            lookups: [mk(Kind::Np), mk(Kind::Vpn), mk(Kind::Apps), mk(Kind::Power)],
+        }
     }
 
     fn file(&self, kind: Kind, suffix: &str) -> PathBuf {
         self.cache.join(format!("{}{suffix}", kind.name()))
     }
 
-    pub fn value(&self, kind: Kind) -> Option<String> {
-        let text = fs::read_to_string(self.file(kind, "")).ok()?;
-        let text = text.trim();
-        (!text.is_empty()).then(|| text.to_owned())
+    /// Reads the cached value for `kind`, re-reading from disk only when its mtime changes.
+    pub fn value(&mut self, kind: Kind) -> Option<String> {
+        let path = self.file(kind, "");
+        let mtime = modified(&path);
+        let lookup = &mut self.lookups[kind.index()];
+        if mtime != lookup.cached_mtime {
+            lookup.cached_mtime = mtime;
+            lookup.cached_value = fs::read_to_string(&path).ok().and_then(|text| {
+                let text = text.trim();
+                (!text.is_empty()).then(|| text.to_owned())
+            });
+        }
+        lookup.cached_value.clone()
     }
 
-    /// Whether to look again: the shell asked with `name.poke`, or the value is
-    /// old.
+    /// Whether to look again: the shell asked with `name.poke`, or the value is old.
     fn due(&self, kind: Kind) -> bool {
         if self.file(kind, ".poke").exists() {
             return true;
@@ -245,11 +355,19 @@ impl Status {
         let Some(last) = modified(&self.file(kind, ".stamp")) else {
             return true;
         };
-        let mut every = kind.every();
-        if self.file(kind, ".failed").exists() {
-            every = every.min(RETRY);
-        }
+        let every = kind.every(self.vpn_events, self.power_events);
         last.elapsed().is_ok_and(|age| age >= every)
+    }
+
+    /// Immediately refreshes `kind` in response to an OS event (unless another window
+    /// already refreshed it within `TRIGGER_DEDUP` or currently holds the lock).
+    pub fn trigger(&self, kind: Kind) {
+        if modified(&self.file(kind, ".stamp"))
+            .is_some_and(|m| m.elapsed().is_ok_and(|age| age < TRIGGER_DEDUP))
+        {
+            return;
+        }
+        self.spawn_lookup(kind);
     }
 
     /// Starts the lookups that are due. Returns at once.
@@ -260,36 +378,46 @@ impl Status {
             if lookup.busy.load(Ordering::Acquire) || !self.due(kind) {
                 continue;
             }
-            let _ = fs::remove_file(self.file(kind, ".poke"));
-            let (value, new, failed, stamp) = (
-                self.file(kind, ""),
-                self.file(kind, &format!(".new.{}", std::process::id())),
-                self.file(kind, ".failed"),
-                self.file(kind, ".stamp"),
-            );
-            let _ = fs::write(&stamp, "");
-            let busy = lookup.busy.clone();
-            busy.store(true, Ordering::Release);
-            std::thread::spawn(move || {
-                match kind.look() {
-                    Some(found) => {
-                        if fs::write(&new, found).is_ok() {
-                            let _ = fs::rename(&new, &value);
-                        }
-                        let _ = fs::remove_file(&failed);
-                    }
-                    None => {
-                        let _ = fs::write(&failed, "");
-                        // An old vault state could be wrong now, so show none.
-                        if matches!(kind, Kind::Np) {
-                            let _ = fs::remove_file(&value);
-                        }
+            self.spawn_lookup(kind);
+        }
+    }
+
+    fn spawn_lookup(&self, kind: Kind) {
+        let lookup = &self.lookups[kind.index()];
+        if lookup.busy.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(lock) = claim_lock(&self.file(kind, ".lock")) else {
+            return;
+        };
+        let _ = fs::remove_file(self.file(kind, ".poke"));
+        let (value, new, stamp) = (
+            self.file(kind, ""),
+            self.file(kind, &format!(".new.{}", std::process::id())),
+            self.file(kind, ".stamp"),
+        );
+        let busy = lookup.busy.clone();
+        busy.store(true, Ordering::Release);
+        let wake_fd = self.wake_fd;
+        std::thread::spawn(move || {
+            let _lock = lock;
+            match kind.look() {
+                Some(found) => {
+                    if fs::write(&new, found).is_ok() {
+                        let _ = fs::rename(&new, &value);
                     }
                 }
-                let _ = fs::write(&stamp, "");
-                busy.store(false, Ordering::Release);
-            });
-        }
+                None => {
+                    // An old vault state could be wrong now, so show none.
+                    if matches!(kind, Kind::Np) {
+                        let _ = fs::remove_file(&value);
+                    }
+                }
+            }
+            let _ = fs::write(&stamp, "");
+            busy.store(false, Ordering::Release);
+            wake(wake_fd);
+        });
     }
 }
 
@@ -341,14 +469,48 @@ mod tests {
     }
 
     #[test]
-    fn a_poke_or_a_failure_changes_when_to_look() {
+    fn poke_lock_and_mtime_cache() {
         let dir = std::env::temp_dir().join(format!("yzkr-status-{}", std::process::id()));
-        let status = Status::new(dir.clone());
+        let _ = fs::remove_dir_all(&dir);
+        let mut status = Status::new(dir.clone(), None, true, true);
         assert!(status.due(Kind::Np));
         fs::write(dir.join("np.stamp"), "").unwrap();
         assert!(!status.due(Kind::Np));
         fs::write(dir.join("np.poke"), "").unwrap();
         assert!(status.due(Kind::Np));
+
+        // Atomic lock deduplicates concurrent callers and releases on Drop.
+        let lock_path = dir.join("vpn.lock");
+        let first = claim_lock(&lock_path);
+        assert!(first.is_some());
+        assert!(claim_lock(&lock_path).is_none());
+        drop(first);
+        assert!(claim_lock(&lock_path).is_some());
+
+        // Cached value reads on creation and clears on removal.
+        assert_eq!(status.value(Kind::Vpn), None);
+        fs::write(dir.join("vpn"), "connected\n").unwrap();
+        assert_eq!(status.value(Kind::Vpn).as_deref(), Some("connected"));
+        fs::remove_file(dir.join("vpn")).unwrap();
+        assert_eq!(status.value(Kind::Vpn), None);
+
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn output_times_out_cleanly() {
+        assert_eq!(
+            output(
+                Command::new("/bin/sleep").arg("5"),
+                Duration::from_millis(80)
+            ),
+            None
+        );
+        assert_eq!(
+            output(Command::new("/bin/echo").arg("ok"), Duration::from_secs(2))
+                .as_deref()
+                .map(str::trim),
+            Some("ok")
+        );
     }
 }

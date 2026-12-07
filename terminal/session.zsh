@@ -2,7 +2,9 @@
 # One window: asks Ghostty for the header split, then runs your shell below it.
 export YZKR_TERMINAL=${0:A:h}
 export LANG=${LANG:-en_US.UTF-8}
+typeset -U path
 path=(/opt/homebrew/bin $path)
+[[ -d /opt/homebrew/opt/rustup/bin ]] && path+=(/opt/homebrew/opt/rustup/bin)
 lines=$YZKR_TERMINAL/lines/target/release/yzkr-lines
 header=$YZKR_TERMINAL/lines/target/release/yzkr-header
 

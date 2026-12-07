@@ -59,6 +59,14 @@ impl Line {
         self
     }
 
+    /// Adds bold colored text without counting ANSI escape bytes in `self.width`.
+    fn bold(&mut self, color: Rgb, text: &str) -> &mut Self {
+        let (r, g, b) = color;
+        let _ = write!(self.out, "\x1b[1;38;2;{r};{g};{b}m{text}\x1b[22m");
+        self.width += text.chars().count();
+        self
+    }
+
     /// Fills with spaces up to `column`.
     fn to(&mut self, column: usize) -> &mut Self {
         if column > self.width {
@@ -160,29 +168,34 @@ fn clip(text: &str, width: usize) -> String {
 
 fn title(line: &mut Line, data: &Data, column: usize, cols: usize) {
     line.to(column)
-        .add(PINK, "\x1b[1mYZKR / / home base\x1b[22m")
+        .bold(PINK, "YZKR / / home base")
         .add(YELLOW, "     ●     ")
         .add(PURPLE, "おかえり");
     // The greeting is twice as wide as it has characters.
     line.width += 4;
     let end = cols.saturating_sub(data.clock.chars().count() + 1);
-    line.to(end.max(line.width + 2))
-        .add(YELLOW, &format!("\x1b[1m{}\x1b[22m", data.clock));
+    line.to(end.max(line.width + 2)).bold(YELLOW, &data.clock);
 }
 
-fn status(line: &mut Line, label: &str, value: Option<&str>, color: Rgb) {
+fn status(line: &mut Line, label: &str, value: Option<&str>, color: Rgb, max_width: usize) {
     line.label(label);
     match value {
-        Some(v) => line.add(color, v),
+        Some(v) => line.add(color, &clip(v, max_width)),
         None => line.add(MUTED, "—"),
     };
 }
 
 /// "2 outdated · 0 to adopt · 41 apps".
-fn kaika(line: &mut Line, data: &Data) {
+fn kaika(line: &mut Line, data: &Data, max_width: usize) {
     let Some(k) = &data.kaika else {
         // Without the watching job there is nothing to read.
-        status(line, "kaika", Some("— (kaika schedule on)"), MUTED);
+        status(
+            line,
+            "kaika",
+            Some("— (kaika schedule on)"),
+            MUTED,
+            max_width,
+        );
         return;
     };
     let outdated = match k.outdated.as_deref().map(<[_]>::len) {
@@ -197,7 +210,7 @@ fn kaika(line: &mut Line, data: &Data) {
         k.to_adopt.len(),
         k.apps
     );
-    status(line, "kaika", Some(&value), color);
+    status(line, "kaika", Some(&value), color, max_width);
 }
 
 /// Which packages those are: ↑ has an upgrade, + waits to be adopted.
@@ -214,16 +227,18 @@ fn kaika_names(line: &mut Line, data: &Data, width: usize) {
             parts.push(format!("{mark} {}", names.join(", ")));
         }
     }
-    line.add(ORANGE, &clip(&parts.join("  "), width));
+    if !parts.is_empty() {
+        line.add(ORANGE, &clip(&parts.join("  "), width));
+    }
 }
 
-fn vpn(line: &mut Line, data: &Data) {
+fn vpn(line: &mut Line, data: &Data, max_width: usize) {
     let color = if data.vpn.as_deref() == Some("connected") {
         CYAN
     } else {
         ORANGE
     };
-    status(line, "vpn", data.vpn.as_deref(), color);
+    status(line, "vpn", data.vpn.as_deref(), color, max_width);
 }
 
 fn session(line: &mut Line, s: &Session, now: i64, room: usize) {
@@ -239,14 +254,20 @@ fn session(line: &mut Line, s: &Session, now: i64, room: usize) {
         "●"
     };
     line.add(color, &format!("{dot} {word:<11}"));
-    let title = if s.title.is_empty() {
-        &s.folder
+    if s.title.is_empty() {
+        let name = if s.folder.is_empty() {
+            "session"
+        } else {
+            &s.folder
+        };
+        line.add(TEXT, &clip(name, room.saturating_sub(24).clamp(12, 60)));
     } else {
-        &s.title
-    };
-    line.add(TEXT, &clip(title, room.saturating_sub(40).clamp(12, 60)))
-        .add(PURPLE, &format!("  {}", clip(&s.folder, 18)))
-        .add(MUTED, &format!(" · {}", age(now - s.since)));
+        line.add(TEXT, &clip(&s.title, room.saturating_sub(40).clamp(12, 60)));
+        if !s.folder.is_empty() && s.folder != s.title {
+            line.add(PURPLE, &format!("  {}", clip(&s.folder, 18)));
+        }
+    }
+    line.add(MUTED, &format!(" · {}", age(now - s.since)));
 }
 
 fn cpu_now(data: &Data) -> String {
@@ -261,7 +282,14 @@ fn memory(data: &Data) -> String {
 fn full(data: &Data, cols: usize) -> Vec<Line> {
     const SUN: u16 = 9;
     const LEFT: usize = 22;
-    const RIGHT: usize = 68;
+    let right: usize = if cols < 120 { 62 } else { 68 };
+    let show_right = cols >= right + 38;
+    let left_max = if show_right {
+        right.saturating_sub(LEFT + 9 + 2)
+    } else {
+        cols.saturating_sub(LEFT + 9 + 1)
+    };
+
     let mut lines: Vec<Line> = (0..FULL).map(|_| Line::default()).collect();
     for (i, mut part) in sun(SUN, data.phase).into_iter().enumerate() {
         part.out.insert(0, ' ');
@@ -269,44 +297,44 @@ fn full(data: &Data, cols: usize) -> Vec<Line> {
         lines[i + 2] = part;
     }
     title(&mut lines[1], data, LEFT, cols);
-    lines[2].to(LEFT).add(
-        PURPLE,
-        &format!("{} · up {}", data.system, age_short(data.uptime)),
-    );
+    let sys_text = format!("{} · up {}", data.system, age_short(data.uptime));
+    lines[2]
+        .to(LEFT)
+        .add(PURPLE, &clip(&sys_text, cols.saturating_sub(LEFT + 1)));
 
-    status(lines[3].to(LEFT), "np", data.np.as_deref(), TEXT);
-    kaika(lines[4].to(LEFT), data);
-    kaika_names(lines[5].to(LEFT + 9), data, RIGHT - LEFT - 11);
-    vpn(lines[6].to(LEFT), data);
+    status(lines[3].to(LEFT), "np", data.np.as_deref(), TEXT, left_max);
+    kaika(lines[4].to(LEFT), data, left_max);
+    kaika_names(lines[5].to(LEFT + 9), data, left_max);
+    vpn(lines[6].to(LEFT), data, left_max);
     let running = format!(
         "{} apps · {} procs",
         data.apps.as_deref().unwrap_or("—"),
         data.processes
     );
-    status(lines[7].to(LEFT), "running", Some(&running), TEXT);
+    status(lines[7].to(LEFT), "running", Some(&running), TEXT, left_max);
     let disk = format!("{} free", bytes(data.disk_free as f64));
     let power = match &data.power {
         Some(power) => format!("{power} · {disk}"),
         None => disk,
     };
-    status(lines[8].to(LEFT), "power", Some(&power), TEXT);
+    status(lines[8].to(LEFT), "power", Some(&power), TEXT, left_max);
 
-    if cols >= RIGHT + 40 {
-        let width = (cols - RIGHT - 9 - 18).min(HISTORY);
+    if show_right {
+        let width = cols.saturating_sub(right + 9 + 18).clamp(10, HISTORY);
         lines[3]
-            .to(RIGHT)
+            .to(right)
             .label("cpu")
             .add(CYAN, &graph(&data.cpu, 1.0, width))
             .add(TEXT, &format!(" {}", cpu_now(data)));
         let cores: String = data.cores.iter().map(|c| bar(*c)).collect();
         lines[4]
-            .to(RIGHT)
+            .to(right)
             .label("cores")
             .add(PURPLE, &clip(&cores, width));
         let share = data.memory.0 as f64 / data.memory.1.max(1) as f64;
         let used = (share * width as f64).round() as usize;
         lines[5]
-            .to(RIGHT)
+            .to(right)
             .label("memory")
             .add(PINK, &"█".repeat(used.min(width)))
             .add(MUTED, &"░".repeat(width.saturating_sub(used)))
@@ -317,7 +345,7 @@ fn full(data: &Data, cols: usize) -> Vec<Line> {
             // Quiet traffic stays flat: the scale never drops below 100 KB/s.
             let top = values.iter().copied().fold(1e5, f64::max);
             lines[row]
-                .to(RIGHT)
+                .to(right)
                 .label(label)
                 .add(color, &graph(values, top, width))
                 .add(
@@ -325,7 +353,7 @@ fn full(data: &Data, cols: usize) -> Vec<Line> {
                     &format!(" {}/s", bytes(values.back().copied().unwrap_or(0.0))),
                 );
         }
-        lines[8].to(RIGHT).label("busiest");
+        lines[8].to(right).label("busiest");
         for (name, share) in &data.busiest {
             let part = format!("{} {:.0}%   ", clip(name, 18), share * 100.0);
             if lines[8].width + part.chars().count() < cols {
@@ -356,6 +384,7 @@ fn full(data: &Data, cols: usize) -> Vec<Line> {
 
 fn compact(data: &Data, cols: usize) -> Vec<Line> {
     const LEFT: usize = 17;
+    let val_max = cols.saturating_sub(LEFT + 9 + 1);
     let mut lines: Vec<Line> = (0..COMPACT).map(|_| Line::default()).collect();
     for (i, mut part) in sun(6, data.phase).into_iter().enumerate() {
         part.out.insert(0, ' ');
@@ -363,13 +392,14 @@ fn compact(data: &Data, cols: usize) -> Vec<Line> {
         lines[i + 1] = part;
     }
     title(&mut lines[1], data, LEFT, cols);
-    status(lines[2].to(LEFT), "np", data.np.as_deref(), TEXT);
-    kaika(lines[3].to(LEFT), data);
-    vpn(lines[4].to(LEFT), data);
+    status(lines[2].to(LEFT), "np", data.np.as_deref(), TEXT, val_max);
+    kaika(lines[3].to(LEFT), data, val_max);
+    vpn(lines[4].to(LEFT), data, val_max);
+    let graph_width = cols.saturating_sub(LEFT + 9 + 24).clamp(8, 20);
     lines[5]
         .to(LEFT)
         .label("cpu")
-        .add(CYAN, &graph(&data.cpu, 1.0, 20))
+        .add(CYAN, &graph(&data.cpu, 1.0, graph_width))
         .add(TEXT, &format!(" {}   {}", cpu_now(data), memory(data)));
     lines[6].to(LEFT).label("claude");
     match data.sessions.first() {
@@ -389,8 +419,7 @@ fn age_short(seconds: i64) -> String {
     }
 }
 
-/// The whole frame for a header of this size, ready to write in one go.
-pub fn frame(data: &Data, rows: u16, cols: u16) -> String {
+fn render_lines(data: &Data, rows: u16, cols: u16) -> Vec<String> {
     let cols = usize::from(cols);
     let lines = if rows >= FULL {
         full(data, cols)
@@ -401,18 +430,58 @@ pub fn frame(data: &Data, rows: u16, cols: u16) -> String {
         title(&mut line, data, 1, cols);
         vec![line]
     };
-    // Synchronized output, cursor and wrap off, and no scrollback.
-    let mut out = String::from("\x1b[?2026h\x1b[?25l\x1b[?7l\x1b[3J\x1b[H");
     let shown = lines.len().min(usize::from(rows));
-    for (i, line) in lines.iter().take(shown).enumerate() {
-        if i > 0 {
-            out.push('\n');
+    lines.into_iter().take(shown).map(|l| l.out).collect()
+}
+
+/// Remembers the previously drawn lines so unchanged rows are skipped.
+#[derive(Default)]
+pub struct Screen {
+    rows: u16,
+    cols: u16,
+    lines: Vec<String>,
+}
+
+impl Screen {
+    /// Emits a flicker-free DEC-synchronized update: a full redraw on the first
+    /// call or whenever dimensions change, otherwise line-level diffs only.
+    pub fn draw(&mut self, data: &Data, rows: u16, cols: u16) -> String {
+        let next = render_lines(data, rows, cols);
+        let full_redraw = self.rows != rows || self.cols != cols || self.lines.len() != next.len();
+        if !full_redraw && self.lines == next {
+            return String::new();
         }
-        out.push_str(&line.out);
-        out.push_str("\x1b[0m\x1b[K");
+        // Synchronized output, cursor and wrap off.
+        let mut out = String::from("\x1b[?2026h\x1b[?25l\x1b[?7l");
+        if full_redraw {
+            out.push_str("\x1b[3J\x1b[H");
+            for (i, line) in next.iter().enumerate() {
+                if i > 0 {
+                    out.push('\n');
+                }
+                out.push_str(line);
+                out.push_str("\x1b[0m\x1b[K");
+            }
+            out.push_str("\x1b[J");
+        } else {
+            for (i, (prev, cur)) in self.lines.iter().zip(&next).enumerate() {
+                if prev != cur {
+                    let _ = write!(out, "\x1b[{};1H{cur}\x1b[0m\x1b[K", i + 1);
+                }
+            }
+        }
+        out.push_str("\x1b[?2026l");
+        self.rows = rows;
+        self.cols = cols;
+        self.lines = next;
+        out
     }
-    out.push_str("\x1b[J\x1b[?2026l");
-    out
+}
+
+/// The whole frame for a header of this size, ready to write in one go.
+#[cfg(test)]
+pub fn frame(data: &Data, rows: u16, cols: u16) -> String {
+    Screen::default().draw(data, rows, cols)
 }
 
 #[cfg(test)]
@@ -466,5 +535,98 @@ mod tests {
         assert_eq!(graph(&VecDeque::from([0.0, 1.0]), 1.0, 3), " ▁█");
         assert_eq!(age(75), "1m 15s");
         assert_eq!(bytes(2.5e6), "2.5 MB");
+    }
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ('@'..='~').contains(&ch) {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn title_clock_is_right_aligned_without_ansi_width_shift() {
+        let d = data();
+        let cols = 152;
+        let mut line = Line::default();
+        title(&mut line, &d, 22, cols);
+        // Clock should end at column `cols - 1` (1 space of right margin).
+        assert_eq!(line.width, cols - 1);
+    }
+
+    #[test]
+    fn empty_session_title_does_not_duplicate_folder() {
+        let s = Session {
+            state: State::Working,
+            title: String::new(),
+            folder: "YZKR".into(),
+            since: 0,
+        };
+        let mut line = Line::default();
+        session(&mut line, &s, 10, 80);
+        let plain = strip_ansi(&line.out);
+        assert_eq!(plain.matches("YZKR").count(), 1, "{plain:?}");
+    }
+
+    #[test]
+    fn left_column_clips_cleanly_before_right_column() {
+        let mut d = data();
+        d.power = Some("100% · plugged in · super long status text".into());
+        d.np = Some("very long unexpected status string that must clip".into());
+        for (cols, expected_right) in [(110, 62), (152, 68)] {
+            let lines = full(&d, cols);
+            for (row, label) in [
+                (3, "cpu"),
+                (4, "cores"),
+                (5, "memory"),
+                (6, "down"),
+                (7, "up"),
+                (8, "busiest"),
+            ] {
+                let plain = strip_ansi(&lines[row].out);
+                let col = plain.find(label).expect(label);
+                assert_eq!(
+                    plain[..col].chars().count(),
+                    expected_right,
+                    "row {row} ({label}) at {cols} cols shifted: {plain:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn screen_diffs_changed_lines_only() {
+        let mut d = data();
+        let mut screen = Screen::default();
+        let first = screen.draw(&d, FULL, 152);
+        assert!(first.contains("\x1b[?2026h"));
+        assert!(first.contains("\x1b[3J\x1b[H"));
+        assert!(first.ends_with("\x1b[?2026l"));
+
+        // Identical frame emits nothing.
+        assert!(screen.draw(&d, FULL, 152).is_empty());
+
+        // Changing only the clock updates only row 2 (1-based).
+        d.clock = "9:41:01 PM".into();
+        let diff = screen.draw(&d, FULL, 152);
+        assert!(diff.starts_with("\x1b[?2026h"));
+        assert!(!diff.contains("\x1b[3J"));
+        assert!(diff.contains("\x1b[2;1H"));
+        assert!(!diff.contains("\x1b[4;1H"));
+
+        // Resize triggers a full redraw.
+        let resized = screen.draw(&d, FULL, 120);
+        assert!(resized.contains("\x1b[3J\x1b[H"));
     }
 }

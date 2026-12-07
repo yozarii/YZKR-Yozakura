@@ -51,7 +51,10 @@ impl Counter {
                         self.lines += 1;
                         self.partial = false;
                     }
-                    0x20..=0x7e | 0x80.. if self.live() => self.partial = true,
+                    0x20..=0x7e | 0x80.. if self.live() => {
+                        self.partial = true;
+                        self.cleared = false;
+                    }
                     _ => {}
                 },
                 State::Escape => self.escape(b),
@@ -85,7 +88,7 @@ impl Counter {
     }
 
     fn keep(&mut self, b: u8) {
-        if self.sequence.len() <= KEEP {
+        if self.sequence.len() < KEEP {
             self.sequence.push(b);
         }
     }
@@ -108,11 +111,19 @@ impl Counter {
     }
 
     fn csi(&mut self, last: u8) {
-        match (self.sequence.as_slice(), last) {
-            (b"?1049" | b"?1047" | b"?47", b'h') => self.full_screen = true,
-            (b"?1049" | b"?1047" | b"?47", b'l') => self.full_screen = false,
-            (b"2" | b"3", b'J') if self.live() => self.cleared = true,
-            _ => {}
+        if let Some(params) = self.sequence.strip_prefix(b"?")
+            && matches!(last, b'h' | b'l')
+        {
+            let enter = last == b'h';
+            for param in params.split(|&b| b == b';') {
+                if matches!(param, b"1049" | b"1047" | b"47") {
+                    self.full_screen = enter;
+                }
+            }
+            return;
+        }
+        if last == b'J' && self.live() && matches!(self.sequence.as_slice(), b"2" | b"3") {
+            self.cleared = true;
         }
     }
 
@@ -213,5 +224,33 @@ mod tests {
         assert!(run(b"\x1b[H\x1b[2J\x1b[3J").cleared);
         assert!(run(b"\x1bc").cleared);
         assert!(!run(b"\x1b[J").cleared);
+    }
+
+    #[test]
+    fn sequence_buffer_stops_at_keep_limit() {
+        let mut counter = Counter::default();
+        let mut reports = Vec::new();
+        let long = format!("\x1b]{}\x07", "a".repeat(KEEP + 16));
+        counter.feed(long.as_bytes(), &mut reports);
+        assert_eq!(counter.sequence.len(), KEEP);
+    }
+
+    #[test]
+    fn compound_dec_private_modes_toggle_full_screen() {
+        assert_eq!(
+            run(b"a\r\n\x1b[?2004;1049h\x1b[2Jb\r\nc\r\n\x1b[?1049;2004ld\r\n"),
+            report(2, false, false)
+        );
+    }
+
+    #[test]
+    fn output_after_clear_resets_cleared() {
+        assert_eq!(
+            run(b"\x1b[H\x1b[2J\x1b[3Jhello\r\nworld\r\n"),
+            report(2, false, false)
+        );
+        assert_eq!(run(b"\x1bchello"), report(1, true, false));
+        // Clearing *after* output still reports cleared.
+        assert!(run(b"hello\r\n\x1b[H\x1b[2J\x1b[3J").cleared);
     }
 }
