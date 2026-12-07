@@ -17,6 +17,11 @@ All design documents live here.
 
 - [terminal-home.md](terminal-home.md): draft design (2026-12-03), the synthwave home screen, bracketed output and `miru`. Build approach not chosen.
 
+## fuda (window deck and window manager)
+
+- [fuda.md](fuda.md): design (2026-12-03), window deck, snapping inside a wallpaper margin, settings window.
+- [fuda-plan.md](fuda-plan.md): fuda implementation plan.
+
 ## AI OS
 
 - [ai-os-models.md](ai-os-models.md): model tiers, OpenRouter decision and top-up plan.
