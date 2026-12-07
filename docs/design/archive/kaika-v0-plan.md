@@ -1,3 +1,5 @@
+> **ARCHIVED:** Historical v0 implementation plan (2026-11-21). See the living design doc at [../kaika.md](../kaika.md).
+
 # kaika Implementation Plan
 
 > **Superseded in part.** The build followed this plan, then measurements changed it: no model decides package sources, discovery uses Wikidata or a given URL (search engines block scripts), all state lives in `~/.kaika`, and the decision step and discovery were ported from Python to Rust. The design doc's "As built" section is the current truth.

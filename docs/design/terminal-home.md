@@ -1,29 +1,32 @@
-# Terminal home screen and `miru` (design, 2026-12-03)
+# Terminal home screen
 
-Status: **step 1 is built** in [`terminal/`](../../terminal/README.md) with Ghostty, started with `bin/yzkr-home`. The header is a live view of the Mac; The install script is `terminal/install`; `miru` is not built.
+Status: **steps 1, 2 & 4 built** in [`terminal/`](../../terminal/README.md) · Updated: 2026-12-07
+
+Started with `bin/yzkr-home` or plain Ghostty after running `terminal/install`. Background processes and app lifecycle (`miru`) now live in their own design doc: [miru.md](miru.md). Shared IPC and path rules: [conventions.md](conventions.md).
 
 ## Intent
 
-The terminal becomes a main part of the daily tech routine, used for basically everything: opening and installing apps, GitHub, notes, files, passwords, music, and more. It should look as good as the customized terminals many Linux users have, and behave the way its owner wants.
+The terminal is the primary daily surface of YZKR: installing and updating software (`kaika`), managing apps and background services (`miru`), notes (`kura`), passwords (`np`), GitHub, files, and music. It should look as sharp as a bespoke synthwave workstation while behaving natively like a Mac app.
 
 ## Goals
 
-- It just works: no annoyances, nothing breaking because it was left unfinished, and the feel of a Mac app.
-- Updates are easy and straightforward.
-- A synthwave look that matches the current wallpaper ("Cyberpunk Aesthetic": purple dusk, pink, orange-yellow sun).
-- A title bar (close, minimize, fullscreen) that blends into the window.
-- A pinned top section that always shows the chosen information.
-- Long-running processes that don't tie up the prompt, reachable through `miru`.
+- It just works: native macOS scrolling, selection, copying and `⌘K` with zero `tmux` friction.
+- Easy, idempotent updates (`terminal/install` and `terminal/uninstall`).
+- Synthwave palette matching the wallpaper (purple dusk, hot pink, sun yellow, cyan).
+- Transparent titlebar blending cleanly into the window.
+- Flicker-free, pinned live header showing Mac health, `np`, `kaika`, `vpn`, `claude` sessions, and (next) `miru` services and music.
+- Seamless window geometry agreement with [`fuda`](fuda.md).
 
 ## Non-goals (for this piece)
 
-- A file browser to replace Finder, notes, GitHub tools, a YouTube Music player. Each gets its own design later.
-- Desktop window tiling and Zen Browser styling.
+- File manager, notes, GitHub CLI, YouTube Music player (tracked in [../TOMAKE.md](../TOMAKE.md) or their own design docs).
+- Background process supervision (`miru`, designed in [miru.md](miru.md)).
+- Desktop window management and macOS chrome (`fuda`, designed in [fuda.md](fuda.md)).
 
 ## Anti-goals
 
-- A traditional explorer-style file view.
-- A top section or closing line that breaks colors, interactive programs or full-screen apps.
+- A traditional explorer-style file tree cluttering the shell.
+- A header or closing line that corrupts ANSI colors, interactive programs, or full-screen TUIs.
 
 ## Layout
 
@@ -59,69 +62,64 @@ cat: nope.txt: No such file or directory
 ╰─❯ █
 ```
 
-Values are examples. Everything above the divider is pinned; everything below scrolls.
+Everything above the divider is a pinned Ghostty split (`yzkr-header`); everything below scrolls natively in Ghostty (`yzkr-lines` + zsh).
 
-## Top section
+## Live header architecture (`yzkr-header`)
 
-| Item | Behavior |
-|---|---|
-| Sun logo | Left of the text, large, yellow to purple, its stripes sinking each second |
-| First line | `YZKR / / home base`, five spaces, a large dot `●`, five spaces, `おかえり` |
-| Time | 12-hour with seconds, far right of the first line |
-| System | macOS version, shell, chip |
-| `np` | NordPass CLI status, own line |
-| `kaika` | Number of available upgrades, own line |
-| `vpn` | VPN status (NordVPN is installed), own line |
-| `running` | Number of apps and processes |
-| `power`, `disk` | Battery and free space |
-| Graphs | Processor, each core, memory, network down and up, busiest processes |
-| `claude` | Running Claude Code sessions: needs you, working or idle, with title, folder and how long |
-| Music | Current track; stays empty until the YouTube Music player exists |
+Built in Rust (`terminal/lines/src/bin/yzkr-header/`) for minimal CPU and instant responsiveness. Adapts height cleanly (`11` lines normal, `8` in shorter windows, `2` in very short windows) and immediately bounces focus/divider drags back to the shell.
 
-The live view was asked for on 2026-12-05, and had to be as light and quick as possible, so the header is a Rust program. Ideas, undecided: next calendar event, GitHub notifications, processes `miru` tracks.
+- **Event-driven updates (`kqueue` + `SIGWINCH`):** watches external status files via `kqueue` (`EVFILT_VNODE`) for immediate zero-polling refresh whenever state changes, uses a non-blocking `SIGWINCH` self-pipe for instant redraw on resize, and ticks once per second for the clock, sinking sun logo, CPU/core/memory/network graphs, and uptime.
+- **Flicker-free rendering (`DEC ?2026`):** wraps every frame in Synchronized Output escape sequences (`\x1b[?2026h` … `\x1b[?2026l`) so Ghostty commits the entire header atomically with zero tearing or cursor flash.
+- **Shared probe cache:** slower external probes (`np whoami`, `pmset`, VPN route check, Dock app count) run asynchronously off the render loop and share results across Ghostty windows via `~/Library/Caches/yzkr-terminal`.
+
+### Data sources and `status.json` IPC
+
+| Line | Source | Refresh trigger |
+|---|---|---|
+| Sun logo, time, uptime, `cpu`, `cores`, `memory`, `disk`, `down`/`up` | Read directly from macOS APIs/sysctl | Every 1 s |
+| `busiest` | Top user processes by CPU time | Every 3 s |
+| `claude` | Running Claude Code sessions in `~/.claude/sessions` | Every 1 s |
+| `running` | Dock apps (10 s) and process count (1 s) | 1 s / 10 s |
+| `power` | `pmset -g batt` | Every 30 s |
+| `vpn` | Default route tunnel check (any VPN) | Every 10 s |
+| `np` | `np whoami` reduced to status word (never reads vault items) | After each `np` command + every 2 min |
+| `kaika` | `~/.kaika/status.json` (kept current by `kaika schedule on`) | Instant via `kqueue` `EVFILT_VNODE` |
+| `miru` *(planned)* | `~/.local/state/miru/status.json` (see [miru.md](miru.md)) | Instant via `kqueue` `EVFILT_VNODE` |
+| Music *(planned)* | YouTube Music CLI (see [../TOMAKE.md](../TOMAKE.md)) | Instant via `kqueue` `EVFILT_VNODE` |
+
+**`~/.kaika/status.json` layout** (produced atomically by `kaika`; follows additive evolution in [conventions.md](conventions.md)):
+
+```json
+{
+  "installed": { "total": 142, "apps": 38, "tools": 89, "addons": 15 },
+  "updates": [ ... ],
+  "needs_adopting": ["app:SomeApp"],
+  "checked_at": 1796639400,
+  "new": ["service:com.example.helper"],
+  "hidden": 4,
+  "pinned": ["brew:node"],
+  "blocked": []
+}
+```
 
 ## Prompt and closing line
 
-- Each command gets a two-line prompt: `╭─` with the user name, a middle dot `·`, the folder path (`~` for home) ending in `/`, and git details, then `╰─❯` with the command. The prompt scrolls with the output; the folder line is not pinned.
-- Output prints plainly, with no side lines.
-- A command that prints something ends with a closing line, `─❯` in the same columns as in `╰─❯`: `done` or `failed`, the line count and the run time (in milliseconds under a second).
-- A command that prints nothing (such as `cd`) gets no closing line.
-- A command that fails without printing anything still gets `─❯ failed`, so the failure is visible.
-- Interactive and full-screen programs take over normally.
+- Two-line scrolling prompt: `╭─` with user name, `·`, folder path (`~` for home) ending in `/`, and git status; `╰─❯` with the command.
+- Output prints plainly without side bars, counted transparently by `yzkr-lines`.
+- Non-empty commands end with `─❯ done · <N> lines · <time>` (milliseconds under 1 s) or `─❯ failed · ...`; silent failing commands still show `─❯ failed`; silent succeeding commands (`cd`) print no closing line.
+- Interactive and full-screen programs run cleanly below the header.
 
-## Long-running processes and `miru`
+## Background processes (`miru`)
 
-`miru` (見る, "to look, to watch") is the command for processes running to the side. It avoids the Unix tool name `watch`. On 2026-12-03 no command on this Mac and no Homebrew formula or cask was named `miru`; other sources were not checked.
+Split into its own standalone design: **[miru.md](miru.md)**.
+- Background processes are supervised by `miru daemon` (independent of Ghostty, so they **survive closing the terminal window**), inspectable via `miru ps` / `miru logs`, attachable in a Ghostty tab or side split (`miru attach [--side]`), and surfaced automatically in `yzkr-header` via `~/.local/state/miru/status.json`.
 
-| Kind | Examples | On start |
-|---|---|---|
-| Background service | Desktop Commander | Goes to the side; the prompt stays free |
-| Full-screen app | Claude Code, YouTube Music | Opens in its own tab; leaving the tab keeps it running |
+## Window, font and colors (`terminal/ghostty.conf`)
 
-- `miru` lists processes with name, status and running time, as plain output with a closing line.
-- `miru <name>` fuzzy-matches the name and opens that process in a **new tab**. Several matches show a short pick list.
-- `miru <name> side` opens it beside the current view instead (proposed).
-- Which commands go to the side comes from a short list the owner controls, not from guessing by run time. A shortcut or prefix sends anything else there.
-- Starting a service shows `started in the background · type "miru" to watch`.
-- Statuses such as `waiting on you` need support per app; without it the status is just `running`.
-
-```text
-╭─ you · ~/YZKR/kaika/ on main !2
-╰─❯ miru
-NAME                STATUS       TIME
-desktop commander   ● running    2h 14m
-claude code         ● running    38m
- ─❯ done · 3 lines · 0.1s
-```
-
-## Window
-
-- Size: 170 columns × 46 rows, always opened centered.
-- Background 82% opaque with about 73% blur, carried over from the current Terminal.app profile.
-
-## Colors
-
-Picked by eye from a small preview of the wallpaper; sample exact shades when building.
+- **Size & `fuda` alignment:** Ghostty stays **Compact** in [`fuda`](fuda.md) (`1251 × 938` pt at 100% margin on the 1710 × 1112 MacBook screen). `terminal/ghostty.conf` is tuned to open at approximately this Compact size and centered, so Ghostty and `fuda` agree seamlessly without a post-launch resize jump.
+- **Transparency & blur:** `background-opacity = 0.82`, `background-blur = 30`, `macos-titlebar-style = transparent`.
+- **Font:** Ghostty's built-in **JetBrains Mono** (`font-size = 13`), with Japanese glyphs (`おかえり`) falling back cleanly to the system font.
+- **Colors:**
 
 | Use | Color |
 |---|---|
@@ -137,58 +135,26 @@ Picked by eye from a small preview of the wallpaper; sample exact shades when bu
 
 ## Approaches
 
-| | Ghostty + `tmux` | WezTerm | Own program or app | Fork of a terminal |
-|---|---|---|---|---|
-| Pinned top | A `tmux` pane running a script | A WezTerm pane set up in Lua | Drawn by us | Drawn by the changed terminal |
-| `miru` | `tmux` keeps processes alive after the window closes | Needs its own setup | Ours to build | Ours to build |
-| Updates | Both tools update normally | Last stable release was February 2024 | Ours plus its libraries | Upstream changes must be merged |
-| Risk | Copying and scrolling differ from other Mac apps unless configured | A header pane can be clicked or resized | Much more work | Most upkeep |
+**Chosen: Ghostty with its own split as the header** (replaced an earlier Ghostty + `tmux` build on 2026-12-03 so scrolling, selection, and `⌘K` stay native to Ghostty). `session.zsh` asks `ghostty.js` to create the header split, `yzkr-lines` counts output lines transparently, and `yzkr-header` draws the live view.
 
-**Chosen: Ghostty with its own split as the header.** Ghostty + `tmux` was built first. Scrolling was awkward there because `tmux` holds the scrollback, so it was replaced on 2026-12-03: the header is a Ghostty split set up through Ghostty's scripting, scrolling and selecting are Ghostty's own, and a small Rust program (`terminal/lines`) counts output lines. The agreed look no longer needs output to be wrapped in brackets, so this needs little code of our own. How `miru` keeps processes alive is decided in its own project.
+## Build status
 
-An earlier design wrapped all output in a continuous bracket with a pinned folder line. A throwaway Rust test showed that this could be built as an own program; the simpler prompt replaced it.
+| Step | Scope | Status |
+|---|---|---|
+| 1 | Window, colors, pinned header split, prompt and closing lines | **Built** |
+| 2 | Live values for `np`, `kaika`, `vpn`, `running`, `power`, `disk`, graphs, `claude` | **Built** |
+| 3 | `miru` background supervisor + header integration | **Designed** ([miru.md](miru.md)) |
+| 4 | `terminal/install` & `terminal/uninstall` scripts (via `kaika`, `-n`/`-y`, backups, `.command` association) | **Built** |
+| 5 | Companion CLIs (YouTube Music player, NordVPN/NordPass wrappers, etc.) | **Backlog** ([../TOMAKE.md](../TOMAKE.md)) |
 
-## First step
+## Install script (`terminal/install` & `terminal/uninstall`)
 
-Build the window, colors, pinned header and prompt with closing lines. Test first:
-
-- Counting output lines without altering output.
-- Selecting, copying and scrolling.
-- The header against clicks and divider dragging.
-
-Terminal.app stays available throughout.
-
-## Build order
-
-1. Window, colors, pinned header, prompt and closing lines.
-2. Real values for `np`, `kaika`, `vpn` and `running`.
-3. `miru`.
-4. The install script.
-5. Later pieces, each with its own design: shortcuts for apps, installs and passwords; files; notes; GitHub; YouTube Music.
-
-## Install script
-
-`terminal/install` makes every change needed to use the new setup in place of Terminal.app; `terminal/uninstall` undoes it.
-
-- All software (Ghostty, the Rust toolchain for the terminal's programs, the font and anything added later) is installed through `kaika`, not by calling Homebrew or downloading directly.
-- If `kaika` is missing, the script builds it from `kaika/` and runs `kaika setup` first.
-- It follows `kaika`'s flags: `-n` prints the plan and changes nothing, `-y` skips the confirmation. By default it shows the plan and asks.
-- It puts the configuration in place, backing up any file it would replace, and makes Ghostty the everyday terminal: it takes Terminal's place in the Dock and opens `.command` files. A separate launcher so that Spotlight finds it as "term" or "Terminal" was tried on 2026-12-03 and dropped by the owner.
-- Terminal.app is part of macOS and stays installed as a fallback.
-- Running it again is safe and brings an existing setup up to date.
-- `terminal/uninstall` restores the backups.
+- Installs Ghostty, Rust toolchain, and dependencies strictly through `kaika` (bootstrapping `kaika` first if missing).
+- Follows `-n` / `--dry-run` and `-y` / `--yes` per [conventions.md](conventions.md).
+- Installs assets to `~/.local/share/yzkr-terminal`, backs up replaced configs, makes Ghostty open `.command` files and take Terminal's Dock slot (while leaving Terminal.app untouched as fallback). Idempotent on re-run; `terminal/uninstall` restores backups.
 
 ## Constraints
 
 - Apple-silicon Mac, macOS 27, zsh, Homebrew.
-- The `np` line shows status only. The home screen never reads, shows or stores vault items.
-- The top section must not slow down the prompt: slow checks run in the background and are cached.
-
-## Open questions
-
-1. Do background processes survive closing the window? (Proposed: yes.)
-2. Font (needs Japanese characters to line up; a Nerd Font if icons are used).
-
-## Left to the builder
-
-- Behavior in narrow or short windows.
+- `np` line shows lock/unlock status only; never reads, displays or stores vault items.
+- Header never blocks the prompt: slow probes run asynchronously and share cached results.

@@ -1,6 +1,8 @@
 # AI OS: model setup
 
-Status: design, nothing built yet. Tracked in issue #1. Prices checked on OpenRouter on 2026-11-29; they change, so re-check before relying on them.
+Status: **design (no code yet)** · Updated: 2026-12-07
+
+Tracked in issue #1. Foundation doc: [ai-os.md](ai-os.md). Prices checked on OpenRouter on 2026-11-29 and 2026-12-01; prices move, so re-check before relying on them.
 
 ## Idea
 
@@ -58,12 +60,45 @@ Alternative: Vercel AI Gateway. No markup, an EU endpoint and zero data retentio
 
 Risk: if the free deciders end, Tier 1 costs about $0.14 a month. Re-check pricing before relying on "free".
 
+## Resilience, privacy tiers and guardrails
+
+### Schema-constrained fallback for Tier 1 outages
+Both Perplexity deciders (`pplx-decider-*`) and `liquid/d1.3-ultra` are served by a **single upstream provider** and can rate-limit or go offline. Every caller goes through one client interface with automatic fallback:
+
+1. **Primary:** Tier 1 decision model (strict closed option set, no free text).
+2. **Fallback:** Tier 2 model called with strict structured output (`response_format` JSON schema constraining `choice` to the closed option keys + `none_of_these`, reasoning off, `max_tokens` tightly capped).
+3. **Hard degrade:** if both fail or time out, fall back cleanly to deterministic rules or hold the item in `Inbox/` / ask the user — never stall an interactive workflow or silently misfile.
+
+### Data-privacy tiers
+Every request is tagged with a privacy tier enforced in code before any network call is made:
+
+| Tier | What it covers | Allowed routing |
+| :-- | :-- | :-- |
+| **Public** | Public package names, open-web candidate titles/URLs, public repo metadata | Free tiers OK (e.g. `kaika`'s free Gemini key, OpenRouter free promotions) |
+| **Personal vault** | Obsidian notes, Kura packages, session logs, private project context | **Zero Data Retention (ZDR) mandatory** (`data_collection: "deny"`, ZDR-verified providers only; never routed to free training tiers) |
+| **Secrets** | API keys, passwords, `np` vault items, private keys, personal admin/ID documents | **Local-only — never sent to any cloud model.** Deterministic secret scanner blocks requests containing secret patterns before egress |
+
+### Local spend and request circuit breaker
+Because an event-driven OS daemon can accidentally trigger a loop (e.g. a file watcher firing repeatedly), the local gateway client enforces hard caps independently of OpenRouter's balance:
+
+- **Per-hour cap:** e.g. `300` requests / `$0.25` estimated spend.
+- **Per-day cap:** e.g. `2,000` requests / `$1.00` estimated spend.
+- **On trip:** refuse new cloud calls, log the offending caller and rate, post one macOS notification, and degrade all callers to rules-only / `Inbox/` holding until the window resets or the user acknowledges it.
+
+## Candidates added 2026-12-01 (checked on OpenRouter, test before adopting)
+
+- **`liquid/d1.3-ultra`** (Tier 1): decision model, no text output. $0.042 in / free out, 66K context, text and images, about 0.28 s latency, one provider, not in EU in-region routing. About $0.60 a month at 24,000 routing calls. Test against the Perplexity deciders on real examples.
+- **`deepseek/deepseek-v4.1-flash`** (Tiers 2 and 3, autocomplete test): cheapest provider $0.051 / $0.567, most $0.12 to $0.30 in and $0.50 to $1.20 out; 1M context, text and images; best providers about 0.14 to 0.24 s latency. Pin a fast US provider; tool-call reliability varies by provider; turn reasoning off for quick tasks.
+- **`tencent/hy4-flash`** (cheap fallback for bulk or very long context): $0.05 to $0.07 in / $0.20 to $0.28 out, cached input $0.003, 1M context, best latency about 0.68 s. Weaker on agentic coding. Pin US providers and zero data retention.
+- Autocomplete needs about 0.3 s; test a pinned DeepSeek provider and, if it fails, a small local model.
+- Realistic total with autocomplete: about $1 to $3 a month, so one larger top-up lasts months.
+
 ## Top-up plan
 
-Budget: about €4 to €5 a month, which is roughly 5 times the estimate above.
+Budget: about €4 to €5 a month, which is roughly 5 times the base estimate above (and still comfortably above the $1 to $3 autocomplete estimate).
 
 - Top-ups happen **only on Mondays, manually**: check the OpenRouter balance and top up if it is under $1.
 - No auto top-up. It fires whenever the balance drops, on any day.
-- Because of the $0.80 minimum fee, any purchase under about $14.50 pays a flat $0.80. A $5 top-up therefore costs about 16% in fees, and fewer, larger top-ups are cheaper. At the estimated spend, $5 lasts several months, so a monthly top-up is not needed.
+- Because of the $0.80 minimum fee, any purchase under about $14.50 pays a flat $0.80. A $5 top-up therefore costs about 16% in fees, and fewer, larger top-ups are cheaper. At the estimated spend, a larger top-up lasts several months, so a monthly top-up is not needed.
 - After the first week of real use, compare actual spend to the table and adjust.
 - An optional weekly Monday reminder to check the balance has been offered but is not set up yet.

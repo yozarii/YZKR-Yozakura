@@ -1,3 +1,5 @@
+> **ARCHIVED:** Historical v0 specification (2026-11-21). See the living design doc at [../kaika.md](../kaika.md).
+
 # kaika: the universal package manager
 
 Status: built and working on `feature/kaika`; see "As built" at the end for what changed from the first draft. Date: 2026-11-21.

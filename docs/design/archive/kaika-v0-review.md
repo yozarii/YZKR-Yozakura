@@ -1,3 +1,5 @@
+> **ARCHIVED:** Historical v0 independent review (2026-11-22). See the living design doc at [../kaika.md](../kaika.md).
+
 # kaika: independent review and cleanup, 2026-11-22
 
 Reviewed: `kaika/` at `82fd266` (branch `feature/kaika`), all of `src/`, `tests/`, the design doc and the README.
