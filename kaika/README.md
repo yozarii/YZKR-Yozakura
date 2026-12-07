@@ -12,6 +12,7 @@ kaika install https://vendor.com/app  # an app no database knows: kaika scans th
 kaika install rectangle -n             # print the plan only
 kaika install ghost -y                 # no prompt (needed when there is no terminal)
 kaika upgrade --all                    # every backend, plus vendor-site apps via their release feeds
+kaika restart --all                    # quit and reopen every running app (not the terminal it runs in)
 kaika uninstall zen --zap              # also remove support files, caches and preferences
 kaika list | search | info | update | outdated | doctor | cleanup | config
 kaika --version                        # doctor prints the version too
@@ -102,21 +103,79 @@ servers and AI skills are not built yet.
 
 The browsers keep extensions up to date themselves.
 
+## What `upgrade --all` does when something fails
+
+The steps do not depend on each other, so a failed one is reported at the end and the rest still run. An adopted app
+whose cask says it updates itself (Claude, Gemini) is left to do that. If Homebrew cannot take over another adopted app
+(macOS protects some apps from being changed, even by root), the app stays as it is, that is not an error, and kaika
+does not try again unless you name it.
+
 ## Apps installed without kaika
 
-Every command (except `doctor`, `config` and dry runs) first adopts everything kaika has not recorded: apps, also in
-folders inside the applications folders, packages
-that `brew`, `npm`, `uv`, `mas`, `pip`, `cargo` or an editor already has, and programs copied into `/usr/local/bin`,
-`~/.local/bin` or `~/bin`. Browser extensions and Sine mods are listed too. `uninstall` moves a Firefox or Zen
-extension, or a Sine mod, to the Trash; an open browser is quit first and opened again, as the plan says. Chrome, Brave
-and Edge put a deleted extension back, so for those kaika opens the extension's page and you click Remove. Only kaika's records
-change. Each gets the best update source found: the recipe of that name, the cask that installs exactly that bundle
-(handed to Homebrew at its first `upgrade`, shown in the plan), or the app's own Sparkle feed. An app with none can
-still be uninstalled (to the Trash). Apple's apps and other programs' helpers are listed as part of macOS and are not
-removed. `kaika config set adopt off` turns this off.
+They are listed, and `kaika status` shows them as waiting to be adopted: apps, also in folders inside the applications
+folders, packages that `brew`, `npm`, `uv`, `mas`, `pip`, `cargo` or an editor already has, and programs copied into
+`/usr/local/bin`, `~/.local/bin` or `~/bin`. `kaika adopt <name>` or `kaika adopt --all` takes them in, after showing
+the plan (`-n` only shows it). `kaika config set adopt on` makes every command do that by itself.
 
-`kaika schedule on` also adopts in the background: a launchd agent (`io.kaika.adopt`) runs `kaika list --json` when
-something appears in an applications or package folder, at login and hourly. `kaika schedule off` removes it.
+Adopting changes only kaika's records. Each thing gets the best update source found: the recipe of that name, the cask
+that installs exactly that bundle (handed to Homebrew at its first `upgrade`, shown in the plan), or the app's own
+Sparkle feed. An app with none can still be uninstalled (to the Trash). Apple's apps and other programs' helpers are
+recorded as part of macOS and are not removed.
+
+Browser extensions and Sine mods are listed without adopting. `uninstall` moves a Firefox or Zen extension, or a Sine
+mod, to the Trash; an open browser is quit first and opened again, as the plan says. Chrome, Brave and Edge put a
+deleted extension back, so for those kaika opens the extension's page and you click Remove.
+
+## Status, and answers without waiting
+
+`kaika status` shows how much is installed, which packages have updates and what is waiting to be adopted. While the
+watching job is on, the same as `status --json` is kept in `~/.kaika/status.json` for other programs to read.
+
+`kaika schedule on` adds a daily update notification and a watching job (the launchd agent `io.kaika.watch`). The job
+looks again when something changes in an applications, package or add-on folder, at login and hourly, and saves what it
+finds. While it is on, `list`, `status` and `outdated` print the saved answer at once, with its age, and refresh it in
+the background. `--json` always looks again. The job never installs or adopts anything. It does not watch Downloads: a
+file there is not installed yet. `kaika schedule off` removes both.
+
+## How updates are found
+
+Package managers are asked what is outdated, but they only know what they recorded. So every app is also read from disk
+and asked where its releases are, in this order:
+
+1. an app with an App Store receipt: the store of your country;
+2. a Sparkle feed (`SUFeedURL`) or an electron-updater file (`app-update.yml`) inside the app;
+3. the Homebrew cask that describes it, and the vendor's newest GitHub release where the cask downloads from there.
+
+App Store apps that `mas` lists are looked up in the store as well, and Rust toolchains through `rustup check`. An
+update that `upgrade --all` cannot install carries a note saying how to get it. Apps for which nothing above answers are
+named as not checkable. Browser and editor add-ons are updated by their browsers and editors and are not checked.
+
+An app kaika recorded but Homebrew has not taken over still counts as waiting to be adopted; `kaika adopt <name>` hands
+it to Homebrew.
+
+## Hiding, pinning and blocking
+
+Nothing is held back until you say so; the lists are in `~/.kaika/rules.toml`. Items are named `name` or `source:name`.
+
+| command | effect | undo |
+|---|---|---|
+| `kaika hide <name>` | left out of `list` (`--all` shows it), `status` and notifications | `unhide` |
+| `kaika pin <name>` | stays at its version: no update offered or run, and Homebrew items are pinned in Homebrew too | `unpin` |
+| `kaika block <name>` | not installed or upgraded by kaika (`-f` overrides), and pointed out when it is there | `unblock` |
+
+`hide`, `pin` and `block` without a name print their list. An app that updates itself can still do so when pinned, and
+a block does not stop an app from being opened: for that, uninstall it, or limit it with Screen Time.
+
+## What is new
+
+`kaika status` lists what first appeared in the last seven days: anything in its list, and launch agents and daemons
+(`service:...`), which installers leave behind. The watching job posts one notification for what turned up without kaika
+installing it.
+
+## Upgrading apps that update themselves
+
+Homebrew skips casks that claim to update themselves. kaika includes them, in `outdated` and in `upgrade`, because many
+do not (or were told not to). Homebrew quits a running app while it upgrades it, and the plan says which casks those are.
 
 ## The list
 
@@ -128,6 +187,9 @@ package, and `--json` is unchanged.
 With a Gemini key the groups are chosen by `gemini-3.8-flash` from `source:name` pairs, once per item, remembered in
 `~/.kaika/groups.toml`. That sends the names of your installed software to Google. Browser and editor extensions are
 never sent. Without a key, or with models off, the grouping goes by source.
+
+Gemini can take half a minute, so `list` never waits for it: new items are shown under a group chosen by source while
+kaika asks in the background, and move into place the next time.
 
 ## Missing tools
 

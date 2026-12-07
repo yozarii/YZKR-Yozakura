@@ -161,6 +161,7 @@ esac"#,
             .env("HOME", &self.home)
             .env("KAIKA_APPS_DIR", &self.apps)
             .env("KAIKA_LOCAL_BIN", self.root.path().join("localbin"))
+            .env("KAIKA_LIBRARY", self.root.path().join("Library"))
             .env("KAIKA_BREW_PREFIX", self.root.path().join("brew"))
             .env("KAIKA_MODELS", "off")
             .env("KAIKA_BROWSER", "off")
@@ -214,6 +215,9 @@ esac"#,
         self.stub("open", 0, Match::Any);
         // Never ask the real process list: no browser is open unless a test says so.
         self.stub("pgrep", 1, Match::Any);
+        // Nor the real list of running apps: `restart` would quit them.
+        self.stub("lsappinfo", 0, Match::Any);
+        self.stub("ps", 0, Match::Any);
         self.good_signature("ABCDE12345");
         self.reply(Sandbox::PROBE, "");
         self

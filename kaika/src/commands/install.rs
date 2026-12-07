@@ -20,6 +20,7 @@ use crate::outcome::Outcome;
 use crate::plan::{Action, Plan};
 use crate::plugin::{self, Extension, Kind, Query};
 use crate::recipe::{self, Asset};
+use crate::rules::{Rules, covers};
 use crate::select::{self, Choice, Target};
 
 /// What a name resolved to: a backend package, or a vendor download. The note, if any, goes into the plan.
@@ -39,10 +40,23 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
         title: format!("install {}", names.join(", ")),
         actions: vec![],
         warnings: vec![],
+        keep_going: false,
     };
     let mut sources = vec![];
     let (mut browsers, mut extensions) = (vec![], vec![]);
+    let rules = Rules::load(&ctx.dirs)?;
+    let refuse = |source: &str, name: &str| -> KResult {
+        if act.force || !covers(&rules.blocked, source, name) {
+            return Ok(());
+        }
+        Err(KErr::fail(format!(
+            "{name} is blocked; `kaika unblock {name}` lifts that (-f installs it anyway)"
+        )))
+    };
     for n in names {
+        // Before anything is looked up, where the name alone says it.
+        let (source, name) = n.split_once(':').unwrap_or(("", n));
+        refuse(source, name)?;
         step(ctx, &format!("Resolving \"{n}\""));
         let is_url = n.starts_with("https://") || n.starts_with("http://");
         let (resolution, explicit_source) = if is_url {
@@ -57,8 +71,13 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
             let explicit = t.source.is_some();
             (resolve_install(ctx, &t, act)?, explicit)
         };
-        if let Resolution::Backend { cand, .. } = &resolution {
-            sources.push(cand.source.clone());
+        match &resolution {
+            Resolution::Backend { cand, .. } => {
+                refuse(&cand.source, &cand.name)?;
+                sources.push(cand.source.clone());
+            }
+            Resolution::Direct(job, _) => refuse("direct", &job.name)?,
+            Resolution::Addon(_) => {}
         }
         match resolution {
             Resolution::Addon(a) => {
@@ -518,6 +537,23 @@ fn name_from_url(url: &str) -> String {
     {
         return repo.to_string();
     }
+    // A download names its app (`.../Antigravity.dmg`), where a storage host (`storage.googleapis.com`) names nothing.
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let file = path.rsplit('/').next().unwrap_or_default();
+    let lower = file.to_lowercase();
+    if [".dmg", ".zip", ".pkg", ".tar.gz", ".tgz"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+    {
+        let word: String = file
+            .chars()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect::<String>()
+            .to_lowercase();
+        if word.len() >= 2 {
+            return word;
+        }
+    }
     let labels: Vec<&str> = host.split('.').collect();
     labels
         .get(labels.len().saturating_sub(2))
@@ -533,5 +569,20 @@ fn from_url(ctx: &Ctx, url: &str, act: Act) -> KResult<Resolution> {
         Outcome::Unsure(why) => Err(KErr::fail(format!(
             "could not find a download at {url}: {why}; nothing changed"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::name_from_url;
+
+    #[test]
+    fn a_download_names_its_app_and_a_site_names_itself() {
+        assert_eq!(
+            name_from_url("https://storage.googleapis.com/x/darwin-arm/Antigravity.dmg?v=1"),
+            "antigravity"
+        );
+        assert_eq!(name_from_url("https://github.com/o/tool/releases"), "tool");
+        assert_eq!(name_from_url("https://www.vendor.com/download"), "vendor");
     }
 }

@@ -10,10 +10,10 @@ pub mod pip;
 pub mod uv;
 
 use crate::runner::{Runner, argv};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A package as a backend reports it: installed, or outdated with its newer version.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Pkg {
     pub name: String,
     pub version: String,
@@ -32,7 +32,7 @@ pub struct Candidate {
 
 /// One package source. An adapter shells out to the real tool through a `Runner` and parses its output; it never
 /// decides anything about trust (that is `select` and `decision`).
-pub trait Backend {
+pub trait Backend: Sync {
     /// Source id as used in `source:name` and in the manifest.
     fn id(&self) -> &'static str;
     /// Program that must be on PATH for this backend to be usable.
@@ -45,6 +45,11 @@ pub trait Backend {
     fn upgrade_argv(&self, reference: Option<&str>) -> Vec<String>;
     fn outdated(&self, _r: &dyn Runner) -> Vec<Pkg> {
         Vec::new()
+    }
+    /// Whether `outdated` really asks the tool (an empty answer then means there is nothing to upgrade, where
+    /// otherwise it only means this backend cannot tell).
+    fn reports_outdated(&self) -> bool {
+        false
     }
     /// One line saying what the package is, fetched only when a decision needs it.
     fn describe(&self, _r: &dyn Runner, _reference: &str) -> String {

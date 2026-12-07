@@ -7,26 +7,50 @@ Mac, whatever carries it.
 
 ### What it does
 
+- **Hide, pin and block.** `kaika hide`, `pin` and `block` (with `unhide`, `unpin`, `unblock`) decide what is listed,
+  upgraded and installed.
+- **New installs are pointed out**, including the launch agents and daemons installers leave behind.
+- **Updates are checked at the source.** Every app is compared with what is on disk, using the App Store, the update
+  feed the app declares or its cask and vendor releases; App Store apps and Rust toolchains are covered too.
+- **`kaika status`** shows how much is installed, what has updates and what is waiting to be adopted.
+- **Adopting is yours to decide.** `kaika adopt <name>` or `--all` takes things in; `config set adopt on` restores
+  doing it by itself.
+- **Answers are ready.** With `kaika schedule on` a watching job keeps `list`, `status` and `outdated` saved.
+- **Self-updating casks are upgraded too.**
+- **`list` is quick.** The package managers are asked once, all at the same time, and Gemini groups new items in the
+  background instead of keeping the list waiting.
+
+- **`upgrade --all` goes on.** Self-updating apps are no longer handed to Homebrew, an app Homebrew cannot take over is
+  left as it is, and one failed step no longer stops the others.
+
+- **`upgrade --all` only runs what has something to do.** A backend with nothing outdated adds no step (and no
+  administrator prompt), a held-back package is named in a warning, and a cask that Homebrew records ahead of the app on
+  disk (an interrupted upgrade) is reinstalled, since `brew upgrade` sees nothing to do there.
+
+- **`kaika restart --all`** quits every running app as its Quit menu would, then opens them again in the background.
+  The terminal kaika runs in (and any other app it runs inside) stays; an app that asks to save stays open too.
+
+- **Files added to an app survive its updates.** What a mod loader (such as Sine in Zen) puts inside an app is kept
+  and put back after `upgrade`, or by the background job when the app updated itself.
+
+- **A download URL names its app**, not the storage host it is served from.
+
 - **Browser extensions can be installed** into Zen and Firefox from Mozilla's store (checksum verified) and into Chrome
   from the Web Store, by name or store address.
 
 - **Browser add-ons can be uninstalled.** Firefox and Zen extensions and Sine mods go to the Trash, with the browser
   quit and reopened around it; for Chrome, Brave and Edge kaika opens the extension's page.
 
-- **Adoption everywhere.** Every command adopts first, apps in subfolders of the applications folders included, and
-  `kaika schedule on` also adopts in the background as things appear. One kaika changes the records at a time.
+- **One kaika changes the records at a time**, and apps in subfolders of the applications folders are found.
 
 - **Missing tools come along.** An install that needs Homebrew, Node, `uv`, `mas`, `cargo` or an editor asks for it and
   puts it in the same plan.
 - **A grouped list.** On a terminal `kaika list` shows groups in columns and folds runtimes, libraries and add-ons;
   `kaika list <group>` or `--all` opens them. Gemini picks the groups from the names. Long lines wrap with an indent.
-- **Everything is taken in**: existing packages (also `pip` and `cargo`), hand-copied programs, browser extensions and
-  Sine mods, and macOS's own apps (listed, never removed).
-
+- **Everything is listed**: existing packages (also `pip` and `cargo`), hand-copied programs, browser extensions and
+  Sine mods, and macOS's own apps (never removed).
 - **Plugin-style queries and editor extensions** for VS Code, Cursor and Windsurf (`prettier vscode ext`); mod
   managers such as `sine mod mgr`.
-- **Adoption.** Apps installed without kaika are recorded as soon as it sees them, so they can be uninstalled and,
-  where a cask, recipe or app feed exists, upgraded.
 - **First-run setup.** `kaika setup` installs what is missing (Homebrew with its Command Line Tools, Node, `mas`, `uv`)
   from one plan, offers Python, and walks you through a free Gemini key with a test call. A Mac without Homebrew gets it
   before its first install.

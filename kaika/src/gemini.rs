@@ -391,11 +391,15 @@ fn argmax(p: &[(String, f64)]) -> usize {
 impl Decider for GeminiDecider<'_> {
     // Nothing to load: `preload` stays the default no-op, so discovery never waits on a model.
 
+    fn group_is_slow(&self) -> bool {
+        self.enabled
+    }
+
     fn group(&self, items: &[String], groups: &[&str]) -> Result<Vec<(String, String)>, String> {
         if !self.enabled {
             return Err("models are off".into());
         }
-        let body = self.post(&flash_url(), &group_request(items, groups), 45)?;
+        let body = self.post(&flash_url(), &group_request(items, groups), 90)?;
         parse_groups(&body)
             .ok_or_else(|| api_error(&body).unwrap_or_else(|| "flash gave no usable answer".into()))
     }

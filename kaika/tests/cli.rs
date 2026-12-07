@@ -301,12 +301,13 @@ fn uninstalling_something_not_installed_fails() {
 #[test]
 fn a_hand_managed_app_is_listed_but_never_touched() {
     let s = sandbox();
+    adopting_by_itself(&s);
     std::fs::create_dir(s.apps.join("Safari.app")).unwrap();
     s.cmd()
         .args(["uninstall", "Safari", "-y"])
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("managed by hand"));
+        .stderr(predicate::str::contains("kaika adopt Safari"));
 }
 
 #[test]
@@ -336,6 +337,7 @@ fn upgrade_needs_names_or_all() {
 fn an_app_store_upgrade_says_up_front_that_administrator_rights_are_needed() {
     let s = sandbox();
     s.reply("mas list", "497799835  Xcode  (15.0)\n");
+    s.reply("mas outdated", "497799835  Xcode  (15.0 -> 15.1)\n");
     s.cmd()
         .args(["upgrade", "Xcode", "-n"])
         .assert()
@@ -352,9 +354,24 @@ fn an_app_store_upgrade_says_up_front_that_administrator_rights_are_needed() {
         ));
 }
 
+/// Something is outdated in every backend that can say so.
+fn outdated_everywhere(s: &Sandbox) {
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.reply(
+        "brew outdated --cask --verbose --greedy-auto-updates",
+        "zen (1.0) < 1.2\n",
+    );
+    s.reply("mas outdated", "497799835  Xcode  (15.0 -> 15.1)\n");
+    s.reply(
+        "npm outdated -g --json",
+        r#"{"typescript":{"current":"5.4.0","latest":"5.5.0"}}"#,
+    );
+}
+
 #[test]
-fn upgrade_all_asks_every_available_backend() {
+fn upgrade_all_asks_every_backend_that_has_something_to_upgrade() {
     let s = sandbox();
+    outdated_everywhere(&s);
     s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
     let c = s.calls();
     for want in [
@@ -373,6 +390,7 @@ fn a_backend_that_is_not_installed_is_skipped() {
     let s = Sandbox::new();
     s.stub("brew", 0, Match::Exact);
     s.stub("curl", 0, Match::Any); // the connectivity probe must not reach the real network
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
     s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
     assert!(!s.calls().contains("npm") && s.calls().contains("brew upgrade"));
 }
@@ -3002,6 +3020,15 @@ fn the_first_install_on_a_mac_without_homebrew_runs_setup_after_asking() {
 // ---------- adopting what was installed without kaika ----------
 
 /// An app someone dragged into the applications folder.
+/// `kaika config set adopt on`.
+fn adopting_by_itself(s: &Sandbox) {
+    std::fs::create_dir_all(s.kaika_home()).unwrap();
+    let file = s.kaika_home().join("kaika.toml");
+    let mut config = std::fs::read_to_string(&file).unwrap_or_default();
+    config.push_str("adopt = \"on\"\n");
+    std::fs::write(file, config).unwrap();
+}
+
 fn outside_app(s: &Sandbox, name: &str, bundle_id: &str, extra: &str) -> std::path::PathBuf {
     let app = s.apps.join(format!("{name}.app"));
     std::fs::create_dir_all(app.join("Contents")).unwrap();
@@ -3019,6 +3046,7 @@ fn outside_app(s: &Sandbox, name: &str, bundle_id: &str, extra: &str) -> std::pa
 #[test]
 fn an_outside_app_is_adopted_on_sight_and_can_be_uninstalled() {
     let s = sandbox();
+    adopting_by_itself(&s);
     let app = outside_app(&s, "Wall Paper", "x.Wallpaper", "");
     s.cmd()
         .arg("list")
@@ -3056,6 +3084,7 @@ fn an_outside_app_is_adopted_on_sight_and_can_be_uninstalled() {
 #[test]
 fn apples_own_apps_and_adoption_switched_off_are_left_alone() {
     let s = sandbox();
+    adopting_by_itself(&s);
     outside_app(&s, "Safari", "com.apple.Safari", "");
     s.cmd().arg("list").assert().success();
     assert!(
@@ -3091,6 +3120,7 @@ fn a_dry_run_adopts_nothing() {
 #[test]
 fn an_adopted_app_that_a_cask_carries_is_handed_to_homebrew_on_upgrade() {
     let s = sandbox();
+    adopting_by_itself(&s);
     let app = outside_app(&s, "Claude", "com.anthropic.claude", "");
     // A same-named cask for another product must not match.
     outside_app(&s, "Gemini", "com.google.GeminiMacOS", "");
@@ -3132,6 +3162,7 @@ fn an_adopted_app_that_a_cask_carries_is_handed_to_homebrew_on_upgrade() {
 #[test]
 fn an_adopted_app_with_an_update_feed_is_checked_against_it() {
     let s = sandbox();
+    adopting_by_itself(&s);
     outside_app(
         &s,
         "Feedy",
@@ -3269,6 +3300,7 @@ fn plugin_kinds_that_are_not_built_yet_say_so_and_change_nothing() {
 fn packages_hand_copied_programs_and_browser_add_ons_are_all_taken_in() {
     use std::os::unix::fs::PermissionsExt;
     let s = sandbox();
+    adopting_by_itself(&s);
     s.reply("brew leaves", "jq\n")
         .reply("brew list --formula --versions", "jq 1.7\n");
     let bin = s.root.path().join("localbin");
@@ -3317,36 +3349,112 @@ fn packages_hand_copied_programs_and_browser_add_ons_are_all_taken_in() {
     assert!(!s.manifest().contains("name = \"jq\""), "{}", s.manifest());
 }
 
+/// Wait for what `list` leaves to a background process.
+fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("never happened: {what}");
+}
+
+/// A grouped `list` on an 80 column terminal with a Gemini key.
+fn grouped_list(s: &Sandbox, args: &[&str]) -> assert_cmd::assert::Assert {
+    s.cmd()
+        .env("COLUMNS", "80")
+        .env("KAIKA_MODELS", "on")
+        .env("GEMINI_API_KEY", "k")
+        .args(args.to_vec())
+        .assert()
+        .success()
+}
+
 #[test]
-fn on_a_terminal_the_list_is_grouped_by_gemini_and_folds_the_clutter() {
+fn on_a_terminal_the_list_never_waits_for_gemini_and_is_grouped_the_next_time() {
     let s = sandbox();
     s.reply("brew leaves", "node\nripgrep\n")
         .reply("brew list --formula --versions", "node 26\nripgrep 14\n");
     let answer = serde_json::json!({"candidates":[{"content":{"parts":[{"text": serde_json::json!([
         {"item":"brew:node","group":"Runtimes & package managers"},
         {"item":"brew:ripgrep","group":"Developer tools"}]).to_string()}]}}]});
+    // Gemini answers only once it is let go, as slowly as it likes.
+    let release = s.root.path().join("release");
     s.custom_stub(
         "curl",
-        &format!("case \"$*\" in *-K*) cat >/dev/null; printf '%s' '{answer}' ;; esac"),
+        &format!(
+            "case \"$*\" in *-K*) cat >/dev/null; i=0; while [ ! -f '{}' ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done; printf '%s' '{answer}' ;; esac",
+            release.display()
+        ),
     );
-    let run = |args: &[&str]| {
-        s.cmd()
-            .env("COLUMNS", "80")
-            .env("KAIKA_MODELS", "on")
-            .env("GEMINI_API_KEY", "k")
-            .args(args.to_vec())
-            .assert()
-            .success()
-    };
-    run(&["list"]).stdout(
+    let started = std::time::Instant::now();
+    grouped_list(&s, &["list"]).stdout(
+        predicate::str::contains("==> Developer tools (2)")
+            .and(predicate::str::contains("in the background")),
+    );
+    assert!(started.elapsed().as_secs() < 10, "list waited for Gemini");
+    std::fs::write(&release, "").unwrap();
+    let groups = s.kaika_home().join("groups.toml");
+    eventually("the groups are saved", || groups.exists());
+    grouped_list(&s, &["list"]).stdout(
         predicate::str::contains("==> Developer tools (1)\nripgrep")
             .and(predicate::str::contains("Runtimes & package managers (1)"))
-            .and(predicate::str::contains("node\n").not()),
+            .and(predicate::str::contains("node\n").not())
+            .and(predicate::str::contains("in the background").not()),
     );
-    run(&["list", "runtimes"])
+    grouped_list(&s, &["list", "runtimes"])
         .stdout(predicate::str::contains("node").and(predicate::str::contains("26")));
     // Remembered: asked only once.
     assert_eq!(s.calls().matches("-K -").count(), 1, "{}", s.calls());
+}
+
+#[test]
+fn a_grouping_that_failed_is_explained_and_not_retried_at_once() {
+    let s = sandbox();
+    s.reply("brew leaves", "ripgrep\n")
+        .reply("brew list --formula --versions", "ripgrep 14\n");
+    s.custom_stub(
+        "curl",
+        "case \"$*\" in *-K*) cat >/dev/null; printf '%s' '{\"error\":{\"message\":\"quota used up\"}}' ;; esac",
+    );
+    grouped_list(&s, &["list"]);
+    let failed = s.kaika_home().join("groups.error");
+    eventually("the failure is noted", || failed.exists());
+    grouped_list(&s, &["list"]).stdout(
+        predicate::str::contains("Grouped by source only")
+            .and(predicate::str::contains("quota used up")),
+    );
+    assert_eq!(s.calls().matches("-K -").count(), 1, "{}", s.calls());
+}
+
+#[test]
+fn list_asks_each_package_manager_once() {
+    let s = sandbox();
+    s.cmd().arg("list").assert().success();
+    for call in ["brew leaves", "brew list --cask --versions", "uv tool list"] {
+        assert_eq!(s.calls().matches(call).count(), 1, "{call}: {}", s.calls());
+    }
+}
+
+#[test]
+fn the_package_managers_are_asked_at_the_same_time() {
+    let s = sandbox();
+    // brew only answers once npm has been asked too: asked one after the other, it would give up empty.
+    let asked = s.root.path().join("npm-asked");
+    s.custom_stub(
+        "brew",
+        &format!(
+            "case \"$*\" in leaves) i=0; while [ ! -f '{0}' ]; do [ $i -ge 50 ] && exit 0; sleep 0.1; i=$((i+1)); done; echo jq ;; 'list --formula --versions') echo 'jq 1.7' ;; esac",
+            asked.display()
+        ),
+    );
+    s.custom_stub("npm", &format!(": > '{}'", asked.display()));
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("jq"));
 }
 
 #[test]
@@ -3434,6 +3542,7 @@ fn installing_and_searching_take_in_outside_apps_too() {
         vec!["search", "cowsay"],
     ] {
         let s = sandbox();
+        adopting_by_itself(&s);
         outside_app(&s, "Other", "x.other", "");
         let _ = s.cmd().args(&args).assert();
         assert!(
@@ -3447,6 +3556,7 @@ fn installing_and_searching_take_in_outside_apps_too() {
 #[test]
 fn apps_in_folders_inside_applications_are_found() {
     let s = sandbox();
+    adopting_by_itself(&s);
     let app = outside_app(&s, "Nested", "x.nested", "");
     let folder = s.apps.join("Web Apps");
     std::fs::create_dir_all(&folder).unwrap();
@@ -3462,6 +3572,7 @@ fn apps_in_folders_inside_applications_are_found() {
 #[test]
 fn a_command_that_only_reads_does_not_write_while_another_kaika_is_at_work() {
     let s = sandbox();
+    adopting_by_itself(&s);
     outside_app(&s, "Other", "x.other", "");
     std::fs::create_dir_all(s.kaika_home()).unwrap();
     let lock = std::fs::File::create(s.kaika_home().join("lock")).unwrap();
@@ -3474,19 +3585,33 @@ fn a_command_that_only_reads_does_not_write_while_another_kaika_is_at_work() {
 }
 
 #[test]
-fn the_schedule_also_adopts_in_the_background_whenever_something_is_added() {
+fn the_schedule_also_watches_what_gets_installed_and_adopts_nothing() {
     let s = sandbox();
-    let file = s.home.join("Library/LaunchAgents/io.kaika.adopt.plist");
+    zen_profile(&s);
+    let agents = s.home.join("Library/LaunchAgents");
+    let old = agents.join("io.kaika.adopt.plist");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(&old, "").unwrap();
+    std::fs::create_dir_all(s.root.path().join("brew/lib/python3.13/site-packages")).unwrap();
+    let file = agents.join("io.kaika.watch.plist");
     s.cmd().args(["schedule", "on"]).assert().success();
-    let plist = std::fs::read_to_string(&file).unwrap();
     assert!(
-        plist.contains("<key>WatchPaths</key>")
-            && plist.contains(&s.apps.display().to_string())
-            && plist.contains("/Cellar</string>")
-            && plist.contains("<string>list</string>")
-            && plist.contains("<key>RunAtLoad</key><true/>"),
-        "{plist}"
+        !old.exists(),
+        "the job that adopted by itself is still there"
     );
+    let plist = std::fs::read_to_string(&file).unwrap();
+    for want in [
+        "<key>WatchPaths</key>".to_string(),
+        s.apps.display().to_string(),
+        "/Cellar</string>".into(),
+        "/python3.13/site-packages</string>".into(),
+        "/p.default/extensions</string>".into(),
+        "/p.default/chrome/sine-mods</string>".into(),
+        "<string>refresh</string>".into(),
+        "<key>RunAtLoad</key><true/>".into(),
+    ] {
+        assert!(plist.contains(&want), "{want} missing from {plist}");
+    }
     s.cmd().args(["schedule", "off"]).assert().success();
     assert!(!file.exists());
 }
@@ -3731,4 +3856,741 @@ fn an_extension_for_an_unnamed_browser_asks_which() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("zen, chrome"));
+}
+
+/// Two apps installed by hand that casks carry; `claude`'s cask says whether the app updates itself.
+fn two_adopted_cask_apps(s: &Sandbox, claude_updates_itself: bool) -> std::path::PathBuf {
+    let app = outside_app(s, "Claude", "com.anthropic.claude", "");
+    outside_app(s, "Gemini", "com.google.gemini", "");
+    s.reply(
+        "brew info --cask --json=v2 claude",
+        &format!(
+            r#"{{"casks":[{{"token":"claude","auto_updates":{claude_updates_itself},"artifacts":[{{"app":["Claude.app"]}}]}}]}}"#
+        ),
+    )
+    .reply(
+        "brew info --cask --json=v2 gemini",
+        r#"{"casks":[{"token":"gemini","artifacts":[{"app":["Gemini.app"]}]}]}"#,
+    );
+    s.cmd().arg("list").assert().success();
+    app
+}
+
+#[test]
+fn an_app_that_updates_itself_is_not_handed_to_homebrew() {
+    let s = sandbox();
+    adopting_by_itself(&s);
+    two_adopted_cask_apps(&s, true);
+    s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
+    let c = s.calls();
+    assert!(!c.contains("--adopt claude"), "{c}");
+    assert!(c.contains("--adopt gemini"), "{c}");
+    s.cmd()
+        .args(["upgrade", "Claude", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("updates itself"));
+    assert!(!s.calls().contains("--adopt claude"));
+    s.cmd()
+        .args(["upgrade", "Claude", "-y", "-f"])
+        .assert()
+        .success();
+    assert!(s.calls().contains("brew install --cask --adopt claude"));
+}
+
+#[test]
+fn an_app_homebrew_cannot_take_over_is_left_and_the_upgrade_goes_on() {
+    let s = sandbox();
+    adopting_by_itself(&s);
+    let app = two_adopted_cask_apps(&s, false);
+    s.reply_code("brew install --cask --adopt claude", 1);
+    s.cmd()
+        .args(["upgrade", "--all", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("left as it is")
+                .and(predicate::str::contains("handed Gemini to Homebrew")),
+        );
+    let c = s.calls();
+    assert!(!c.contains("brew upgrade --cask claude"), "{c}");
+    assert!(c.contains("brew upgrade --cask gemini"), "{c}");
+    assert!(app.exists() && s.manifest().contains("name = \"Claude\""));
+    // Not tried again on every run, with its download and password prompt; naming it does try.
+    s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
+    assert_eq!(s.calls().matches("--adopt claude").count(), 1);
+    s.cmd().args(["upgrade", "Claude", "-y"]).assert().success();
+    assert_eq!(s.calls().matches("--adopt claude").count(), 2);
+}
+
+#[test]
+fn one_failing_step_does_not_stop_upgrade_all() {
+    let s = sandbox();
+    outdated_everywhere(&s);
+    s.reply_code("brew upgrade --formula", 1);
+    s.cmd()
+        .args(["upgrade", "--all", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("brew upgrade --formula"));
+    let c = s.calls();
+    assert!(
+        c.contains("npm update -g") && c.contains("mas upgrade"),
+        "{c}"
+    );
+}
+
+// ---------- adopting on request, status, saved results ----------
+
+/// What `kaika schedule on` leaves behind, as far as the saved results are concerned.
+fn watching(s: &Sandbox) {
+    let dir = s.home.join("Library/LaunchAgents");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("io.kaika.watch.plist"), "").unwrap();
+}
+
+fn one_formula(s: &Sandbox, name: &str, version: &str) {
+    s.reply("brew leaves", &format!("{name}\n")).reply(
+        "brew list --formula --versions",
+        &format!("{name} {version}\n"),
+    );
+}
+
+fn stdout_of(s: &Sandbox, args: &[&str]) -> String {
+    let out = s.cmd().args(args.to_vec()).assert().success();
+    String::from_utf8_lossy(&out.get_output().stdout).into_owned()
+}
+
+#[test]
+fn nothing_is_adopted_without_being_asked() {
+    let s = sandbox();
+    outside_app(&s, "Other", "x.other", "");
+    one_formula(&s, "jq", "1.7");
+    s.cmd()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Other").and(predicate::str::contains("Adopted").not()));
+    assert!(!s.manifest().contains("name = "), "{}", s.manifest());
+    s.cmd()
+        .args(["uninstall", "Other", "-y"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("kaika adopt Other"));
+}
+
+#[test]
+fn adopt_takes_in_what_is_named_or_everything() {
+    let s = sandbox();
+    outside_app(&s, "Other", "x.other", "");
+    one_formula(&s, "jq", "1.7");
+    s.cmd().arg("adopt").assert().code(2);
+    s.cmd()
+        .args(["adopt", "--all", "-n"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("adopt Other").and(predicate::str::contains("adopt jq")));
+    assert!(!s.manifest().contains("name = "), "{}", s.manifest());
+    s.cmd().args(["adopt", "other", "-y"]).assert().success();
+    let m = s.manifest();
+    assert!(
+        m.contains("name = \"Other\"") && !m.contains("name = \"jq\""),
+        "{m}"
+    );
+    s.cmd().args(["adopt", "--all", "-y"]).assert().success();
+    assert!(s.manifest().contains("name = \"jq\""), "{}", s.manifest());
+    s.cmd()
+        .args(["adopt", "--all", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("nothing to adopt"));
+}
+
+#[test]
+fn upgrading_includes_the_casks_that_update_themselves_and_says_they_are_quit() {
+    let s = sandbox();
+    s.reply("brew list --cask --versions", "zen 1.0\n").reply(
+        "brew outdated --cask --verbose --greedy-auto-updates",
+        "zen (1.0) != 1.1\n",
+    );
+    s.cmd()
+        .args(["upgrade", "--all", "-n"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("brew upgrade --cask --greedy-auto-updates")
+                .and(predicate::str::contains("zen 1.0 -> 1.1"))
+                .and(predicate::str::contains("quits a running app")),
+        );
+    s.cmd()
+        .arg("outdated")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("cask:zen"));
+}
+
+#[test]
+fn status_counts_what_is_installed_outdated_and_not_adopted() {
+    let s = sandbox();
+    outside_app(&s, "Other", "x.other", "");
+    one_formula(&s, "jq", "1.7");
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.cmd().arg("status").assert().success().stdout(
+        predicate::str::contains("==> Installed (2)")
+            .and(predicate::str::contains("1 app, 1 command-line tool"))
+            .and(predicate::str::contains("==> Updates (1)"))
+            .and(predicate::str::contains("brew:jq"))
+            .and(predicate::str::contains("==> Needs adopting (2)"))
+            .and(predicate::str::contains("app:Other")),
+    );
+    let v: serde_json::Value = serde_json::from_str(&stdout_of(&s, &["status", "--json"])).unwrap();
+    assert_eq!(v["installed"]["total"], 2, "{v}");
+    assert_eq!(v["updates"][0]["package"], "brew:jq", "{v}");
+    assert_eq!(v["needs_adopting"].as_array().unwrap().len(), 2, "{v}");
+}
+
+#[test]
+fn while_watching_list_status_and_outdated_answer_from_what_was_saved() {
+    let s = sandbox();
+    watching(&s);
+    one_formula(&s, "jq", "1.7");
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.cmd().arg("refresh").assert().success();
+    // Something is installed behind kaika's back: the saved answer comes first, the news the next time.
+    one_formula(&s, "fzf", "0.5");
+    let first = stdout_of(&s, &["list"]);
+    assert!(
+        first.contains("jq") && !first.contains("fzf"),
+        "not the saved list: {first}"
+    );
+    eventually("the list is refreshed", || {
+        stdout_of(&s, &["list"]).contains("fzf")
+    });
+}
+
+#[test]
+fn saved_updates_are_shown_with_their_age_even_offline() {
+    let s = sandbox();
+    watching(&s);
+    one_formula(&s, "jq", "1.7");
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.cmd().arg("refresh").assert().success();
+    s.custom_stub("curl", "exit 7"); // offline
+    s.cmd()
+        .arg("outdated")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("brew:jq").and(predicate::str::contains("as of")));
+    s.cmd()
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("==> Updates (1)").and(predicate::str::contains("as of")));
+    // Upgraded since: no longer an update.
+    one_formula(&s, "jq", "1.8");
+    s.cmd().args(["list", "--json"]).assert().success();
+    s.cmd()
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("==> Updates (0)"));
+}
+
+#[test]
+fn after_a_change_the_list_is_fresh() {
+    let s = sandbox();
+    watching(&s);
+    one_formula(&s, "jq", "1.7");
+    s.cmd().arg("refresh").assert().success();
+    s.cmd().args(["uninstall", "jq", "-y"]).assert().success();
+    s.reply("brew leaves", "")
+        .reply("brew list --formula --versions", "");
+    let now = stdout_of(&s, &["list"]);
+    assert!(!now.contains("jq"), "{now}");
+}
+
+#[test]
+fn while_watching_the_status_is_also_kept_in_a_file_for_other_programs() {
+    let s = sandbox();
+    watching(&s);
+    one_formula(&s, "jq", "1.7");
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.cmd().arg("refresh").assert().success();
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(s.kaika_home().join("status.json")).unwrap())
+            .unwrap()
+    };
+    let v = read();
+    assert_eq!(v["installed"]["total"], 1, "{v}");
+    assert_eq!(v["updates"][0]["package"], "brew:jq", "{v}");
+    assert_eq!(v["needs_adopting"][0], "brew:jq", "{v}");
+    assert!(v["checked_at"].is_u64(), "{v}");
+    // The same as `status --json` says.
+    let said: serde_json::Value =
+        serde_json::from_str(&stdout_of(&s, &["status", "--json"])).unwrap();
+    for key in ["installed", "updates", "needs_adopting"] {
+        assert_eq!(said[key], v[key], "{key}");
+    }
+}
+
+// ---------- checking apps against their latest versions ----------
+
+fn app_at(s: &Sandbox, name: &str, bundle_id: &str, version: &str) -> std::path::PathBuf {
+    let app = s.apps.join(format!("{name}.app"));
+    std::fs::create_dir_all(app.join("Contents")).unwrap();
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        format!(
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{bundle_id}</string>\
+             <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"
+        ),
+    )
+    .unwrap();
+    app
+}
+
+fn recorded_app(s: &Sandbox, name: &str, app: &std::path::Path, update_source: &str) {
+    std::fs::create_dir_all(s.kaika_home()).unwrap();
+    std::fs::write(
+        s.kaika_home().join("manifest.toml"),
+        format!(
+            "[[package]]\nname = \"{name}\"\nsource = \"direct\"\nversion = \"0.9\"\npath = \"{}\"\nreference = \"\"\n\
+             team_id = \"\"\nupdate_source = \"{update_source}\"\nresolved_by = \"adopted\"\ninstalled_at = 1\n",
+            app.display()
+        ),
+    )
+    .unwrap();
+}
+
+fn cask(token: &str, version: &str, url: &str, app: &str) -> String {
+    format!(
+        r#"{{"token":"{token}","version":"{version}","url":"{url}","auto_updates":true,"artifacts":[{{"app":["{app}"]}}]}}"#
+    )
+}
+
+#[test]
+fn an_app_outside_homebrew_is_checked_against_its_cask_and_waits_to_be_adopted() {
+    let s = sandbox();
+    let app = app_at(&s, "Gemini", "com.google.gemini", "1.0");
+    recorded_app(&s, "Gemini", &app, "cask:google-gemini");
+    s.reply(
+        "brew info --cask --json=v2 google-gemini",
+        &format!(
+            r#"{{"casks":[{}]}}"#,
+            cask("google-gemini", "2.0,99", "https://x/g.dmg", "Gemini.app")
+        ),
+    );
+    s.cmd().arg("status").assert().success().stdout(
+        predicate::str::contains("direct:Gemini  1.0 -> 2.0")
+            .and(predicate::str::contains("updates itself"))
+            .and(predicate::str::contains("==> Needs adopting (1)"))
+            .and(predicate::str::contains("direct:Gemini")),
+    );
+    // The record follows what is really on disk.
+    assert!(
+        s.manifest().contains("version = \"1.0\""),
+        "{}",
+        s.manifest()
+    );
+    s.cmd()
+        .args(["adopt", "Gemini", "-n"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("hand Gemini to Homebrew"));
+}
+
+#[test]
+fn a_cask_app_is_judged_by_the_app_on_disk_and_by_its_vendor() {
+    let s = sandbox();
+    app_at(&s, "Zen", "app.zen", "1.25b");
+    app_at(&s, "Mos", "com.mos", "4.4.1");
+    s.reply(
+        "brew list --cask --versions",
+        "firefox 1.0\nmos 4.0\nzen 1.25b\n",
+    )
+    // Homebrew's own record of Mos is behind: the app updated itself.
+    .reply(
+        "brew outdated --cask --verbose --greedy-auto-updates",
+        "mos (4.0) != 4.4.1\n",
+    )
+    .reply(
+        "brew info --cask --json=v2 firefox mos zen",
+        &format!(
+            r#"{{"casks":[{},{},{}]}}"#,
+            cask("firefox", "1.0", "https://x/f.dmg", "Firefox.app"),
+            cask("mos", "4.4.1,7", "https://x/m.dmg", "Mos.app"),
+            cask(
+                "zen",
+                "1.25b",
+                "https://github.com/zen-browser/desktop/releases/download/1.25b/zen.dmg",
+                "Zen.app"
+            )
+        ),
+    );
+    s.custom_stub(
+        "curl",
+        r#"case "$*" in *repos/zen-browser/desktop/releases/latest*) echo '{"tag_name":"1.25.1b"}' ;; esac"#,
+    );
+    s.cmd().arg("status").assert().success().stdout(
+        predicate::str::contains("cask:zen  1.25b -> 1.25.1b")
+            .and(predicate::str::contains("Homebrew does not have it yet"))
+            .and(predicate::str::contains("cask:mos  ").not())
+            .and(predicate::str::contains("Firefox.app is gone")),
+    );
+}
+
+#[test]
+fn app_store_apps_and_rust_toolchains_are_checked_too() {
+    let s = sandbox();
+    app_at(&s, "Chat", "x.chat", "1.0");
+    s.reply("mas list", "42  Chat  (1.0)\n");
+    s.custom_stub("defaults", "echo de_AT");
+    s.custom_stub(
+        "curl",
+        r#"case "$*" in *"lookup?id=42&country=at"*) echo '{"results":[{"version":"1.1"}]}' ;; esac"#,
+    );
+    s.custom_stub(
+        "rustup",
+        "echo 'stable-aarch64 - update available: 1.0.0 (aaa 2026-01-01) -> 1.0.1 (bbb 2026-02-01)'; echo 'rustup - up to date: 1.29'",
+    );
+    s.cmd().arg("status").assert().success().stdout(
+        predicate::str::contains("mas:Chat  1.0 -> 1.1").and(predicate::str::contains(
+            "rustup:stable-aarch64  1.0.0 -> 1.0.1",
+        )),
+    );
+}
+
+#[test]
+fn apps_nothing_can_check_are_named() {
+    let s = sandbox();
+    let app = app_at(&s, "Wallper", "x.wallper", "1.0");
+    recorded_app(&s, "Wallper", &app, "");
+    s.cmd().arg("status").assert().success().stdout(
+        predicate::str::contains("cannot be checked").and(predicate::str::contains("Wallper")),
+    );
+}
+
+/// Writes extra keys into the Info.plist `app_at` made.
+fn plist_keys(app: &std::path::Path, keys: &str) {
+    let p = app.join("Contents/Info.plist");
+    let s = std::fs::read_to_string(&p).unwrap();
+    std::fs::write(p, s.replace("</dict>", &format!("{keys}</dict>"))).unwrap();
+}
+
+#[test]
+fn an_app_nobody_recorded_is_checked_against_the_feed_it_declares() {
+    let s = sandbox();
+    let app = app_at(&s, "Mover", "x.mover", "1.0");
+    plist_keys(
+        &app,
+        "<key>SUFeedURL</key><string>https://x.test/appcast.xml</string>",
+    );
+    s.custom_stub(
+        "curl",
+        r#"case "$*" in *x.test/appcast.xml*) cat <<'XML'
+<rss><channel>
+<item><sparkle:channel>beta</sparkle:channel><sparkle:shortVersionString>2.0</sparkle:shortVersionString></item>
+<item><sparkle:version>12</sparkle:version><sparkle:shortVersionString>1.2</sparkle:shortVersionString></item>
+<item><enclosure url="https://x.test/m.zip" sparkle:shortVersionString="1.1" sparkle:version="11"/></item>
+</channel></rss>
+XML
+;; esac"#,
+    );
+    s.cmd().arg("status").assert().success().stdout(
+        predicate::str::contains("app:Mover  1.0 -> 1.2")
+            .and(predicate::str::contains("updates itself"))
+            .and(predicate::str::contains("cannot be checked").not()),
+    );
+}
+
+#[test]
+fn electron_apps_and_store_receipts_are_checked_where_they_point() {
+    let s = sandbox();
+    let desk = app_at(&s, "Desk", "x.desk", "7.0");
+    std::fs::create_dir_all(desk.join("Contents/Resources")).unwrap();
+    std::fs::write(
+        desk.join("Contents/Resources/app-update.yml"),
+        "provider: generic\nurl: https://dl.test/mac/\n",
+    )
+    .unwrap();
+    let skip = app_at(&s, "Skipper", "x.skipper", "2.0");
+    std::fs::create_dir_all(skip.join("Contents/_MASReceipt")).unwrap();
+    s.custom_stub("defaults", "echo de_AT");
+    s.custom_stub(
+        "curl",
+        r#"case "$*" in
+*"dl.test/mac/latest"*) printf 'version: 7.3\nfiles:\n  - url: Desk.zip\n' ;;
+*"lookup?bundleId=x.skipper&country=at"*) echo '{"results":[{"version":"2.5"}]}' ;;
+esac"#,
+    );
+    s.cmd().arg("status").assert().success().stdout(
+        predicate::str::contains("app:Desk  7.0 -> 7.3")
+            .and(predicate::str::contains("app:Skipper  2.0 -> 2.5"))
+            .and(predicate::str::contains("App Store")),
+    );
+}
+
+#[test]
+fn an_app_that_belongs_to_another_is_not_reported_on_its_own() {
+    let s = sandbox();
+    app_at(&s, "Drive", "x.drive", "1.0");
+    app_at(&s, "Sheets", "x.drive.shortcuts.sheets", "1.0");
+    s.cmd()
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "cannot be checked, no source of versions is known: Drive\n",
+        ));
+}
+
+// ---------- hiding, pinning, blocking, and what is new ----------
+
+#[test]
+fn a_hidden_item_is_left_out_until_asked_for() {
+    let s = sandbox();
+    app_at(&s, "Alpha", "x.alpha", "1.0");
+    app_at(&s, "Beta", "x.beta", "1.0");
+    s.cmd().args(["hide", "Alpha"]).assert().success();
+    let status = stdout_of(&s, &["status"]);
+    assert!(
+        status.contains("==> Needs adopting (1)")
+            && !status.contains("app:Alpha")
+            && status.contains("==> Hidden (1)"),
+        "{status}"
+    );
+    assert!(!stdout_of(&s, &["list"]).contains("Alpha"));
+    assert!(stdout_of(&s, &["list", "--all"]).contains("Alpha"));
+    assert!(stdout_of(&s, &["hide"]).contains("Alpha"));
+    s.cmd().args(["unhide", "Alpha"]).assert().success();
+    assert!(stdout_of(&s, &["list"]).contains("Alpha"));
+    s.cmd()
+        .args(["hide", "Nothing"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not installed"));
+}
+
+#[test]
+fn a_pinned_item_is_not_offered_updates() {
+    let s = sandbox();
+    one_formula(&s, "jq", "1.7");
+    s.reply("brew outdated --formula --verbose", "jq (1.7) < 1.8\n");
+    s.cmd().args(["pin", "jq"]).assert().success();
+    assert!(s.calls().contains("brew pin --formula jq"), "{}", s.calls());
+    let status = stdout_of(&s, &["status"]);
+    assert!(
+        status.contains("==> Updates (0)")
+            && status.contains("==> Pinned (1)")
+            && status.contains("1.8"),
+        "{status}"
+    );
+    assert!(!stdout_of(&s, &["outdated"]).contains("jq"));
+    s.cmd()
+        .args(["upgrade", "jq", "-y"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("pinned"));
+    s.cmd().args(["unpin", "jq"]).assert().success();
+    assert!(s.calls().contains("brew unpin --formula jq"));
+    assert!(stdout_of(&s, &["status"]).contains("==> Updates (1)"));
+}
+
+#[test]
+fn upgrading_everything_goes_around_what_is_pinned() {
+    let s = sandbox();
+    s.reply("npm ls -g --depth=0 --json", r#"{"dependencies":{"left":{"version":"1.0.0"},"right":{"version":"1.0.0"}}}"#)
+        .reply(
+            "npm outdated -g --json",
+            r#"{"left":{"current":"1.0.0","latest":"2.0.0"},"right":{"current":"1.0.0","latest":"2.0.0"}}"#,
+        );
+    s.cmd().args(["pin", "npm:left"]).assert().success();
+    s.cmd().args(["upgrade", "--all", "-y"]).assert().success();
+    let c = s.calls();
+    assert!(
+        c.lines().any(|l| l.starts_with("npm update -g right"))
+            && !c
+                .lines()
+                .any(|l| l.trim() == "npm update -g" || l.starts_with("npm update -g left")),
+        "{c}"
+    );
+}
+
+#[test]
+fn a_blocked_name_is_not_installed_without_force_and_is_pointed_out_when_there() {
+    let s = sandbox();
+    s.cmd().args(["block", "htop"]).assert().success();
+    s.cmd()
+        .args(["install", "brew:htop", "-n"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("blocked"));
+    s.cmd()
+        .args(["install", "brew:htop", "-n", "-f"])
+        .assert()
+        .success();
+    one_formula(&s, "htop", "3.0");
+    let status = stdout_of(&s, &["status"]);
+    assert!(
+        status.contains("==> Blocked but installed (1)") && status.contains("kaika uninstall"),
+        "{status}"
+    );
+    s.cmd().args(["unblock", "htop"]).assert().success();
+    assert!(!stdout_of(&s, &["status"]).contains("Blocked"));
+}
+
+#[test]
+fn what_appears_later_is_reported_as_new_and_announced_once() {
+    let s = sandbox();
+    watching(&s);
+    app_at(&s, "Old", "x.old", "1.0");
+    s.cmd().arg("refresh").assert().success();
+    assert!(!stdout_of(&s, &["status"]).contains("==> New"));
+    assert!(!s.calls().contains("osascript"), "{}", s.calls());
+    app_at(&s, "Fresh", "x.fresh", "1.0");
+    let agents = s.home.join("Library/LaunchAgents");
+    std::fs::write(agents.join("com.x.helper.plist"), "").unwrap();
+    s.cmd().arg("refresh").assert().success();
+    let told = s.calls();
+    let told: Vec<&str> = told
+        .lines()
+        .filter(|l| l.starts_with("osascript"))
+        .collect();
+    assert!(
+        told.len() == 1 && told[0].contains("Fresh") && told[0].contains("com.x.helper"),
+        "{told:?}"
+    );
+    s.cmd().arg("refresh").assert().success();
+    assert_eq!(s.calls().matches("osascript").count(), 1);
+    let status = stdout_of(&s, &["status", "--json"]);
+    assert!(
+        status.contains("app:Fresh")
+            && status.contains("service:com.x.helper")
+            && !status.contains("\"new\":[\"app:Old"),
+        "{status}"
+    );
+}
+
+#[test]
+fn taking_something_in_does_not_make_it_new() {
+    let s = sandbox();
+    app_at(&s, "Foo", "x.foo", "1.0");
+    s.cmd().arg("status").assert().success();
+    s.cmd().args(["adopt", "Foo", "-y"]).assert().success();
+    let status = stdout_of(&s, &["status"]);
+    assert!(!status.contains("==> New"), "{status}");
+}
+
+// ---------- restart ----------
+
+const RUNNING: &str = r#" 1) "Ghostty" ASN:0x0-0x3003:
+    bundleID="com.mitchellh.ghostty"
+    bundle path="/Applications/Ghostty.app"
+    pid = 2147483001 token=[sess=1] type="Foreground" flavor=3
+ 2) "Zen" ASN:0x0-0x4004:
+    bundleID="app.zen-browser.zen"
+    bundle path="/Applications/Zen.app"
+    pid = 2147483002 token=[sess=1] type="Foreground" flavor=3
+10) "Mos" ASN:0x0-0x5005:
+    bundleID="com.mos"
+    bundle path="/Applications/Mos.app"
+    pid = 2147483003 token=[sess=1] type="UIElement" flavor=3
+"#;
+
+#[test]
+fn restart_all_quits_and_reopens_every_app_but_the_terminal_it_runs_in() {
+    let s = sandbox();
+    s.custom_stub("lsappinfo", &format!("cat <<'EOF'\n{RUNNING}EOF"));
+    s.cmd()
+        .env("__CFBundleIdentifier", "com.mitchellh.ghostty")
+        .args(["restart", "--all", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("quit and open again: Zen, Mos")
+                .and(predicate::str::contains("kaika runs inside it: Ghostty")),
+        );
+    let c = s.calls();
+    assert!(c.contains("osascript -l JavaScript"), "{c}");
+    assert!(c.contains("open -g /Applications/Zen.app"), "{c}");
+    assert!(c.contains("open -g /Applications/Mos.app"), "{c}");
+    assert!(!c.contains("Ghostty.app"), "{c}");
+}
+
+#[test]
+fn restart_needs_names_or_all_and_does_nothing_for_an_app_that_is_not_running() {
+    let s = sandbox();
+    s.cmd().args(["restart"]).assert().code(2);
+    s.custom_stub("lsappinfo", &format!("cat <<'EOF'\n{RUNNING}EOF"));
+    s.cmd()
+        .args(["restart", "Nope", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("nothing to restart"));
+    assert!(!s.calls().contains("open -g"));
+    s.cmd()
+        .args(["restart", "zen", "-n"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("quit and open again: Zen"));
+}
+
+#[test]
+fn a_cask_that_homebrew_records_ahead_of_the_app_on_disk_is_reinstalled() {
+    let s = sandbox();
+    app_at(&s, "Gemini", "com.google.gemini", "1.0");
+    s.reply("brew list --cask --versions", "google-gemini 2.0\n")
+        .reply(
+            "brew info --cask --json=v2 google-gemini",
+            &format!(
+                r#"{{"casks":[{}]}}"#,
+                cask("google-gemini", "2.0,99", "https://x/g.dmg", "Gemini.app")
+            ),
+        );
+    s.cmd()
+        .args(["upgrade", "--all", "-n"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("run: brew reinstall --cask google-gemini")
+                .and(predicate::str::contains("Homebrew has 2.0 recorded")),
+        );
+}
+
+// ---------- files added to apps ----------
+
+#[test]
+fn files_added_to_an_app_are_put_back_after_an_update_and_forgotten_when_removed() {
+    let s = sandbox();
+    // Like codesign: name whatever is in Resources, since the app shipped with nothing there.
+    s.custom_stub(
+        "codesign",
+        r#"for a; do app="$a"; done
+find "$app/Contents/Resources" -type f 2>/dev/null | sed 's/^/file added: /'"#,
+    );
+    let install = |version: &str| {
+        let _ = std::fs::remove_dir_all(s.apps.join("Zen.app"));
+        app_at(&s, "Zen", "app.zen", version)
+    };
+    let app = install("1.0");
+    let loader = app.join("Contents/Resources/defaults/config.js");
+    std::fs::create_dir_all(loader.parent().unwrap()).unwrap();
+    std::fs::write(&loader, "load").unwrap();
+    s.cmd().arg("refresh").assert().success();
+
+    install("2.0");
+    assert!(!loader.exists());
+    s.cmd()
+        .arg("refresh")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Zen: put back files"));
+    assert_eq!(std::fs::read_to_string(&loader).unwrap(), "load");
+
+    // Taken out while the app stays the same: it is wanted gone, now and after the next update.
+    std::fs::remove_file(&loader).unwrap();
+    s.cmd().arg("refresh").assert().success();
+    install("3.0");
+    s.cmd().arg("refresh").assert().success();
+    assert!(!loader.exists());
 }

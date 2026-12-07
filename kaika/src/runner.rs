@@ -25,13 +25,15 @@ pub fn argv(a: &[&str]) -> Vec<String> {
 }
 
 /// Runs external tools. Every tool kaika uses goes through one, so tests can substitute stubs.
-pub trait Runner {
+pub trait Runner: Sync {
     /// Run to completion, capturing output. Err only when the program could not start.
     fn run(&self, argv: &[String]) -> Result<Out>;
     /// Like `run`, feeding `input` on stdin.
     fn run_stdin(&self, argv: &[String], input: &str) -> Result<Out>;
     /// Run with inherited stdio, so long installs show their own progress. Returns the exit code.
     fn run_live(&self, argv: &[String]) -> Result<i32>;
+    /// Start a program that goes on after kaika exits, with nothing attached to the terminal.
+    fn start(&self, argv: &[String]) -> Result<()>;
     /// Is this program on PATH?
     fn exists(&self, prog: &str) -> bool;
 }
@@ -87,6 +89,21 @@ impl Runner for RealRunner {
         Ok(s.code().unwrap_or(-1))
     }
 
+    fn start(&self, argv: &[String]) -> Result<()> {
+        use std::os::unix::process::CommandExt;
+        let (p, a) = split(argv)?;
+        // Its own process group, so Ctrl-C at the terminal does not reach it.
+        Command::new(p)
+            .args(a)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| anyhow!("{p}: {e}"))?;
+        Ok(())
+    }
+
     fn exists(&self, prog: &str) -> bool {
         use std::os::unix::fs::PermissionsExt;
         let Some(path) = std::env::var_os("PATH") else {
@@ -106,10 +123,24 @@ impl Runner for RealRunner {
 pub struct Fake {
     pub responses: std::collections::HashMap<String, Out>,
     /// Successive answers to the same command (a decision asks twice, in two candidate orders).
-    pub sequences:
-        std::cell::RefCell<std::collections::HashMap<String, std::collections::VecDeque<Out>>>,
+    pub sequences: Shared<std::collections::HashMap<String, std::collections::VecDeque<Out>>>,
     pub tools: Vec<String>,
-    pub log: std::cell::RefCell<Vec<String>>,
+    pub log: Shared<Vec<String>>,
+}
+
+/// A `RefCell` that threads may share: runners are asked from several at once.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Shared<T>(std::sync::Mutex<T>);
+
+#[cfg(test)]
+impl<T> Shared<T> {
+    pub fn borrow(&self) -> std::sync::MutexGuard<'_, T> {
+        self.0.lock().unwrap()
+    }
+    pub fn borrow_mut(&self) -> std::sync::MutexGuard<'_, T> {
+        self.borrow()
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +207,9 @@ impl Runner for Fake {
     }
     fn run_live(&self, argv: &[String]) -> Result<i32> {
         Ok(self.run(argv)?.code)
+    }
+    fn start(&self, argv: &[String]) -> Result<()> {
+        self.run(argv).map(|_| ())
     }
     fn exists(&self, prog: &str) -> bool {
         self.tools.iter().any(|t| t == prog)

@@ -1,31 +1,40 @@
-//! Adoption: apps installed without kaika become manageable as soon as kaika sees them.
+//! Adoption: making apps and tools installed without kaika manageable by it. It happens when asked (`kaika adopt`),
+//! or by itself after `kaika config set adopt on`.
 //!
 //! Only kaika's own records change. Nothing about the app, and nothing in Homebrew, is touched: each outside app gets
 //! a `direct` manifest entry (so `uninstall` works) with the best update source found for it, in this order: the
 //! recipe of that name, the cask that installs exactly this bundle (handed to Homebrew at the first `upgrade`, in a
-//! plan like any other), the app's own Sparkle feed. Packages a backend already manages are written down too, as are programs copied into a `bin` folder. Apple's own
-//! apps are recorded as part of macOS; folders without a bundle identifier are left alone. App Store apps and cask apps are
-//! already managed by their backend. `kaika config set adopt off` turns this off.
+//! plan like any other), the app's own Sparkle feed. Packages a backend already manages are only written down, as are
+//! programs copied into a `bin` folder. Apple's own apps are recorded as part of macOS; folders without a bundle
+//! identifier are left alone. Adopted things that are gone are forgotten.
 
-use super::rows::{Row, live_rows};
-use super::{Ctx, KResult, step};
+use super::check::part_of_app;
+use super::rows::{Row, Scan, rows_from, scan};
+use super::run::run_plan;
+use super::{Ctx, KErr, KResult, say, step};
 use crate::backend;
+use crate::cli::Act;
 use crate::manifest::{Entry, Manifest, now};
+use crate::plan::{Action, Plan};
 use crate::recipe::{self, Recipe};
+use crate::rules::{Rules, covers};
+use crate::runner::Runner;
 use crate::runner::argv;
+use crate::select;
 use crate::verify::parse_team_id;
 use std::path::Path;
 
 /// `resolved_by` of an entry kaika did not install.
 pub(super) const ADOPTED: &str = "adopted";
 
-/// Record everything kaika has not recorded yet, and forget adopted things that are gone.
-pub(super) fn adopt(ctx: &Ctx) -> KResult {
-    if !ctx.cfg.adopt_enabled() {
-        return Ok(());
-    }
+/// Forget adopted things that are gone and, if the user asked for that (`config set adopt on`), record everything
+/// kaika has not recorded yet. Returns the scan of the package managers it made, for a command that goes on to list
+/// them.
+pub(super) fn adopt(ctx: &Ctx) -> KResult<Scan> {
     let mut m = Manifest::load(&ctx.dirs)?;
-    let rows = live_rows(ctx)?;
+    follow_disk(ctx, &mut m)?;
+    let scanned = scan(ctx);
+    let rows = rows_from(ctx, &scanned)?;
     // Adopted things that are gone: a file that was deleted, or a package its backend no longer reports.
     let gone: Vec<(String, String)> = m
         .packages
@@ -49,115 +58,239 @@ pub(super) fn adopt(ctx: &Ctx) -> KResult {
     if !gone.is_empty() {
         m.save()?;
     }
-    // Packages a backend already manages only need to be written down.
-    let mut packages = 0;
-    for row in rows
+    if ctx.cfg.adopt_enabled() {
+        let loose: Vec<&Row> = rows.iter().filter(|r| !r.managed).collect();
+        let mut packages = 0;
+        for row in &loose {
+            if backend::by_id(&row.source).is_some() {
+                m.upsert(package(row));
+                packages += 1;
+            }
+        }
+        if packages > 0 {
+            m.save()?;
+            step(ctx, &format!("Adopted {packages} packages"));
+        }
+        for row in &loose {
+            if backend::by_id(&row.source).is_some() {
+                continue;
+            }
+            // A cask's app under another name needs no record of its own.
+            let Some(entry) = entry_for(ctx, row, &rows) else {
+                continue;
+            };
+            if entry.source != "system" {
+                step(ctx, &format!("Adopted {} ({})", entry.name, how(&entry)));
+            }
+            m.upsert(entry);
+            m.save()?;
+        }
+    }
+    Ok(scanned)
+}
+
+/// Apps update themselves; the record of a vendor-installed one follows the app that is really there.
+fn follow_disk(ctx: &Ctx, m: &mut Manifest) -> KResult {
+    let changed: Vec<Entry> = m
+        .packages
         .iter()
-        .filter(|r| !r.managed && backend::by_id(&r.source).is_some())
-    {
-        m.upsert(Entry {
+        .filter(|e| {
+            (e.source == "direct" || e.source == "system")
+                && e.path.ends_with(".app")
+                && Path::new(&e.path).exists()
+        })
+        .filter_map(|e| {
+            let version = info(ctx.r, &e.path, "CFBundleShortVersionString");
+            (!version.is_empty() && version != e.version).then(|| Entry {
+                version,
+                ..e.clone()
+            })
+        })
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    for e in changed {
+        m.upsert(e);
+    }
+    m.save()?;
+    Ok(())
+}
+
+/// `kaika adopt`: record the named things, or everything, as a plan like any other change.
+pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResult {
+    let rules = Rules::load(&ctx.dirs)?;
+    if names.is_empty() && !all {
+        return Err(KErr::usage(
+            "name what to adopt, or pass --all (`kaika status` shows what is waiting)",
+        ));
+    }
+    let rows = rows_from(ctx, &scan(ctx))?;
+    let loose: Vec<&Row> = rows
+        .iter()
+        .filter(|r| {
+            r.waiting
+                && !covers(&rules.hidden, &r.source, &r.name)
+                && !covers(&rules.blocked, &r.source, &r.name)
+        })
+        .collect();
+    let mut wanted: Vec<&Row> = vec![];
+    if all {
+        wanted = loose;
+    } else {
+        for raw in names {
+            let t = select::parse_target(raw).map_err(KErr::usage)?;
+            let found: Vec<&&Row> = loose
+                .iter()
+                .filter(|r| {
+                    r.name.eq_ignore_ascii_case(&t.name)
+                        && t.source.as_deref().is_none_or(|s| s == r.source)
+                })
+                .collect();
+            if found.is_empty() {
+                return Err(KErr::fail(format!(
+                    "nothing called '{}' is waiting to be adopted (see `kaika status`)",
+                    t.name
+                )));
+            }
+            wanted.extend(found.into_iter().copied());
+        }
+    }
+    if wanted.is_empty() {
+        say(ctx, "nothing to adopt");
+        return Ok(());
+    }
+    let m = Manifest::load(&ctx.dirs)?;
+    let actions = wanted
+        .into_iter()
+        .map(|row| {
+            // Already recorded: what is left is for Homebrew to take it over.
+            if row.managed
+                && let Some(token) = m.get("direct", &row.name).and_then(|e| {
+                    ["cask:", "kept:"]
+                        .iter()
+                        .find_map(|p| e.update_source.strip_prefix(p))
+                })
+            {
+                return Action::HandOver {
+                    name: row.name.clone(),
+                    token: token.into(),
+                };
+            }
+            let entry = if backend::by_id(&row.source).is_some() {
+                package(row)
+            } else {
+                // Asked for by name, a cask's app under another name is recorded as part of that.
+                entry_for(ctx, row, &rows).unwrap_or_else(|| part_of_another(ctx, row))
+            };
+            Action::Adopt {
+                how: how(&entry),
+                entry: Box::new(entry),
+            }
+        })
+        .collect();
+    let plan = Plan {
+        title: if all {
+            "adopt everything".into()
+        } else {
+            format!("adopt {}", names.join(", "))
+        },
+        actions,
+        warnings: vec![],
+        keep_going: false,
+    };
+    run_plan(ctx, plan, act)?;
+    Ok(())
+}
+
+/// A package its backend already manages: only to be written down.
+fn package(row: &Row) -> Entry {
+    Entry {
+        name: row.name.clone(),
+        source: row.source.clone(),
+        version: row.version.clone(),
+        reference: row.reference.clone(),
+        resolved_by: ADOPTED.into(),
+        installed_at: now(),
+        ..Default::default()
+    }
+}
+
+/// The record for an app or a hand-copied program, or `None` for an app a cask already has.
+fn entry_for(ctx: &Ctx, row: &Row, rows: &[Row]) -> Option<Entry> {
+    if row.source == "tool" {
+        return Some(Entry {
             name: row.name.clone(),
-            source: row.source.clone(),
-            version: row.version.clone(),
-            reference: row.reference.clone(),
+            source: "direct".into(),
+            path: row.reference.clone(),
             resolved_by: ADOPTED.into(),
             installed_at: now(),
             ..Default::default()
         });
-        packages += 1;
     }
-    if packages > 0 {
-        m.save()?;
-        step(ctx, &format!("Adopted {packages} packages"));
-    }
-    for tool in loose_tools(ctx, &m) {
-        step(
-            ctx,
-            &format!("Adopted {} (a program copied in by hand)", tool.name),
-        );
-        m.upsert(tool);
-        m.save()?;
-    }
-    for row in rows.iter().filter(|r| r.source == "app") {
-        let Some(entry) = adoptable(ctx, row, &rows) else {
-            continue;
-        };
-        if entry.source == "system" {
-            m.upsert(entry);
-            m.save()?;
-            continue;
-        }
-        let how = match entry.update_source.split_once(':') {
-            Some(("cask", token)) => format!("updates through Homebrew's cask {token}"),
-            Some(("appcast", _)) => "updates from its own feed".into(),
-            Some(_) => "updates from its recipe".into(),
-            None => "no update source known".into(),
-        };
-        step(ctx, &format!("Adopted {} ({how})", entry.name));
-        m.upsert(entry);
-        m.save()?;
-    }
-    Ok(())
+    adoptable(ctx, row, rows)
 }
 
-/// Programs someone copied into a `bin` folder: plain executables, not links into a package manager.
-fn loose_tools(ctx: &Ctx, m: &Manifest) -> Vec<Entry> {
-    use std::os::unix::fs::PermissionsExt;
-    let home = &ctx.dirs.home;
-    [
-        ctx.dirs.local_bin.clone(),
-        home.join(".local/bin"),
-        home.join("bin"),
-    ]
-    .iter()
-    .flat_map(|d| std::fs::read_dir(d).into_iter().flatten())
-    .filter_map(|e| e.ok())
-    .map(|e| e.path())
-    .filter(|p| {
-        std::fs::symlink_metadata(p)
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
-    .filter_map(|p| {
-        let name = p.file_name()?.to_str()?.to_string();
-        m.get("direct", &name).is_none().then(|| Entry {
-            name,
-            source: "direct".into(),
-            path: p.to_string_lossy().into_owned(),
-            resolved_by: ADOPTED.into(),
-            installed_at: now(),
-            ..Default::default()
-        })
-    })
-    .collect()
+fn part_of_another(ctx: &Ctx, row: &Row) -> Entry {
+    Entry {
+        name: row.name.clone(),
+        source: "system".into(),
+        version: info(ctx.r, &row.reference, "CFBundleShortVersionString"),
+        path: row.reference.clone(),
+        resolved_by: ADOPTED.into(),
+        installed_at: now(),
+        ..Default::default()
+    }
+}
+
+/// What the record means for the thing, in a few words.
+fn how(entry: &Entry) -> String {
+    if entry.source == "system" {
+        return "part of macOS or of another app".into();
+    }
+    if entry.source != "direct" {
+        return format!("a {} package", entry.source);
+    }
+    if !entry.path.ends_with(".app") {
+        return "a program copied in by hand".into();
+    }
+    match entry.update_source.split_once(':') {
+        Some(("cask", token)) => format!("updates through Homebrew's cask {token}"),
+        Some(("appcast", _)) => "updates from its own feed".into(),
+        Some(_) => "updates from its recipe".into(),
+        None => "no update source known".into(),
+    }
 }
 
 /// One value of the app's `Info.plist`, empty when it has none.
-fn info(ctx: &Ctx, app: &str, key: &str) -> String {
+pub(super) fn info(r: &dyn Runner, app: &str, key: &str) -> String {
     let plist = format!("{app}/Contents/Info.plist");
-    ctx.r
-        .run(&argv(&[
-            "plutil", "-extract", key, "raw", "-o", "-", &plist,
-        ]))
-        .ok()
-        .filter(|o| o.ok())
-        .map(|o| o.stdout.trim().to_string())
-        .unwrap_or_default()
+    r.run(&argv(&[
+        "plutil", "-extract", key, "raw", "-o", "-", &plist,
+    ]))
+    .ok()
+    .filter(|o| o.ok())
+    .map(|o| o.stdout.trim().to_string())
+    .unwrap_or_default()
 }
 
 /// The manifest entry for an unmanaged app, or `None` when it is not ours to take: Apple's, or a cask's already.
 fn adoptable(ctx: &Ctx, row: &Row, rows: &[Row]) -> Option<Entry> {
     let path = row.reference.as_str();
-    let bundle_id = info(ctx, path, "CFBundleIdentifier");
+    let bundle_id = info(ctx.r, path, "CFBundleIdentifier");
     // No identifier: not a real app bundle.
     if bundle_id.is_empty() {
         return None;
     }
     // Apple's own apps, and helpers another program installs for itself, are listed but never removed on their own.
-    if bundle_id.starts_with("com.apple.") || bundle_id.contains("url-handler") {
+    if bundle_id.starts_with("com.apple.")
+        || bundle_id.contains("url-handler")
+        || part_of_app(ctx, &bundle_id)
+    {
         return Some(Entry {
             name: row.name.clone(),
             source: "system".into(),
-            version: info(ctx, path, "CFBundleShortVersionString"),
+            version: info(ctx.r, path, "CFBundleShortVersionString"),
             path: path.into(),
             resolved_by: ADOPTED.into(),
             installed_at: now(),
@@ -183,7 +316,7 @@ fn adoptable(ctx: &Ctx, row: &Row, rows: &[Row]) -> Option<Entry> {
     Some(Entry {
         name: row.name.clone(),
         source: "direct".into(),
-        version: info(ctx, path, "CFBundleShortVersionString"),
+        version: info(ctx.r, path, "CFBundleShortVersionString"),
         path: path.into(),
         reference: String::new(),
         team_id,
@@ -236,9 +369,20 @@ pub(super) fn cask_for(ctx: &Ctx, name: &str, bundle_id: &str) -> Option<String>
     })
 }
 
+/// Whether the cask says its app updates itself: `brew upgrade` then passes it over, so taking it over gains nothing.
+pub(super) fn cask_updates_itself(ctx: &Ctx, token: &str) -> bool {
+    let out = ctx
+        .r
+        .run(&argv(&["brew", "info", "--cask", "--json=v2", token]))
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(&out)
+        .is_ok_and(|v| v["casks"][0]["auto_updates"] == true)
+}
+
 /// An app with a Sparkle feed gets a recipe for it, so `outdated` and `upgrade` work like for any vendor download.
 fn feed_recipe(ctx: &Ctx, row: &Row, path: &str, team_id: &str) -> Option<String> {
-    let feed = info(ctx, path, "SUFeedURL");
+    let feed = info(ctx.r, path, "SUFeedURL");
     if !feed.starts_with("https://") {
         return None;
     }

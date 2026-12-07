@@ -24,7 +24,16 @@ pub enum Action {
         source: String,
         name: String,
     },
-    /// An adopted app now belongs to a cask: the manifest says so.
+    /// Write down something installed without kaika; `how` says what that means for it.
+    Adopt {
+        entry: Box<Entry>,
+        how: String,
+    },
+    /// Quit these running apps and open them again.
+    Restart {
+        apps: Vec<crate::commands::Running>,
+    },
+    /// Let Homebrew take over an adopted app and upgrade it; the app is left as it is if Homebrew cannot.
     HandOver {
         name: String,
         token: String,
@@ -80,6 +89,7 @@ impl Action {
             Action::Record { source, name, .. } => {
                 format!("record {source}:{name} in the manifest")
             }
+            Action::Adopt { entry, how } => format!("adopt {} ({how})", entry.name),
             Action::Unrecord { source, name } => {
                 format!("remove {source}:{name} from the manifest")
             }
@@ -112,8 +122,17 @@ impl Action {
                 "write {}, so that Chrome installs {name} from the Web Store",
                 file.display()
             ),
+            Action::Restart { apps } => format!(
+                "quit and open again: {}",
+                apps.iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Action::HandOver { name, token } => {
-                format!("record cask:{token} in the manifest in place of the adopted {name}")
+                format!(
+                    "hand {name} to Homebrew (brew install --cask --adopt {token}, then brew upgrade --cask {token}); if that fails it stays as it is"
+                )
             }
             Action::RemoveDirect { entry, zap } => format!(
                 "move {} to the Trash{}",
@@ -150,6 +169,9 @@ pub struct Plan {
     pub title: String,
     pub actions: Vec<Action>,
     pub warnings: Vec<String>,
+    /// The steps do not depend on each other (`upgrade --all`): a failed one is reported at the end instead of
+    /// stopping the rest.
+    pub keep_going: bool,
 }
 
 impl Plan {
@@ -240,6 +262,7 @@ mod tests {
                 admin: false,
             }],
             warnings: vec!["w".into()],
+            keep_going: false,
         };
         let t = p.render();
         assert!(

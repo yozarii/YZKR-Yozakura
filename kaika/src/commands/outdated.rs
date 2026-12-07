@@ -3,27 +3,20 @@
 //! Like macOS Software Update the daily check only suggests: it refreshes the indexes and, when the set of available
 //! updates is new since the last notice, posts one notification ("Run: kaika upgrade --all"). It never installs.
 
-use super::rows::{Row, live_rows};
+use super::check;
+use super::rows::{Row, live_rows, rows_from};
+use super::saved::{self, Update};
 use super::upgrade::{direct_upgrade_job, update, without_recipe};
 use super::{Ctx, KResult, say};
 use crate::backend;
 use crate::manifest::Manifest;
+use crate::rules::Rules;
 use crate::runner::argv;
 use sha2::{Digest, Sha256};
 
-/// A package with a newer version available.
-struct Update {
-    /// `source:name`
-    package: String,
-    /// The installed version, empty when unknown.
-    current: String,
-    latest: String,
-}
-
 /// Every package with a newer version, and a warning for each vendor-site app whose release feed could not be read
 /// (silence there would read as "up to date").
-fn outdated_lines(ctx: &Ctx) -> KResult<(Vec<Update>, Vec<String>)> {
-    let current: Vec<Row> = live_rows(ctx)?;
+pub(super) fn current_updates(ctx: &Ctx, current: &[Row]) -> KResult<(Vec<Update>, Vec<String>)> {
     let mut lines = vec![];
     for b in backend::available(ctx.r) {
         for p in b.outdated(ctx.r) {
@@ -34,8 +27,10 @@ fn outdated_lines(ctx: &Ctx) -> KResult<(Vec<Update>, Vec<String>)> {
                 .unwrap_or_default();
             lines.push(Update {
                 package: format!("{}:{}", b.id(), p.name),
+                recorded: cur.clone(),
                 current: cur,
                 latest: p.version,
+                note: String::new(),
             });
         }
     }
@@ -49,6 +44,8 @@ fn outdated_lines(ctx: &Ctx) -> KResult<(Vec<Update>, Vec<String>)> {
         match direct_upgrade_job(ctx, e, false) {
             Ok(Some(j)) => lines.push(Update {
                 package: format!("direct:{}", e.name),
+                recorded: e.version.clone(),
+                note: String::new(),
                 current: e.version.clone(),
                 latest: if j.version.is_empty() {
                     "newer build".into()
@@ -63,43 +60,84 @@ fn outdated_lines(ctx: &Ctx) -> KResult<(Vec<Update>, Vec<String>)> {
             )),
         }
     }
+    check::apps(ctx, current, &mut lines, &mut warnings)?;
+    check::app_store(ctx, current, &mut lines);
+    check::rust(ctx, &mut lines);
+    lines.sort_by(|a, b| a.package.cmp(&b.package));
     Ok((lines, warnings))
+}
+
+/// One update as a line.
+pub(super) fn update_line(u: &Update) -> String {
+    let current = if u.current.is_empty() {
+        "?"
+    } else {
+        &u.current
+    };
+    let note = if u.note.is_empty() {
+        String::new()
+    } else {
+        format!("  ({})", u.note)
+    };
+    format!("{}  {current} -> {}{note}", u.package, u.latest)
 }
 
 pub(super) fn outdated(ctx: &Ctx, notify: bool) -> KResult {
     if notify {
         return outdated_notify(ctx);
     }
-    let (lines, warnings) = outdated_lines(ctx)?;
+    // While watching, what was saved; `--json` is for scripts and always looks.
+    let kept = if ctx.json {
+        None
+    } else {
+        saved::updates(ctx).zip(saved::scan(ctx))
+    };
+    let (lines, warnings, as_of) = match kept {
+        Some((u, seen)) => {
+            saved::refresh_later(ctx);
+            let rows = rows_from(ctx, &seen.scan)?;
+            (u.still(&rows), u.warnings.clone(), Some(u.at))
+        }
+        None => {
+            let (lines, warnings) = current_updates(ctx, &live_rows(ctx)?)?;
+            saved::keep_updates(ctx, &lines, &warnings);
+            (lines, warnings, None)
+        }
+    };
+    let lines = offered(ctx, lines)?;
     for w in &warnings {
         eprintln!("warning: {w}");
     }
     if ctx.json {
-        let v: Vec<_> = lines
-            .iter()
-            .map(|u| serde_json::json!({ "package": u.package, "current": u.current, "latest": u.latest }))
-            .collect();
-        println!("{}", serde_json::Value::Array(v));
+        println!(
+            "{}",
+            serde_json::to_string(&lines).map_err(anyhow::Error::from)?
+        );
     } else if lines.is_empty() {
         say(ctx, "everything is up to date");
     } else {
-        for u in lines {
-            let current = if u.current.is_empty() {
-                "?"
-            } else {
-                &u.current
-            };
-            println!("{:<34}{current} -> {}", u.package, u.latest);
+        for u in &lines {
+            say(ctx, &update_line(u));
         }
+    }
+    if let Some(at) = as_of {
+        say(ctx, &saved::as_of(at));
     }
     Ok(())
 }
 
-/// The daily check: refresh the indexes, and if the set of available updates is new since the last notice, say so
-/// with one macOS notification. `kaika upgrade --all` is what installs.
+/// Without what is hidden, pinned or blocked.
+fn offered(ctx: &Ctx, mut updates: Vec<Update>) -> KResult<Vec<Update>> {
+    let rules = Rules::load(&ctx.dirs)?;
+    updates.retain(|u| rules.offers(&u.package));
+    Ok(updates)
+}
+
 fn outdated_notify(ctx: &Ctx) -> KResult {
     update(ctx)?;
-    let (lines, warnings) = outdated_lines(ctx)?;
+    let (lines, warnings) = current_updates(ctx, &live_rows(ctx)?)?;
+    saved::keep_updates(ctx, &lines, &warnings);
+    let lines = offered(ctx, lines)?;
     for w in &warnings {
         eprintln!("warning: {w}");
     }
@@ -171,9 +209,14 @@ fn notification_script(names: &[&str]) -> String {
         if names.len() == 1 { "" } else { "s" },
         shown.join(", ")
     );
+    banner(&body)
+}
+
+/// The AppleScript for a notification saying `body`.
+pub(super) fn banner(body: &str) -> String {
     format!(
         "display notification {} with title \"kaika\"",
-        applescript_string(&body)
+        applescript_string(body)
     )
 }
 

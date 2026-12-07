@@ -33,6 +33,14 @@ pub struct Act {
     pub force: bool,
 }
 
+/// The three things the user can ask kaika to hold back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Hide,
+    Pin,
+    Block,
+}
+
 /// The commands. Names and flags keep their established meanings from brew, apt, npm and uv.
 #[derive(Subcommand)]
 pub enum Cmd {
@@ -62,6 +70,16 @@ pub enum Cmd {
         #[command(flatten)]
         act: Act,
     },
+    /// Quit running apps, as their own Quit menu does, and open them again; the terminal this runs in stays
+    Restart {
+        /// Apps to restart, by name
+        names: Vec<String>,
+        /// Every running app
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        act: Act,
+    },
     /// Refresh package indexes
     Update,
     /// Everything installed, in groups; name a group to see it in full
@@ -71,6 +89,40 @@ pub enum Cmd {
         /// Open every group
         #[arg(long)]
         all: bool,
+    },
+    /// Look again and save the results; the background job and `list` start this
+    #[command(hide = true)]
+    Refresh,
+    /// What is installed, what has updates and what is waiting to be adopted
+    Status,
+    /// Take in what was installed without kaika, so that it can upgrade and uninstall it
+    Adopt {
+        names: Vec<String>,
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        act: Act,
+    },
+    /// Leave items out of `list` and `status`; without names, show what is hidden
+    Hide { names: Vec<String> },
+    /// Show hidden items again
+    Unhide {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Keep items at their version: no updates offered or run; without names, show what is pinned
+    Pin { names: Vec<String> },
+    /// Allow updates of pinned items again
+    Unpin {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Refuse to install or upgrade, and point out when it appears; without names, show what is blocked
+    Block { names: Vec<String> },
+    /// Lift a block
+    Unblock {
+        #[arg(required = true)]
+        names: Vec<String>,
     },
     /// Search every backend and the recipes
     Search { query: String },
@@ -89,7 +141,7 @@ pub enum Cmd {
         #[arg(short = 'n', long)]
         dry_run: bool,
     },
-    /// Check for updates once a day and tell you with a notification (it never installs): `schedule on [--at HH:MM]`, `schedule off`, `schedule status`
+    /// Daily update notification, and a watching job that keeps `list`, `status` and `outdated` ready (neither installs): `schedule on [--at HH:MM]`, `off`, `status`
     Schedule {
         /// on, off or status (default)
         #[arg(value_parser = ["on", "off", "status"], default_value = "status")]

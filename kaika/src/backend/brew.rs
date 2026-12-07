@@ -124,6 +124,11 @@ impl Backend for Brew {
             "upgrade",
             if self.cask { "--cask" } else { "--formula" },
         ]);
+        // Many apps say they update themselves and then do not (or were told not to): Homebrew skips them unless
+        // asked.
+        if self.cask {
+            a.push("--greedy-auto-updates".into());
+        }
         if let Some(n) = reference {
             a.push(n.into());
         }
@@ -135,9 +140,20 @@ impl Backend for Brew {
         parse_desc(&out(r, &["brew", "desc", kind, reference]))
     }
 
+    fn reports_outdated(&self) -> bool {
+        true
+    }
     fn outdated(&self, r: &dyn Runner) -> Vec<Pkg> {
-        let kind = if self.cask { "--cask" } else { "--formula" };
-        parse_outdated(&out(r, &["brew", "outdated", kind, "--verbose"]))
+        let mut a = vec![
+            "brew",
+            "outdated",
+            if self.cask { "--cask" } else { "--formula" },
+            "--verbose",
+        ];
+        if self.cask {
+            a.push("--greedy-auto-updates");
+        }
+        parse_outdated(&out(r, &a))
     }
 }
 
@@ -232,7 +248,7 @@ mod tests {
     fn upgrade_all_or_one() {
         assert_eq!(
             Brew { cask: true }.upgrade_argv(None),
-            ["brew", "upgrade", "--cask"]
+            ["brew", "upgrade", "--cask", "--greedy-auto-updates"]
         );
         assert_eq!(
             Brew { cask: false }.upgrade_argv(Some("jq")),
