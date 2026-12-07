@@ -4556,3 +4556,41 @@ fn a_cask_that_homebrew_records_ahead_of_the_app_on_disk_is_reinstalled() {
                 .and(predicate::str::contains("Homebrew has 2.0 recorded")),
         );
 }
+
+// ---------- files added to apps ----------
+
+#[test]
+fn files_added_to_an_app_are_put_back_after_an_update_and_forgotten_when_removed() {
+    let s = sandbox();
+    // Like codesign: name whatever is in Resources, since the app shipped with nothing there.
+    s.custom_stub(
+        "codesign",
+        r#"for a; do app="$a"; done
+find "$app/Contents/Resources" -type f 2>/dev/null | sed 's/^/file added: /'"#,
+    );
+    let install = |version: &str| {
+        let _ = std::fs::remove_dir_all(s.apps.join("Zen.app"));
+        app_at(&s, "Zen", "app.zen", version)
+    };
+    let app = install("1.0");
+    let loader = app.join("Contents/Resources/defaults/config.js");
+    std::fs::create_dir_all(loader.parent().unwrap()).unwrap();
+    std::fs::write(&loader, "load").unwrap();
+    s.cmd().arg("refresh").assert().success();
+
+    install("2.0");
+    assert!(!loader.exists());
+    s.cmd()
+        .arg("refresh")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Zen: put back files"));
+    assert_eq!(std::fs::read_to_string(&loader).unwrap(), "load");
+
+    // Taken out while the app stays the same: it is wanted gone, now and after the next update.
+    std::fs::remove_file(&loader).unwrap();
+    s.cmd().arg("refresh").assert().success();
+    install("3.0");
+    s.cmd().arg("refresh").assert().success();
+    assert!(!loader.exists());
+}

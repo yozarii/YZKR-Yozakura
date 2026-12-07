@@ -134,7 +134,15 @@ pub(super) fn upgrade(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
             plan_one(ctx, &mut plan, n, act)?;
         }
     }
-    run_plan(ctx, plan, act)?;
+    // Updates replace whole apps, so what was added to one is noted before and put back after, failed steps or not.
+    if !act.dry_run {
+        super::additions::keep_up(ctx);
+    }
+    let ran = run_plan(ctx, plan, act);
+    if !act.dry_run {
+        super::additions::keep_up(ctx);
+    }
+    ran?;
     Ok(())
 }
 

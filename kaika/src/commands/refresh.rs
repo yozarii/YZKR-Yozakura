@@ -3,7 +3,7 @@
 
 use super::outdated::current_updates;
 use super::rows::{items, rows_from};
-use super::{Ctx, KResult, adopt, lock, news, saved, status};
+use super::{Ctx, KResult, additions, adopt, lock, news, saved, status};
 use crate::groups;
 use crate::net;
 use crate::rules::Rules;
@@ -12,6 +12,7 @@ pub(super) fn refresh(ctx: &Ctx) -> KResult {
     let scanned = {
         // Whatever is changing things finishes first, so what is saved is what it left behind.
         let _held = lock::wait(ctx)?;
+        additions::keep_up(ctx);
         let scanned = adopt::adopt(ctx)?;
         saved::keep_scan(ctx, &scanned);
         let rows = rows_from(ctx, &scanned)?;

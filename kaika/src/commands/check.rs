@@ -136,7 +136,7 @@ fn latest(r: &dyn Runner, cask: &Cask) -> String {
 }
 
 /// Every application bundle in the folders kaika looks at.
-fn bundles(ctx: &Ctx) -> Vec<PathBuf> {
+pub(super) fn bundles(ctx: &Ctx) -> Vec<PathBuf> {
     app_folders(ctx)
         .iter()
         .flat_map(|d| std::fs::read_dir(d).into_iter().flatten())

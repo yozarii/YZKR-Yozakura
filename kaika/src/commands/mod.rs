@@ -6,6 +6,7 @@
 //!
 //! | module | commands |
 //! |---|---|
+//! | `additions` | files added to apps, kept across updates |
 //! | `adopt` | `adopt`: taking in what was installed without kaika; forgetting what is gone |
 //! | `check` | what is out there: casks, vendor releases, the App Store and Rust toolchains against what is on disk |
 //! | `holds` | `hide`, `pin`, `block` and their opposites |
@@ -21,6 +22,7 @@
 //! | `setup` | `setup`: missing tools, Python, the Gemini key; runs by itself on a Mac without Homebrew |
 //! | `run` | the plan: confirm it, then carry it out |
 
+mod additions;
 mod addons;
 mod adopt;
 mod check;
