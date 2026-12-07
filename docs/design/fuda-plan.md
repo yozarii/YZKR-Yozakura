@@ -20,7 +20,7 @@
 - Compact by default: `com.apple.Terminal`, `com.mitchellh.ghostty`, `com.apple.systempreferences`, `com.apple.finder`.
 - Window rectangles use top-left origin screen coordinates (as Accessibility does).
 - Logs hold app names, never window titles.
-- Commits stay local on `feature/fuda`; nothing is pushed. Do not commit `macros/restart-focused-app.sh`.
+- Do not commit `macros/restart-focused-app.sh`.
 
 ## Review Focus
 
