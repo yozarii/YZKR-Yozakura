@@ -4,13 +4,14 @@
 
 use super::rows::Row;
 use super::{Ctx, say};
-use crate::backend::app::norm;
 use crate::browser;
 use crate::manifest::now;
+use crate::paths::write_atomic;
 use crate::rules::{Rules, covers};
 use crate::runner::argv;
+use crate::select::norm;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// How long something stays new.
 pub(super) const DAYS: u64 = 7;
@@ -60,17 +61,13 @@ fn path(ctx: &Ctx) -> std::path::PathBuf {
 
 fn save(ctx: &Ctx, ledger: &Ledger) {
     // Without it nothing is reported as new; the next look tries again.
-    let new = path(ctx).with_extension(format!("{}.new", std::process::id()));
     if let Ok(text) = serde_json::to_string(ledger) {
-        let _ = std::fs::create_dir_all(&ctx.dirs.root)
-            .and_then(|()| std::fs::write(&new, text))
-            .and_then(|()| std::fs::rename(&new, path(ctx)));
+        let _ = write_atomic(&path(ctx), text.as_bytes());
     }
 }
 
-fn same_name(a: &str, b: &str) -> bool {
-    let name = |k: &str| norm(k.split_once(':').map_or(k, |(_, n)| n));
-    name(a) == name(b)
+fn norm_key_name(k: &str) -> String {
+    norm(k.split_once(':').map_or(k, |(_, n)| n))
 }
 
 /// Write down what is there now, and return the ledger.
@@ -81,19 +78,25 @@ fn record(ctx: &Ctx, present: &[String]) -> Ledger {
     let begun = old.is_none();
     let mut ledger = old.unwrap_or_default();
     let before = ledger.len();
+    let present_set: HashSet<&str> = present.iter().map(String::as_str).collect();
+    // Pre-index vanished entries by normalized name so moved-source lookup is O(1).
+    let mut moved_by_name: HashMap<String, Seen> = HashMap::new();
+    for (k, s) in &ledger {
+        if !present_set.contains(k.as_str()) {
+            moved_by_name.entry(norm_key_name(k)).or_insert(*s);
+        }
+    }
+    let stamp = if begun { 0 } else { now() };
     for key in present {
         if ledger.contains_key(key) {
             continue;
         }
         // The same thing under another source, as after adopting it, is as old as it was.
-        let moved = ledger
-            .iter()
-            .find(|(k, _)| !present.contains(k) && same_name(k, key))
-            .map(|(_, s)| *s);
+        let moved = moved_by_name.get(&norm_key_name(key)).copied();
         ledger.insert(
             key.clone(),
             moved.unwrap_or(Seen {
-                first: if begun { 0 } else { now() },
+                first: stamp,
                 told: begun,
             }),
         );

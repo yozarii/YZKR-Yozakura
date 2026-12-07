@@ -2,10 +2,10 @@
 //! so only its search page's links are read, and Chrome itself does the downloading.
 
 use crate::html;
-use crate::net::USER_AGENT;
+use crate::net;
 use crate::plugin::Extension;
-use crate::runner::{Runner, argv};
-use anyhow::{Context, Result, bail};
+use crate::runner::Runner;
+use anyhow::{Context, Result};
 use serde_json::Value;
 
 const AMO: &str = "https://addons.mozilla.org/api/v5/addons";
@@ -21,21 +21,7 @@ pub struct Addon {
 }
 
 fn fetch(r: &dyn Runner, url: &str) -> Result<String> {
-    let o = r.run(&argv(&[
-        "curl",
-        "-fsSL",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "30",
-        "-A",
-        USER_AGENT,
-        url,
-    ]))?;
-    if !o.ok() {
-        bail!("could not read {url}: curl exit {}", o.code);
-    }
-    Ok(o.stdout)
+    net::fetch(r, url)
 }
 
 /// The English text of a field that is either a string or one per language.

@@ -6,9 +6,8 @@
 //! quarantine as any other candidate text.
 
 use super::{Discovered, get_json, ignored, site};
-use crate::decision::{self, Cand, Decider, Pick, Task};
+use crate::decision::{self, Cand, Decider, Outcome, Pick, Task};
 use crate::html;
-use crate::outcome::Outcome;
 use crate::runner::Runner;
 use crate::select::norm;
 use serde_json::Value;

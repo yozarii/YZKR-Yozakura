@@ -3,27 +3,54 @@
 use super::{Backend, Candidate, Pkg, out};
 use crate::runner::{Runner, argv};
 
-/// One editor: the source id, and the command that manages its extensions.
+/// One editor: source id, CLI command, macOS app bundle name, Homebrew cask, display name, and extension dir under `$HOME`.
+#[derive(Clone, Copy)]
 pub struct Editor {
     pub id: &'static str,
     pub tool: &'static str,
+    pub app_name: &'static str,
+    pub cask: &'static str,
+    pub display_name: &'static str,
+    pub ext_dir: &'static str,
 }
 
-/// The editors kaika knows.
+/// The editors kaika knows — single source of truth across groups, status, select, install, needs, schedule.
 pub const EDITORS: [Editor; 3] = [
     Editor {
         id: "vscode",
         tool: "code",
+        app_name: "Visual Studio Code.app",
+        cask: "visual-studio-code",
+        display_name: "Visual Studio Code",
+        ext_dir: ".vscode/extensions",
     },
     Editor {
         id: "cursor",
         tool: "cursor",
+        app_name: "Cursor.app",
+        cask: "cursor",
+        display_name: "Cursor",
+        ext_dir: ".cursor/extensions",
     },
     Editor {
         id: "windsurf",
         tool: "windsurf",
+        app_name: "Windsurf.app",
+        cask: "windsurf",
+        display_name: "Windsurf",
+        ext_dir: ".windsurf/extensions",
     },
 ];
+
+/// Whether `source` is one of the known editor extension backends.
+pub fn is_editor(source: &str) -> bool {
+    EDITORS.iter().any(|e| e.id == source)
+}
+
+/// Look up editor metadata by source id.
+pub fn by_id(id: &str) -> Option<&'static Editor> {
+    EDITORS.iter().find(|e| e.id == id)
+}
 
 impl Backend for Editor {
     fn id(&self) -> &'static str {

@@ -1,9 +1,10 @@
 //! Plugin-style queries (`prettier vscode ext`, `sine mod mgr`): split into product, host and kind with word lists,
 //! then look the product up in the host's registry. No model is needed unless several results fit.
 
-use crate::runner::{Runner, argv};
+use crate::net;
+use crate::runner::Runner;
 use crate::select::norm;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 /// What sort of thing is asked for.
@@ -22,6 +23,8 @@ pub enum Host {
     Cursor,
     Windsurf,
     Chrome,
+    Brave,
+    Edge,
     Firefox,
     Zen,
     Claude,
@@ -55,6 +58,8 @@ const HOSTS: &[(&[&str], Host)] = &[
     (&["cursor"], Host::Cursor),
     (&["windsurf"], Host::Windsurf),
     (&["chrome"], Host::Chrome),
+    (&["brave"], Host::Brave),
+    (&["edge"], Host::Edge),
     (&["firefox"], Host::Firefox),
     (&["zen"], Host::Zen),
     (&["claude"], Host::Claude),
@@ -178,43 +183,34 @@ const OPEN_VSX: &str = "https://open-vsx.org/api/-/search";
 
 /// Search the registry the editor installs from: Microsoft's Marketplace for VS Code, Open VSX for the forks.
 pub fn search(r: &dyn Runner, editor: &str, product: &str) -> Result<Vec<Extension>> {
-    let mut cmd = argv(&[
-        "curl",
-        "-fsS",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "30",
-    ]);
-    if editor == "vscode" {
+    let body_text = if editor == "vscode" {
         let body = json!({"filters": [{"criteria": [
             {"filterType": 8, "value": "Microsoft.VisualStudio.Code"},
             {"filterType": 10, "value": product},
         ], "pageSize": 8}], "flags": 914});
-        cmd.extend(argv(&[
-            "-H",
-            "Accept: application/json;api-version=3.0-preview.1",
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &body.to_string(),
+        net::post_json(
+            r,
             MARKETPLACE,
-        ]));
+            &[
+                "Accept: application/json;api-version=3.0-preview.1",
+                "Content-Type: application/json",
+            ],
+            &body.to_string(),
+            30,
+        )
+        .context("could not search the extension registry")?
     } else {
-        cmd.push(format!(
-            "{OPEN_VSX}?size=8&query={}",
-            crate::html::url_encode(product)
-        ));
-    }
-    let o = r.run(&cmd)?;
-    if !o.ok() {
-        bail!(
-            "could not search the extension registry: {}",
-            o.stderr.trim()
-        );
-    }
-    let v: Value =
-        serde_json::from_str(&o.stdout).context("the extension registry did not answer in JSON")?;
+        net::fetch(
+            r,
+            &format!(
+                "{OPEN_VSX}?size=8&query={}",
+                crate::html::url_encode(product)
+            ),
+        )
+        .context("could not search the extension registry")?
+    };
+    let v: Value = serde_json::from_str(&body_text)
+        .context("the extension registry did not answer in JSON")?;
     Ok(if editor == "vscode" {
         parse_marketplace(&v)
     } else {

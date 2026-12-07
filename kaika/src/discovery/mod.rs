@@ -20,10 +20,9 @@ mod wikidata;
 pub use site::fast_path;
 
 use crate::asset::{asset_score, file_name, link_pattern};
-use crate::decision::Decider;
+use crate::decision::{Decider, Outcome};
 use crate::html;
 use crate::net::{ensure_https, fetch};
-use crate::outcome::Outcome;
 use crate::recipe::Recipe;
 use crate::runner::Runner;
 use serde_json::Value;
@@ -31,7 +30,6 @@ use serde_json::Value;
 /// A download found online, with how it was found and what to remember about it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Discovered {
-    pub name: String,
     pub url: String,
     pub version: String,
     pub sha256: Option<String>,
@@ -98,7 +96,6 @@ fn ignored(dropped: &[String]) -> String {
 
 /// Find an app that no backend carries by name: Wikidata's official website first, then GitHub.
 pub fn discover(r: &dyn Runner, d: &dyn Decider, query: &str) -> Outcome<Discovered> {
-    d.preload(); // the model loads while Wikidata and the vendor page are fetched
     let why_not_wikidata = match wikidata::discover(r, d, query) {
         Outcome::Unsure(why) => why,
         found => return found,
@@ -113,14 +110,12 @@ pub fn discover(r: &dyn Runner, d: &dyn Decider, query: &str) -> Outcome<Discove
 
 /// An https URL the user gave: a download itself, a GitHub project, or a page to scan.
 pub fn from_url(r: &dyn Runner, d: &dyn Decider, name: &str, url: &str) -> Outcome<Discovered> {
-    d.preload();
     if let Err(e) = ensure_https(url) {
         return Outcome::Unsure(e.to_string());
     }
     let file = file_name(url);
     if asset_score(&file).is_some() {
         return Outcome::Picked(Discovered {
-            name: name.into(),
             asset_pattern: Some(link_pattern(&file)),
             url: url.into(),
             version: String::new(),

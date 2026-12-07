@@ -4,16 +4,21 @@
 //! it, with the vendor's newest GitHub release where the cask points there. App Store apps listed by `mas` are looked
 //! up in the store too, and Rust toolchains through `rustup check`.
 
-use super::adopt::{cask_for, info};
+use super::adopt::cask_for;
 use super::rows::{Row, app_folders};
 use super::saved::Update;
 use super::{Ctx, KResult};
-use crate::backend::app;
+use crate::html;
 use crate::manifest::Manifest;
+use crate::net;
+use crate::paths::InfoPlist;
+use crate::recipe;
 use crate::runner::{Runner, argv};
+use crate::select::norm;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const NOT_IN_BREW_YET: &str = "Homebrew does not have it yet";
 const UPDATES_ITSELF: &str = "updates itself when opened";
@@ -86,22 +91,18 @@ fn newer(a: &str, b: &str) -> bool {
 
 /// The version of an app on disk: what it calls itself, or its build number where that only adds detail
 /// (134.0 built as 134.0.1).
-fn on_disk(r: &dyn Runner, path: &str) -> String {
-    let short = info(r, path, "CFBundleShortVersionString");
-    let build = info(r, path, "CFBundleVersion");
+fn on_disk(plist: &InfoPlist) -> String {
+    let short = plist.get("CFBundleShortVersionString");
+    let build = plist.get("CFBundleVersion");
     if !short.is_empty() && build.starts_with(&format!("{short}.")) {
-        build
+        build.to_string()
     } else {
-        short
+        short.to_string()
     }
 }
 
 fn get_text(r: &dyn Runner, url: &str) -> String {
-    r.run(&argv(&["curl", "-sSfL", "--max-time", "10", url]))
-        .ok()
-        .filter(|o| o.code == 0)
-        .map(|o| o.stdout)
-        .unwrap_or_default()
+    net::fetch_with_timeout(r, url, 10).unwrap_or_default()
 }
 
 fn get_json(r: &dyn Runner, url: &str) -> Value {
@@ -146,21 +147,43 @@ pub(super) fn bundles(ctx: &Ctx) -> Vec<PathBuf> {
         .collect()
 }
 
-fn bundle_id(r: &dyn Runner, path: &Path) -> String {
-    info(r, &path.to_string_lossy(), "CFBundleIdentifier")
+/// Pre-read every installed `.app`'s `Info.plist` once, and collect all non-empty bundle IDs.
+fn load_plists(ctx: &Ctx, apps: &[PathBuf]) -> (HashMap<PathBuf, InfoPlist>, HashSet<String>) {
+    let mut plists = HashMap::with_capacity(apps.len());
+    let mut ids = HashSet::with_capacity(apps.len());
+    for p in apps {
+        let info = InfoPlist::read(ctx.r, p);
+        let id = info.get("CFBundleIdentifier");
+        if !id.is_empty() {
+            ids.insert(id.to_string());
+        }
+        plists.insert(p.clone(), info);
+    }
+    (plists, ids)
+}
+
+/// Pre-collect all `.app` bundle IDs once for $O(1)$ `part_of_app_in` checks.
+pub(super) fn all_bundle_ids(ctx: &Ctx) -> HashSet<String> {
+    let apps = bundles(ctx);
+    load_plists(ctx, &apps).1
 }
 
 /// Is `id` a helper of another installed app? Shortcuts and web apps are named under their owner's bundle id
 /// (`com.example.drive.shortcuts.docs` beside `com.example.drive`), and have no releases of their own.
-pub(super) fn part_of_app(ctx: &Ctx, id: &str) -> bool {
+pub(super) fn part_of_app_in(all_ids: &HashSet<String>, id: &str) -> bool {
     // A plain app id has up to three parts; only longer ones can sit under another.
     if id.split('.').count() <= 3 {
         return false;
     }
-    bundles(ctx).iter().any(|p| {
-        let owner = bundle_id(ctx.r, p);
-        !owner.is_empty() && id.starts_with(&format!("{owner}."))
-    })
+    // Check dot-separated prefixes of `id` in O(parts) instead of O(N_apps).
+    let mut rest = id;
+    while let Some((prefix, _)) = rest.rsplit_once('.') {
+        if all_ids.contains(prefix) {
+            return true;
+        }
+        rest = prefix;
+    }
+    false
 }
 
 /// What an app says itself about where its releases are.
@@ -203,52 +226,41 @@ fn country(r: &dyn Runner) -> String {
         .unwrap_or_else(|| "us".into())
 }
 
-fn store_version(r: &dyn Runner, key: &str, value: &str) -> Option<String> {
+fn store_version_cc(r: &dyn Runner, key: &str, value: &str, cc: &str) -> Option<String> {
     let v = get_json(
         r,
         &format!(
-            "https://itunes.apple.com/lookup?{key}={value}&country={}&entity=macSoftware",
-            country(r)
+            "https://itunes.apple.com/lookup?{key}={}&country={cc}&entity=macSoftware",
+            html::url_encode(value)
         ),
     );
     v["results"][0]["version"].as_str().map(String::from)
 }
 
-/// The value of `name` in an appcast item, written as an element or as an attribute.
-fn tagged(item: &str, name: &str) -> Option<String> {
-    let between = |open: &str, close: char| {
-        let rest = &item[item.find(open)? + open.len()..];
-        Some(rest[..rest.find(close)?].trim().to_string())
-    };
-    between(&format!("<{name}>"), '<').or_else(|| between(&format!("{name}=\""), '"'))
-}
-
 /// The newest release of a Sparkle feed outside its test channels, by version name or else by build number.
-fn from_appcast(r: &dyn Runner, path: &str, feed: &str) -> Declared {
+fn from_appcast(r: &dyn Runner, plist: &InfoPlist, feed: &str) -> Declared {
     let xml = get_text(r, feed);
-    let items: Vec<&str> = xml
-        .split("<item")
-        .skip(1)
-        .filter(|i| !i.contains("sparkle:channel"))
-        .collect();
-    let best = |name: &str| {
-        items
-            .iter()
-            .filter_map(|i| tagged(i, name))
-            .reduce(|a, b| if newer(&b, &a) { b } else { a })
-    };
-    match best("sparkle:shortVersionString") {
-        Some(v) => found(on_disk(r, path), Some(v), false),
-        None => found(
-            info(r, path, "CFBundleVersion"),
-            best("sparkle:version"),
-            false,
-        ),
+    let items = recipe::parse_appcast_items(&xml);
+    let best_short = items
+        .iter()
+        .filter_map(|i| i.short_version.as_deref())
+        .reduce(|a, b| if newer(b, a) { b } else { a })
+        .map(String::from);
+    match best_short {
+        Some(v) => found(on_disk(plist), Some(v), false),
+        None => {
+            let best_ver = items
+                .iter()
+                .filter_map(|i| i.version.as_deref())
+                .reduce(|a, b| if newer(b, a) { b } else { a })
+                .map(String::from);
+            found(plist.get("CFBundleVersion").to_string(), best_ver, false)
+        }
     }
 }
 
 /// electron-updater leaves `app-update.yml` in the app: a download folder, or a GitHub project.
-fn from_electron(r: &dyn Runner, path: &str, yml: &str) -> Declared {
+fn from_electron(r: &dyn Runner, plist: &InfoPlist, yml: &str) -> Declared {
     let field = |text: &str, name: &str| {
         text.lines().find_map(|l| {
             l.strip_prefix(name)?
@@ -273,31 +285,35 @@ fn from_electron(r: &dyn Runner, path: &str, yml: &str) -> Declared {
             .and_then(|(owner, repo)| github_release(r, &owner, &repo)),
         _ => return Declared::Nothing,
     };
-    found(on_disk(r, path), latest, false)
+    found(on_disk(plist), latest, false)
 }
 
-fn declared(r: &dyn Runner, path: &Path, id: &str) -> Declared {
-    let text = path.to_string_lossy();
+fn declared(r: &dyn Runner, path: &Path, plist: &InfoPlist, cc: &str) -> Declared {
+    let id = plist.get("CFBundleIdentifier");
     if path.join("Contents/_MASReceipt").exists() {
-        return found(on_disk(r, &text), store_version(r, "bundleId", id), true);
+        return found(
+            on_disk(plist),
+            store_version_cc(r, "bundleId", id, cc),
+            true,
+        );
     }
-    let feed = info(r, &text, "SUFeedURL");
+    let feed = plist.get("SUFeedURL");
     if feed.starts_with("https://") {
-        return from_appcast(r, &text, &feed);
+        return from_appcast(r, plist, feed);
     }
     match std::fs::read_to_string(path.join("Contents/Resources/app-update.yml")) {
-        Ok(yml) => from_electron(r, &text, &yml),
+        Ok(yml) => from_electron(r, plist, &yml),
         Err(_) => Declared::Nothing,
     }
 }
 
-fn updates_itself(r: &dyn Runner, path: &Path) -> bool {
+fn updates_itself(path: &Path, plist: &InfoPlist) -> bool {
     let frameworks = path.join("Contents/Frameworks");
     frameworks.join("Sparkle.framework").exists()
         || frameworks.join("Squirrel.framework").exists()
         || path.join("Contents/Resources/app-update.yml").exists()
-        || !info(r, &path.to_string_lossy(), "SUFeedURL").is_empty()
-        || !info(r, &path.to_string_lossy(), "KSUpdateURL").is_empty()
+        || !plist.get("SUFeedURL").is_empty()
+        || !plist.get("KSUpdateURL").is_empty()
 }
 
 /// One installed application to be checked.
@@ -305,6 +321,7 @@ struct App {
     package: String,
     name: String,
     path: PathBuf,
+    plist: InfoPlist,
     recorded: String,
     token: Option<String>,
     /// Installed by Homebrew, so `upgrade` can move it as far as the cask goes.
@@ -322,9 +339,8 @@ struct Checked {
     silent: bool,
 }
 
-fn check(r: &dyn Runner, app: &App, cask: Option<&Cask>) -> Checked {
-    let id = bundle_id(r, &app.path);
-    let said = declared(r, &app.path, &id);
+fn check(r: &dyn Runner, app: &App, cask: Option<&Cask>, cc: &str) -> Checked {
+    let said = declared(r, &app.path, &app.plist, cc);
     let mut result = Checked::default();
     let (current, latest, store) = match (said, cask.filter(|c| c.version != "latest")) {
         (
@@ -335,7 +351,7 @@ fn check(r: &dyn Runner, app: &App, cask: Option<&Cask>) -> Checked {
             },
             _,
         ) => (current, latest, store),
-        (_, Some(c)) => (on_disk(r, &app.path.to_string_lossy()), latest(r, c), false),
+        (_, Some(c)) => (on_disk(&app.plist), latest(r, c), false),
         (said, None) => {
             result.silent = matches!(said, Declared::Silent);
             return result;
@@ -353,7 +369,7 @@ fn check(r: &dyn Runner, app: &App, cask: Option<&Cask>) -> Checked {
         } else {
             ""
         }
-    } else if cask.is_some_and(|c| c.auto_updates) || updates_itself(r, &app.path) {
+    } else if cask.is_some_and(|c| c.auto_updates) || updates_itself(&app.path, &app.plist) {
         UPDATES_ITSELF
     } else {
         NOT_BY_KAIKA
@@ -369,7 +385,7 @@ fn check(r: &dyn Runner, app: &App, cask: Option<&Cask>) -> Checked {
 }
 
 /// The cask that describes an app installed without Homebrew, if one does.
-fn cask_of(ctx: &Ctx, path: &Path, source: &str) -> Option<String> {
+fn cask_of(ctx: &Ctx, path: &Path, plist: &InfoPlist, source: &str) -> Option<String> {
     if let Some(token) = ["cask:", "kept:"]
         .iter()
         .find_map(|p| source.strip_prefix(p))
@@ -377,11 +393,16 @@ fn cask_of(ctx: &Ctx, path: &Path, source: &str) -> Option<String> {
         return Some(token.into());
     }
     let stem = path.file_stem()?.to_string_lossy().into_owned();
-    cask_for(ctx, &stem, &bundle_id(ctx.r, path))
+    cask_for(ctx, &stem, plist.get("CFBundleIdentifier"))
 }
 
 /// Apps that are not Homebrew's: vendor downloads kaika recorded, and ones nobody recorded yet.
-fn outside_brew(ctx: &Ctx, rows: &[Row]) -> KResult<Vec<App>> {
+fn outside_brew(
+    ctx: &Ctx,
+    rows: &[Row],
+    plists: &HashMap<PathBuf, InfoPlist>,
+    all_ids: &HashSet<String>,
+) -> KResult<Vec<App>> {
     let m = Manifest::load(&ctx.dirs)?;
     let recorded = m
         .packages
@@ -408,23 +429,82 @@ fn outside_brew(ctx: &Ctx, rows: &[Row]) -> KResult<Vec<App>> {
     Ok(recorded
         .chain(unknown)
         .filter(|(_, _, path, _, _)| path.exists())
-        .filter(|(_, _, path, _, _)| {
-            let id = bundle_id(ctx.r, path);
+        .filter_map(|(package, name, path, recorded, source)| {
+            let plist = plists
+                .get(&path)
+                .cloned()
+                .unwrap_or_else(|| InfoPlist::read(ctx.r, &path));
+            let id = plist.get("CFBundleIdentifier");
             // Apple's own come with macOS.
-            !id.starts_with("com.apple.") && !id.contains("url-handler") && !part_of_app(ctx, &id)
-        })
-        .map(|(package, name, path, recorded, source)| App {
-            token: cask_of(ctx, &path, &source),
-            has_recipe: ["recipe:", "appcast:"]
+            if id.starts_with("com.apple.")
+                || id.contains("url-handler")
+                || part_of_app_in(all_ids, id)
+            {
+                return None;
+            }
+            let token = cask_of(ctx, &path, &plist, &source);
+            let has_recipe = ["recipe:", "appcast:"]
                 .iter()
-                .any(|p| source.starts_with(p)),
-            brewed: false,
-            package,
-            name,
-            path,
-            recorded,
+                .any(|p| source.starts_with(p));
+            Some(App {
+                token,
+                has_recipe,
+                brewed: false,
+                package,
+                name,
+                path,
+                plist,
+                recorded,
+            })
         })
         .collect())
+}
+
+fn find_cask_bundle<'a>(
+    installed: &'a [PathBuf],
+    row_name: &str,
+    cask: &Cask,
+) -> Option<&'a PathBuf> {
+    installed.iter().find(|p| {
+        let f = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if cask.apps.is_empty() {
+            norm(f.trim_end_matches(".app")) == norm(row_name)
+        } else {
+            cask.apps.iter().any(|a| a == f)
+        }
+    })
+}
+
+/// Fast local check for `upgrade --all`: find Homebrew casks whose installed `.app` on disk is older than the
+/// version Homebrew has recorded (zero third-party network calls). Returns `(token, disk_version, cask_version)`.
+pub(super) fn stale_casks(ctx: &Ctx, rows: &[Row]) -> Vec<(String, String, String)> {
+    let cask_rows: Vec<&Row> = rows.iter().filter(|r| r.source == "cask").collect();
+    if cask_rows.is_empty() || !ctx.r.exists("brew") {
+        return vec![];
+    }
+    let mut tokens: Vec<String> = cask_rows.iter().map(|r| r.name.clone()).collect();
+    tokens.sort();
+    tokens.dedup();
+    let known = casks(ctx, &tokens);
+    let installed = bundles(ctx);
+    let mut out = vec![];
+    for row in cask_rows {
+        let Some(cask) = known.get(&row.name) else {
+            continue;
+        };
+        if cask.version == "latest" || cask.version.is_empty() {
+            continue;
+        }
+        let Some(path) = find_cask_bundle(&installed, &row.name, cask) else {
+            continue;
+        };
+        let plist = InfoPlist::read(ctx.r, path);
+        let disk = on_disk(&plist);
+        if !disk.is_empty() && newer(&cask.version, &disk) {
+            out.push((row.name.clone(), disk, cask.version.clone()));
+        }
+    }
+    out
 }
 
 /// Correct and complete what the package managers said (`updates`, `warnings`) from what is on disk and online.
@@ -434,7 +514,9 @@ pub(super) fn apps(
     updates: &mut Vec<Update>,
     warnings: &mut Vec<String>,
 ) -> KResult {
-    let mut apps = outside_brew(ctx, rows)?;
+    let installed = bundles(ctx);
+    let (plists, all_ids) = load_plists(ctx, &installed);
+    let mut apps = outside_brew(ctx, rows, &plists, &all_ids)?;
     let mut tokens: Vec<String> = rows
         .iter()
         .filter(|r| r.source == "cask")
@@ -445,31 +527,19 @@ pub(super) fn apps(
     tokens.dedup();
     let known = casks(ctx, &tokens);
 
-    let installed = bundles(ctx);
-    let file = |p: &Path| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_string()
-    };
     for row in rows.iter().filter(|r| r.source == "cask") {
         let Some(cask) = known.get(&row.name) else {
             continue;
         };
         let package = format!("cask:{}", row.name);
-        // An installer package names no app; the app is usually called like the cask.
-        let path = installed.iter().find(|p| {
-            let f = file(p);
-            if cask.apps.is_empty() {
-                app::norm(f.trim_end_matches(".app")) == app::norm(&row.name)
-            } else {
-                cask.apps.contains(&f)
-            }
-        });
-        match path {
+        match find_cask_bundle(&installed, &row.name, cask) {
             Some(path) => apps.push(App {
                 package,
                 name: row.name.clone(),
+                plist: plists
+                    .get(path)
+                    .cloned()
+                    .unwrap_or_else(|| InfoPlist::read(ctx.r, path)),
                 path: path.clone(),
                 recorded: row.version.clone(),
                 token: Some(row.name.clone()),
@@ -488,24 +558,58 @@ pub(super) fn apps(
         }
     }
 
-    // Each app asks the network on its own, so they ask at the same time.
+    let cc = if apps
+        .iter()
+        .any(|a| a.path.join("Contents/_MASReceipt").exists())
+    {
+        country(ctx.r)
+    } else {
+        "us".into()
+    };
+
+    // Bounded worker pool (up to 8 concurrent network checks).
     let r = ctx.r;
-    let results: Vec<Checked> = std::thread::scope(|s| {
-        let asking: Vec<_> = apps
-            .iter()
-            .map(|a| {
-                let cask = a.token.as_ref().and_then(|t| known.get(t));
-                s.spawn(move || check(r, a, cask))
-            })
-            .collect();
-        asking
-            .into_iter()
-            .map(|t| t.join().unwrap_or_default())
-            .collect()
-    });
+    let next = AtomicUsize::new(0);
+    let workers = apps.len().min(8);
+    let mut results: Vec<Option<Checked>> = (0..apps.len()).map(|_| None).collect();
+    if workers > 0 {
+        let indexed: Vec<(usize, Checked)> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let apps = &apps;
+                    let known = &known;
+                    let next = &next;
+                    let cc = cc.as_str();
+                    s.spawn(move || {
+                        let mut out = vec![];
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            if i >= apps.len() {
+                                break;
+                            }
+                            let a = &apps[i];
+                            let cask = a.token.as_ref().and_then(|t| known.get(t));
+                            out.push((i, check(r, a, cask, cc)));
+                        }
+                        out
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
+        for (i, c) in indexed {
+            results[i] = Some(c);
+        }
+    }
 
     let mut unchecked = vec![];
-    for (a, r) in apps.iter().zip(results) {
+    for (a, r) in apps
+        .iter()
+        .zip(results.into_iter().map(Option::unwrap_or_default))
+    {
         if r.answered {
             warnings.retain(|w| !w.starts_with(&format!("{}: could not check", a.name)));
             if a.brewed {
@@ -538,25 +642,52 @@ pub(super) fn apps(
     Ok(())
 }
 
-/// App Store apps the store has a later version of than the one installed.
+/// App Store apps the store has a later version of than the one installed (batched into one iTunes lookup).
 pub(super) fn app_store(ctx: &Ctx, rows: &[Row], updates: &mut Vec<Update>) {
-    let store: Vec<&Row> = rows.iter().filter(|r| r.source == "mas").collect();
+    let store: Vec<&Row> = rows
+        .iter()
+        .filter(|r| {
+            r.source == "mas"
+                && !updates
+                    .iter()
+                    .any(|u| u.package == format!("mas:{}", r.name))
+        })
+        .collect();
     if store.is_empty() {
         return;
     }
-    for row in store {
-        let package = format!("mas:{}", row.name);
-        if updates.iter().any(|u| u.package == package) {
-            continue;
-        }
-        let Some(latest) = store_version(ctx.r, "id", &row.reference) else {
+    let cc = country(ctx.r);
+    let ids: Vec<&str> = store.iter().map(|r| r.reference.as_str()).collect();
+    let v = get_json(
+        ctx.r,
+        &format!(
+            "https://itunes.apple.com/lookup?id={}&country={cc}&entity=macSoftware",
+            ids.join(",")
+        ),
+    );
+    let results = v["results"].as_array();
+    let mut by_id: HashMap<String, String> = HashMap::new();
+    for item in results.into_iter().flatten() {
+        let Some(ver) = item["version"].as_str() else {
             continue;
         };
-        if newer(&latest, &row.version) {
+        if let Some(tid) = item["trackId"].as_u64() {
+            by_id.insert(tid.to_string(), ver.to_string());
+        } else if let Some(tid) = item["trackId"].as_str() {
+            by_id.insert(tid.to_string(), ver.to_string());
+        } else if store.len() == 1 {
+            by_id.insert(store[0].reference.clone(), ver.to_string());
+        }
+    }
+    for row in store {
+        let Some(latest) = by_id.get(&row.reference) else {
+            continue;
+        };
+        if newer(latest, &row.version) {
             updates.push(Update {
-                package,
+                package: format!("mas:{}", row.name),
                 current: row.version.clone(),
-                latest,
+                latest: latest.clone(),
                 recorded: row.version.clone(),
                 note: APP_STORE.into(),
             });
@@ -602,7 +733,8 @@ pub(super) fn rust(ctx: &Ctx, updates: &mut Vec<Update>) {
 
 #[cfg(test)]
 mod tests {
-    use super::newer;
+    use super::{newer, part_of_app_in};
+    use std::collections::HashSet;
 
     #[test]
     fn versions_are_compared_number_by_number() {
@@ -625,5 +757,13 @@ mod tests {
         ] {
             assert!(!newer(a, b), "{a} > {b}");
         }
+    }
+
+    #[test]
+    fn part_of_app_lookup_is_exact_on_dot_boundaries() {
+        let ids: HashSet<String> = ["x.drive".into(), "com.example.app".into()].into();
+        assert!(part_of_app_in(&ids, "x.drive.shortcuts.sheets"));
+        assert!(!part_of_app_in(&ids, "x.drive"));
+        assert!(!part_of_app_in(&ids, "com.other.app.helper"));
     }
 }

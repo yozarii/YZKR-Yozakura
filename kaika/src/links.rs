@@ -14,7 +14,7 @@ pub type Link = (i32, String, String);
 
 /// Pages built with scripts leave unresolved placeholders in their markup (`${version}`, `{{ version }}`).
 /// Those are not downloads.
-pub fn is_template(url: &str) -> bool {
+pub(crate) fn is_template(url: &str) -> bool {
     let u = url.to_lowercase();
     ["{", "}", "%7b", "%7d", "<%"].iter().any(|m| u.contains(m))
 }
@@ -46,22 +46,24 @@ pub fn demote_older_versions(links: &mut [Link]) {
             (product_stem(&name), version_of(&name))
         })
         .collect();
-    let newest = |stem: &str| {
-        keyed
-            .iter()
-            .filter(|k| k.0 == stem)
-            .filter_map(|k| k.1.clone())
-            .max()
-    };
-    let demote: Vec<bool> = keyed
-        .iter()
-        .map(|(stem, v)| {
-            v.as_ref()
-                .is_some_and(|v| newest(stem).is_some_and(|n| *v < n))
-        })
-        .collect();
-    for (l, d) in links.iter_mut().zip(demote) {
-        if d {
+    let mut newest_by_stem: std::collections::HashMap<&str, &Vec<u32>> =
+        std::collections::HashMap::with_capacity(keyed.len());
+    for (stem, ver) in &keyed {
+        if let Some(v) = ver {
+            newest_by_stem
+                .entry(stem.as_str())
+                .and_modify(|best| {
+                    if v > *best {
+                        *best = v;
+                    }
+                })
+                .or_insert(v);
+        }
+    }
+    for (l, (stem, ver)) in links.iter_mut().zip(&keyed) {
+        if let Some(v) = ver
+            && newest_by_stem.get(stem.as_str()).is_some_and(|n| v < *n)
+        {
             l.0 -= 20;
         }
     }
@@ -69,7 +71,7 @@ pub fn demote_older_versions(links: &mut [Link]) {
 }
 
 /// Links that probably lead to a download page, on the same site, for sites that keep the file one click away.
-pub fn download_pages(page: &str, base: &str) -> Vec<String> {
+pub(crate) fn download_pages(page: &str, base: &str) -> Vec<String> {
     let host = html::host(base);
     let mut out: Vec<String> = vec![];
     for a in html::anchors(page) {
@@ -91,7 +93,7 @@ pub fn download_pages(page: &str, base: &str) -> Vec<String> {
 }
 
 /// A link's absolute URL, resolved against the page it was found on.
-pub fn resolve_url(base: &str, href: &str) -> String {
+fn resolve_url(base: &str, href: &str) -> String {
     if href.starts_with("https://") || href.starts_with("http://") || href.starts_with("file://") {
         return href.into();
     }
@@ -112,7 +114,7 @@ pub fn resolve_url(base: &str, href: &str) -> String {
 
 /// Links that name no file but say they are the macOS download (`/api/download?platform=osx`,
 /// `/updates/download/darwin-arm64/app`, a button "Download for macOS"): at most four, in page order.
-pub fn extensionless_candidates(page: &str, base: &str) -> Vec<(String, String)> {
+fn extensionless_candidates(page: &str, base: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
     for a in crate::html::anchors(page) {
         let url = resolve_url(base, &a.href.replace("&amp;", "&"));
@@ -157,7 +159,7 @@ pub fn extensionless_candidates(page: &str, base: &str) -> Vec<(String, String)>
 
 /// Where a download link really leads: the final URL after redirects, fetching one byte of the file at most
 /// (some servers refuse HEAD requests).
-pub fn final_url(r: &dyn Runner, url: &str) -> Option<String> {
+fn final_url(r: &dyn Runner, url: &str) -> Option<String> {
     ensure_https(url).ok()?;
     let o = r
         .run(&argv(&[

@@ -1,15 +1,15 @@
 //! What is installed, from every source: the rows behind `list`, `info`, `uninstall` and `upgrade`.
 
 use super::{Ctx, KErr, KResult, saved, say, step};
-use crate::backend::{self, Pkg, app};
+use crate::backend::{self, Pkg};
 use crate::browser;
 use crate::groups;
 use crate::manifest::Manifest;
 use crate::rules::{Rules, covers};
-use crate::select;
+use crate::select::{self, norm};
 use crate::ui;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// One installed package, as `kaika list` shows it.
@@ -75,12 +75,13 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
     for (id, packages) in scan {
         for p in packages {
             if id == "cask" {
-                owned.insert(app::norm(&p.name));
+                owned.insert(norm(&p.name));
             }
+            let is_managed = m.get(id, &p.name).is_some();
             rows.push(Row {
                 source: id.clone(),
-                managed: m.get(id, &p.name).is_some(),
-                waiting: m.get(id, &p.name).is_none(),
+                managed: is_managed,
+                waiting: !is_managed,
                 app: false,
                 name: p.name.clone(),
                 version: p.version.clone(),
@@ -93,9 +94,9 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
         .iter()
         .filter(|e| e.source == "direct" || e.source == "system")
     {
-        owned.insert(app::norm(&e.name));
+        owned.insert(norm(&e.name));
         if let Some(stem) = Path::new(&e.path).file_stem() {
-            owned.insert(app::norm(&stem.to_string_lossy()));
+            owned.insert(norm(&stem.to_string_lossy()));
         }
         rows.push(Row {
             source: e.source.clone(),
@@ -103,15 +104,13 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
             version: e.version.clone(),
             reference: e.reference.clone(),
             managed: true,
-            waiting: ["cask:", "kept:"]
-                .iter()
-                .any(|p| e.update_source.starts_with(p)),
+            waiting: e.has_cask_handover(),
             app: e.path.ends_with(".app"),
         });
     }
     let from_store = rows.iter().any(|r| r.source == "mas");
     for dir in app_folders(ctx) {
-        for a in app::unowned(&dir, &owned) {
+        for a in unowned_apps(&dir, &owned) {
             let path = dir.join(format!("{a}.app"));
             // An App Store app is already listed under `mas`, often with a longer name.
             if from_store && path.join("Contents/_MASReceipt/receipt").exists() {
@@ -144,6 +143,24 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
         (&a.source, a.name.to_lowercase()).cmp(&(&b.source, b.name.to_lowercase()))
     });
     Ok(rows)
+}
+
+/// `.app` bundle names (without the extension) in `dir`, minus those whose normalised name is in `owned`.
+fn unowned_apps(dir: &Path, owned: &HashSet<String>) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut v: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let p = e.path();
+            (p.extension().and_then(|x| x.to_str()) == Some("app"))
+                .then(|| p.file_stem()?.to_str().map(String::from))?
+        })
+        .filter(|n| !owned.contains(&norm(n)))
+        .collect();
+    v.sort();
+    v
 }
 
 /// Programs someone copied into a `bin` folder and kaika has not adopted: plain executables, not links into a package
@@ -209,16 +226,21 @@ pub(super) struct Known {
     pub as_of: Option<u64>,
 }
 
-/// With `from_saved`, the saved scan, which a background refresh then brings up to date; else the scan just made, or
-/// one made now.
-pub(super) fn known(ctx: &Ctx, from_saved: bool, scanned: Option<Scan>) -> KResult<Known> {
-    if from_saved && let Some(seen) = saved::scan(ctx) {
+/// With a saved scan, use it and kick off a background refresh; else use the scan just made, or scan now.
+pub(super) fn known(
+    ctx: &Ctx,
+    saved_seen: Option<saved::Seen>,
+    scanned: Option<Scan>,
+) -> KResult<Known> {
+    if let Some(seen) = saved_seen {
+        super::vlog(ctx, "list/status: using saved scan cache");
         saved::refresh_later(ctx);
         return Ok(Known {
             rows: rows_from(ctx, &seen.scan)?,
             as_of: Some(seen.at),
         });
     }
+    super::vlog(ctx, "list/status: scanning backends live");
     let scanned = scanned.unwrap_or_else(|| scan(ctx));
     saved::keep_scan(ctx, &scanned);
     Ok(Known {
@@ -247,6 +269,12 @@ pub(super) fn list(ctx: &Ctx, wanted: &[String], all: bool, mut known: Known) ->
         return Ok(());
     }
     let width = ui::width();
+    if ctx.quiet && wanted.is_empty() {
+        for r in rows {
+            println!("{}:{}", r.source, r.name);
+        }
+        return Ok(());
+    }
     if width.is_none() && wanted.is_empty() {
         table(&rows.iter().collect::<Vec<_>>(), None);
     } else {
@@ -315,21 +343,22 @@ fn grouped(ctx: &Ctx, known: &Known, wanted: &str, all: bool, width: usize) -> K
     if assigned.pending > 0 && known.as_of.is_none() {
         saved::refresh_later(ctx);
     }
-    let members = |g: &str| -> Vec<&Row> {
-        let mut v: Vec<&Row> = rows
-            .iter()
-            .zip(&of)
-            .filter(|(_, of)| **of == g)
-            .map(|(r, _)| r)
-            .collect();
+    // Group rows in a single O(N) pass.
+    let mut by_group: HashMap<&str, Vec<&Row>> = HashMap::new();
+    for (r, g) in rows.iter().zip(&of) {
+        by_group.entry(g).or_default().push(r);
+    }
+    for v in by_group.values_mut() {
         v.sort_by_key(|r| r.name.to_lowercase());
-        v
-    };
+    }
     if !wanted.is_empty() {
         let w = crate::select::norm(wanted);
         let found: Vec<&str> = groups::order()
             .into_iter()
-            .filter(|g| crate::select::norm(g).contains(&w) && !members(g).is_empty())
+            .filter(|g| {
+                crate::select::norm(g).contains(&w)
+                    && by_group.get(g).is_some_and(|v| !v.is_empty())
+            })
             .collect();
         if found.is_empty() {
             let hint = if assigned.pending > 0 {
@@ -341,13 +370,17 @@ fn grouped(ctx: &Ctx, known: &Known, wanted: &str, all: bool, width: usize) -> K
         }
         for g in found {
             step(ctx, g);
-            table(&members(g), Some(width));
+            if let Some(m) = by_group.get(g) {
+                table(m, Some(width));
+            }
         }
         return Ok(());
     }
     let mut folded = vec![];
     for g in groups::order() {
-        let m = members(g);
+        let Some(m) = by_group.get(g) else {
+            continue;
+        };
         if m.is_empty() {
             continue;
         }
@@ -355,10 +388,14 @@ fn grouped(ctx: &Ctx, known: &Known, wanted: &str, all: bool, width: usize) -> K
             folded.push(format!("{g} ({})", m.len()));
             continue;
         }
+        let mut counts: HashMap<&str, usize> = HashMap::with_capacity(m.len());
+        for r in m {
+            *counts.entry(r.name.as_str()).or_insert(0) += 1;
+        }
         let names: Vec<String> = m
             .iter()
             .map(|r| {
-                if m.iter().filter(|o| o.name == r.name).count() > 1 {
+                if counts.get(r.name.as_str()).copied().unwrap_or(0) > 1 {
                     format!("{} ({})", r.name, r.source)
                 } else {
                     r.name.clone()
@@ -408,15 +445,16 @@ pub(super) fn items(rows: &[Row]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The one installed package that `raw` (`name` or `source:name`) names; an error when none or several do.
-pub(super) fn find_installed(ctx: &Ctx, raw: &str) -> KResult<Row> {
+/// The one installed package in `rows` that `raw` (`name` or `source:name`) names; an error when none or several do.
+pub(super) fn find_in_rows(rows: &[Row], raw: &str) -> KResult<Row> {
     let t = select::parse_target(raw).map_err(KErr::usage)?;
-    let mut found: Vec<Row> = live_rows(ctx)?
-        .into_iter()
+    let mut found: Vec<Row> = rows
+        .iter()
         .filter(|r| {
             r.name.eq_ignore_ascii_case(&t.name)
                 && t.source.as_deref().is_none_or(|s| s == r.source)
         })
+        .cloned()
         .collect();
     match found.len() {
         0 => Err(KErr::fail(format!(
@@ -433,5 +471,25 @@ pub(super) fn find_installed(ctx: &Ctx, raw: &str) -> KResult<Row> {
                 .collect::<Vec<_>>()
                 .join(", ")
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_apps_not_owned_by_a_cask() {
+        let t = tempfile::tempdir().unwrap();
+        for n in ["Zen.app", "Safari.app", "notes.txt"] {
+            std::fs::create_dir(t.path().join(n)).unwrap();
+        }
+        let owned: HashSet<String> = [norm("zen")].into();
+        assert_eq!(unowned_apps(t.path(), &owned), vec!["Safari"]);
+    }
+
+    #[test]
+    fn missing_directory_is_empty() {
+        assert!(unowned_apps(Path::new("/definitely/not/here"), &HashSet::new()).is_empty());
     }
 }

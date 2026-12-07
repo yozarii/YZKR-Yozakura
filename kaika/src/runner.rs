@@ -39,7 +39,21 @@ pub trait Runner: Sync {
 }
 
 /// Runs programs for real.
-pub struct RealRunner;
+pub struct RealRunner {
+    verbose: bool,
+}
+
+impl RealRunner {
+    pub fn new(verbose: bool) -> Self {
+        RealRunner { verbose }
+    }
+
+    fn trace(&self, argv: &[String]) {
+        if self.verbose {
+            eprintln!("[kaika] exec: {}", argv.join(" "));
+        }
+    }
+}
 
 fn split(argv: &[String]) -> Result<(&String, &[String])> {
     argv.split_first().ok_or_else(|| anyhow!("empty command"))
@@ -55,6 +69,7 @@ fn collect(o: std::process::Output) -> Out {
 
 impl Runner for RealRunner {
     fn run(&self, argv: &[String]) -> Result<Out> {
+        self.trace(argv);
         let (p, a) = split(argv)?;
         let o = Command::new(p)
             .args(a)
@@ -65,6 +80,7 @@ impl Runner for RealRunner {
     }
 
     fn run_stdin(&self, argv: &[String], input: &str) -> Result<Out> {
+        self.trace(argv);
         let (p, a) = split(argv)?;
         let mut child = Command::new(p)
             .args(a)
@@ -81,6 +97,7 @@ impl Runner for RealRunner {
     }
 
     fn run_live(&self, argv: &[String]) -> Result<i32> {
+        self.trace(argv);
         let (p, a) = split(argv)?;
         let s = Command::new(p)
             .args(a)
@@ -91,6 +108,7 @@ impl Runner for RealRunner {
 
     fn start(&self, argv: &[String]) -> Result<()> {
         use std::os::unix::process::CommandExt;
+        self.trace(argv);
         let (p, a) = split(argv)?;
         // Its own process group, so Ctrl-C at the terminal does not reach it.
         Command::new(p)

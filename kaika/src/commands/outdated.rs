@@ -4,12 +4,14 @@
 //! updates is new since the last notice, posts one notification ("Run: kaika upgrade --all"). It never installs.
 
 use super::check;
-use super::rows::{Row, live_rows, rows_from};
+use super::rows::{Row, Scan, live_rows, rows_from};
 use super::saved::{self, Update};
-use super::upgrade::{direct_upgrade_job, update, without_recipe};
+use super::upgrade::{direct_upgrade_job_with, update, without_recipe};
 use super::{Ctx, KResult, say};
 use crate::backend;
 use crate::manifest::Manifest;
+use crate::paths::write_atomic;
+use crate::recipe;
 use crate::rules::Rules;
 use crate::runner::argv;
 use sha2::{Digest, Sha256};
@@ -17,16 +19,26 @@ use sha2::{Digest, Sha256};
 /// Every package with a newer version, and a warning for each vendor-site app whose release feed could not be read
 /// (silence there would read as "up to date").
 pub(super) fn current_updates(ctx: &Ctx, current: &[Row]) -> KResult<(Vec<Update>, Vec<String>)> {
+    let backends = backend::available(ctx.r);
+    let r = ctx.r;
+    let backend_outdated: Vec<(&'static str, Vec<backend::Pkg>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = backends
+            .iter()
+            .filter(|b| b.reports_outdated())
+            .map(|b| s.spawn(move || (b.id(), b.outdated(r))))
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
     let mut lines = vec![];
-    for b in backend::available(ctx.r) {
-        for p in b.outdated(ctx.r) {
+    for (id, pkgs) in backend_outdated {
+        for p in pkgs {
             let cur = current
                 .iter()
-                .find(|r| r.source == b.id() && r.name == p.name)
+                .find(|r| r.source == id && r.name == p.name)
                 .map(|r| r.version.clone())
                 .unwrap_or_default();
             lines.push(Update {
-                package: format!("{}:{}", b.id(), p.name),
+                package: format!("{id}:{}", p.name),
                 recorded: cur.clone(),
                 current: cur,
                 latest: p.version,
@@ -35,13 +47,14 @@ pub(super) fn current_updates(ctx: &Ctx, current: &[Row]) -> KResult<(Vec<Update
         }
     }
     let m = Manifest::load(&ctx.dirs)?;
+    let recipes = recipe::all(&ctx.dirs);
     let mut warnings = vec![];
     for e in m
         .packages
         .iter()
         .filter(|e| e.source == "direct" && !without_recipe(e))
     {
-        match direct_upgrade_job(ctx, e, false) {
+        match direct_upgrade_job_with(ctx, e, false, &recipes) {
             Ok(Some(j)) => lines.push(Update {
                 package: format!("direct:{}", e.name),
                 recorded: e.version.clone(),
@@ -82,15 +95,22 @@ pub(super) fn update_line(u: &Update) -> String {
     format!("{}  {current} -> {}{note}", u.package, u.latest)
 }
 
-pub(super) fn outdated(ctx: &Ctx, notify: bool) -> KResult {
+pub(super) fn outdated(
+    ctx: &Ctx,
+    notify: bool,
+    fresh: bool,
+    saved_seen: Option<saved::Seen>,
+    saved_updates: Option<saved::Updates>,
+    scanned: Option<Scan>,
+) -> KResult {
     if notify {
-        return outdated_notify(ctx);
+        return outdated_notify(ctx, scanned);
     }
-    // While watching, what was saved; `--json` is for scripts and always looks.
-    let kept = if ctx.json {
+    // While watching (unless --fresh or --json), answer from what was saved.
+    let kept = if ctx.json || fresh {
         None
     } else {
-        saved::updates(ctx).zip(saved::scan(ctx))
+        saved_updates.zip(saved_seen)
     };
     let (lines, warnings, as_of) = match kept {
         Some((u, seen)) => {
@@ -99,7 +119,11 @@ pub(super) fn outdated(ctx: &Ctx, notify: bool) -> KResult {
             (u.still(&rows), u.warnings.clone(), Some(u.at))
         }
         None => {
-            let (lines, warnings) = current_updates(ctx, &live_rows(ctx)?)?;
+            let rows = match scanned {
+                Some(s) => rows_from(ctx, &s)?,
+                None => live_rows(ctx)?,
+            };
+            let (lines, warnings) = current_updates(ctx, &rows)?;
             saved::keep_updates(ctx, &lines, &warnings);
             (lines, warnings, None)
         }
@@ -133,9 +157,13 @@ fn offered(ctx: &Ctx, mut updates: Vec<Update>) -> KResult<Vec<Update>> {
     Ok(updates)
 }
 
-fn outdated_notify(ctx: &Ctx) -> KResult {
+fn outdated_notify(ctx: &Ctx, scanned: Option<Scan>) -> KResult {
     update(ctx)?;
-    let (lines, warnings) = current_updates(ctx, &live_rows(ctx)?)?;
+    let rows = match scanned {
+        Some(s) => rows_from(ctx, &s)?,
+        None => live_rows(ctx)?,
+    };
+    let (lines, warnings) = current_updates(ctx, &rows)?;
     saved::keep_updates(ctx, &lines, &warnings);
     let lines = offered(ctx, lines)?;
     for w in &warnings {
@@ -162,8 +190,7 @@ fn outdated_notify(ctx: &Ctx) -> KResult {
     let names: Vec<&str> = lines.iter().map(|u| u.package.as_str()).collect();
     let script = notification_script(&names);
     let _ = ctx.r.run(&argv(&["osascript", "-e", &script]));
-    std::fs::create_dir_all(&ctx.dirs.root).map_err(anyhow::Error::from)?;
-    std::fs::write(&seen, &fingerprint).map_err(anyhow::Error::from)?;
+    write_atomic(&seen, fingerprint.as_bytes()).map_err(anyhow::Error::from)?;
     say(
         ctx,
         &format!(

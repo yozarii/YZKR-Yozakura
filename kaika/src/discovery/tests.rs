@@ -3,7 +3,7 @@
 use super::github::parse_repos;
 use super::wikidata::{official_website, parse_entities, sites};
 use super::*;
-use crate::decision::{Cand, Decider, Pick, Scripted, Task};
+use crate::decision::{Scripted, Task};
 use crate::links::download_links;
 use crate::net::USER_AGENT;
 use crate::runner::Fake;
@@ -389,25 +389,6 @@ fn a_hostile_link_cannot_win_through_the_deterministic_fast_path() {
         ),
         o => panic!("{o:?}"),
     }
-}
-
-#[test]
-fn discovery_starts_loading_the_decider_before_it_fetches_anything() {
-    struct Spy(std::cell::RefCell<Vec<String>>);
-    impl Decider for Spy {
-        fn preload(&self) {
-            self.0.borrow_mut().push("preload".into());
-        }
-        fn choose(&self, _: Task, _: &str, _: &[Cand]) -> Outcome<Pick> {
-            Outcome::Unsure("spy".into())
-        }
-    }
-    let spy = Spy(Default::default());
-    let r = Fake::default();
-    let _ = discover(&r, &spy, "ghost");
-    assert_eq!(spy.0.borrow().as_slice(), ["preload"]);
-    let _ = from_url(&r, &spy, "tool", "https://x.example/page");
-    assert_eq!(spy.0.borrow().len(), 2);
 }
 
 #[test]

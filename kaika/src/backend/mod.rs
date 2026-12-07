@@ -1,6 +1,5 @@
 //! Backends: each adapter shells out to the real tool and parses its output.
 
-pub mod app;
 pub mod brew;
 pub mod cargo;
 pub mod editor;

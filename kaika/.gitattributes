@@ -1,1 +1,4 @@
 packaging/kaika.rb export-ignore
+packaging/README.md export-ignore
+corpus/ export-ignore
+tests/ export-ignore

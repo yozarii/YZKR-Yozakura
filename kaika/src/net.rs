@@ -6,15 +6,14 @@
 
 use crate::runner::{Runner, argv};
 use anyhow::{Result, bail};
+use std::path::Path;
 
-/// What the check connects to: the same service discovery depends on.
+/// What the connectivity check connects to first.
 pub const PROBE: &str = "https://www.wikidata.org/";
+/// Fallback probe so a Wikidata outage never falsely blocks brew/npm/uv/mas commands.
+pub const PROBE_FALLBACK: &str = "https://api.github.com/";
 
-/// `KAIKA_OFFLINE=1` forces offline (for scripts and tests).
-pub fn online(r: &dyn Runner) -> bool {
-    if std::env::var("KAIKA_OFFLINE").as_deref() == Ok("1") {
-        return false;
-    }
+fn probe_one(r: &dyn Runner, url: &str) -> bool {
     r.run(&argv(&[
         "curl",
         "-s",
@@ -25,10 +24,21 @@ pub fn online(r: &dyn Runner) -> bool {
         "2",
         "--max-time",
         "3",
-        PROBE,
+        url,
     ]))
     .map(|o| o.ok())
     .unwrap_or(false)
+}
+
+/// `KAIKA_OFFLINE=1` forces offline; `KAIKA_OFFLINE_CHECK=off` skips the check.
+pub fn online(r: &dyn Runner) -> bool {
+    if std::env::var("KAIKA_OFFLINE").as_deref() == Ok("1") {
+        return false;
+    }
+    if std::env::var("KAIKA_OFFLINE_CHECK").as_deref() == Ok("off") {
+        return true;
+    }
+    probe_one(r, PROBE) || probe_one(r, PROBE_FALLBACK)
 }
 
 /// How kaika identifies itself to every site it reads.
@@ -48,22 +58,120 @@ pub fn ensure_https(url: &str) -> Result<()> {
     }
 }
 
-/// Read a page or feed over HTTPS: the one place kaika fetches text from the web.
-pub fn fetch(r: &dyn Runner, url: &str) -> Result<String> {
+/// Read a page or feed over HTTPS with a custom timeout.
+pub fn fetch_with_timeout(r: &dyn Runner, url: &str, max_secs: u32) -> Result<String> {
     ensure_https(url)?;
+    let timeout = max_secs.to_string();
     let o = r.run(&argv(&[
         "curl",
         "-fsSL",
         "--proto-redir",
         "=https",
         "--max-time",
-        "30",
+        &timeout,
         "-A",
         USER_AGENT,
         url,
     ]))?;
     if !o.ok() {
         bail!("could not fetch {url}: {}", o.stderr.trim());
+    }
+    Ok(o.stdout)
+}
+
+/// Read a page or feed over HTTPS: the one place kaika fetches text from the web.
+pub fn fetch(r: &dyn Runner, url: &str) -> Result<String> {
+    fetch_with_timeout(r, url, 30)
+}
+
+/// Check whether an HTTPS URL responds with 2xx/3xx via HEAD.
+pub fn head_ok(r: &dyn Runner, url: &str, max_secs: u32) -> bool {
+    if ensure_https(url).is_err() {
+        return false;
+    }
+    let timeout = max_secs.to_string();
+    r.run(&argv(&[
+        "curl",
+        "-sfI",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        &timeout,
+        "-A",
+        USER_AGENT,
+        url,
+    ]))
+    .map(|o| o.ok())
+    .unwrap_or(false)
+}
+
+/// Download a file over HTTPS to `dest`, optionally showing a progress bar on a terminal.
+pub fn download_to(
+    r: &dyn Runner,
+    url: &str,
+    dest: &Path,
+    max_secs: u32,
+    progress: bool,
+) -> Result<()> {
+    ensure_https(url)?;
+    let file = dest.to_string_lossy().into_owned();
+    let timeout = max_secs.to_string();
+    let mut cmd = argv(&[
+        "curl",
+        "-fSL",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        &timeout,
+        "-A",
+        USER_AGENT,
+        "-o",
+        &file,
+        url,
+    ]);
+    if progress {
+        cmd.insert(1, "--progress-bar".into());
+        let code = r.run_live(&cmd)?;
+        if code != 0 {
+            bail!("download failed (curl exit {code})");
+        }
+    } else {
+        let o = r.run(&cmd)?;
+        if !o.ok() {
+            bail!("download failed: {}", o.stderr.trim());
+        }
+    }
+    Ok(())
+}
+
+/// POST a JSON payload over HTTPS with extra headers.
+pub fn post_json(
+    r: &dyn Runner,
+    url: &str,
+    headers: &[&str],
+    body: &str,
+    max_secs: u32,
+) -> Result<String> {
+    ensure_https(url)?;
+    let timeout = max_secs.to_string();
+    let mut cmd = argv(&[
+        "curl",
+        "-fsS",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        &timeout,
+        "-A",
+        USER_AGENT,
+    ]);
+    for h in headers {
+        cmd.push("-H".into());
+        cmd.push((*h).into());
+    }
+    cmd.extend(argv(&["-d", body, url]));
+    let o = r.run(&cmd)?;
+    if !o.ok() {
+        bail!("could not post to {url}: {}", o.stderr.trim());
     }
     Ok(o.stdout)
 }

@@ -3,11 +3,13 @@
 
 use super::run::{ask, tty};
 use super::{Ctx, KErr, KResult, setup};
+use crate::backend::editor::EDITORS;
 use crate::cli::Act;
 use crate::plan::{Action, Plan};
 use crate::runner::argv;
 
 /// How a missing tool is got.
+#[derive(Clone, Copy)]
 struct Provider {
     source: &'static str,
     tool: &'static str,
@@ -17,7 +19,7 @@ struct Provider {
     package: Option<(&'static str, &'static str)>,
 }
 
-const PROVIDERS: [Provider; 9] = [
+const PROVIDERS: [Provider; 6] = [
     brew("brew"),
     brew("cask"),
     p("npm", "npm", "Node, which has npm", ("brew", "node")),
@@ -29,14 +31,6 @@ const PROVIDERS: [Provider; 9] = [
         ("brew", "mas"),
     ),
     p("cargo", "cargo", "Rust, which has cargo", ("brew", "rust")),
-    p(
-        "vscode",
-        "code",
-        "Visual Studio Code",
-        ("cask", "visual-studio-code"),
-    ),
-    p("cursor", "cursor", "Cursor", ("cask", "cursor")),
-    p("windsurf", "windsurf", "Windsurf", ("cask", "windsurf")),
 ];
 
 const fn brew(source: &'static str) -> Provider {
@@ -62,8 +56,16 @@ const fn p(
     }
 }
 
-fn provider(source: &str) -> Option<&'static Provider> {
-    PROVIDERS.iter().find(|p| p.source == source)
+fn provider(source: &str) -> Option<Provider> {
+    if let Some(&p) = PROVIDERS.iter().find(|p| p.source == source) {
+        return Some(p);
+    }
+    EDITORS.iter().find(|e| e.id == source).map(|e| Provider {
+        source: e.id,
+        tool: e.tool,
+        what: e.display_name,
+        package: Some(("cask", e.cask)),
+    })
 }
 
 /// Whether kaika knows how to get the tool of this source.
@@ -74,7 +76,7 @@ pub(super) fn can_get(source: &str) -> bool {
 /// Put in front of the plan whatever its sources need. At a terminal each is asked about first, and a no cancels
 /// everything; with `-y`, `-n` or no terminal the plan itself says so.
 pub(super) fn add(ctx: &Ctx, plan: &mut Plan, sources: &[String], act: Act) -> KResult {
-    let mut missing: Vec<&Provider> = vec![];
+    let mut missing: Vec<Provider> = vec![];
     for s in sources {
         if let Some(p) = provider(s)
             && !ctx.r.exists(p.tool)
@@ -88,7 +90,7 @@ pub(super) fn add(ctx: &Ctx, plan: &mut Plan, sources: &[String], act: Act) -> K
     }
     let homebrew = !ctx.r.exists("brew");
     if homebrew && !missing.iter().any(|m| m.tool == "brew") {
-        missing.insert(0, &PROVIDERS[0]);
+        missing.insert(0, PROVIDERS[0]);
     }
     missing.sort_by_key(|m| m.package.is_some()); // Homebrew first: the others come through it
     let mut first = vec![];

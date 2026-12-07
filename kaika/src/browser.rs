@@ -3,6 +3,7 @@
 //! browser closed kaika can move them to the Trash. Chromium browsers put a deleted extension back, so there the
 //! removing is done in the browser.
 
+use crate::addon_store::is_chrome_id;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,11 @@ const GECKO: [(&str, &str); 2] = [("firefox", "Firefox"), ("zen", "zen")];
 /// Parts of Chrome itself that sit among the extensions.
 const BUILT_IN: [&str; 1] = ["nmmhkkegccagdldgiimedpiccmgmieda"];
 
+/// Whether this is one of the Chromium-based browser sources.
+pub fn is_chromium(s: &str) -> bool {
+    CHROMIUM.iter().any(|(id, _)| *id == s)
+}
+
 /// Whether this is one of the add-on sources.
 pub fn is_source(s: &str) -> bool {
     s == "sine" || CHROMIUM.iter().chain(&GECKO).any(|(id, _)| *id == s)
@@ -41,28 +47,31 @@ pub fn app(browser: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// The browser's own page for a Chromium extension.
+/// The browser's own page for a Chromium extension. Only valid 32-char Chromium extension IDs are accepted.
 pub fn page(source: &str, id: &str) -> Option<String> {
-    CHROMIUM
-        .iter()
-        .any(|(s, _)| *s == source)
-        .then(|| format!("{source}://extensions/?id={id}"))
+    (is_chromium(source) && is_chrome_id(id)).then(|| format!("{source}://extensions/?id={id}"))
 }
 
 /// Where one removable add-on sits in one profile.
 #[derive(Debug, Clone)]
 pub struct Place {
-    /// `firefox`, `zen` or `chrome`.
+    /// `firefox`, `zen`, `chrome`, `brave`, or `edge`.
     pub browser: &'static str,
     pub profile: PathBuf,
     /// The extension's file, or the mod's folder.
     pub file: PathBuf,
 }
 
-/// The file that tells Chrome to install an extension from the Web Store, and whose removal uninstalls it.
-pub fn external(home: &Path, id: &str) -> PathBuf {
-    home.join("Library/Application Support/Google/Chrome/External Extensions")
-        .join(format!("{id}.json"))
+/// The file that tells a Chromium browser (`chrome`, `brave`, `edge`) to install an extension from the Web Store,
+/// and whose removal uninstalls it.
+pub fn external(home: &Path, browser: &str, id: &str) -> Option<PathBuf> {
+    let (_, dir) = CHROMIUM.iter().find(|(b, _)| *b == browser)?;
+    Some(
+        home.join("Library/Application Support")
+            .join(dir)
+            .join("External Extensions")
+            .join(format!("{id}.json")),
+    )
 }
 
 /// The profile a Firefox or Zen starts with.
@@ -101,15 +110,16 @@ pub fn places(home: &Path, source: &str, id: &str) -> Vec<Place> {
     let support = home.join("Library/Application Support");
     let plain = Path::new(id).file_name().is_some_and(|n| n == id);
     let mut v = vec![];
-    if source == "chrome" && plain {
-        let file = external(home, id);
-        if file.is_file() {
-            v.push(Place {
-                browser: "chrome",
-                profile: support.join("Google/Chrome"),
-                file,
-            });
-        }
+    if let Some((browser, dir)) = CHROMIUM.iter().find(|(b, _)| *b == source)
+        && is_chrome_id(id)
+        && let Some(file) = external(home, browser, id)
+        && file.is_file()
+    {
+        v.push(Place {
+            browser,
+            profile: support.join(dir),
+            file,
+        });
     }
     for (browser, dir) in GECKO {
         for profile in subfolders(&support.join(dir).join("Profiles")) {
@@ -245,8 +255,8 @@ fn chromium(source: &'static str, profile: &Path, v: &mut Vec<Addon>) {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        // Chromium ids are 32 letters; anything else here is scratch space.
-        if id.len() != 32 || BUILT_IN.contains(&id.as_str()) {
+        // Chromium ids are 32 lowercase letters a..=p; anything else here is scratch space or untrusted.
+        if !is_chrome_id(&id) || BUILT_IN.contains(&id.as_str()) {
             continue;
         }
         let Some(newest) = subfolders(&ext).into_iter().max() else {

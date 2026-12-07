@@ -8,12 +8,12 @@
 use crate::asset::{file_name, glob_match, norm_version, pick_asset, pick_release_asset};
 use crate::links::{Link, download_links, redirected_links};
 use crate::net::fetch;
-use crate::paths::Dirs;
+use crate::paths::{Dirs, write_atomic};
 use crate::render;
 use crate::runner::Runner;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One vendor app. Every field but the name is optional: which of `github`, `appcast`, `page` or `url` is set says
 /// where releases are found, and an absent `team_id` means trust on first use.
@@ -61,12 +61,11 @@ pub struct Asset {
 
 const EMBEDDED: &[&str] = &[
     include_str!("../recipes/rectangle.toml"),
-    include_str!("../recipes/h2o-lightning.toml"),
     include_str!("../recipes/sine.toml"),
 ];
 
 /// The curated recipes compiled into kaika.
-pub fn embedded() -> Vec<Recipe> {
+pub(crate) fn embedded() -> Vec<Recipe> {
     EMBEDDED
         .iter()
         .filter_map(|t| toml::from_str(t).ok())
@@ -88,6 +87,49 @@ fn load_dir(dir: &Path) -> Vec<Recipe> {
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .filter_map(|t| toml::from_str(&t).ok())
         .collect()
+}
+
+/// User / learned recipes in `~/.kaika/recipes/` as `(path, recipe)` pairs, sorted by path.
+pub fn learned_files(dirs: &Dirs) -> Vec<(PathBuf, Result<Recipe>)> {
+    let dir = dirs.root.join("recipes");
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return vec![];
+    };
+    let mut files: Vec<_> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    files.sort();
+    files
+        .into_iter()
+        .map(|p| {
+            let parsed = std::fs::read_to_string(&p)
+                .with_context(|| format!("reading {}", p.display()))
+                .and_then(|t| {
+                    toml::from_str::<Recipe>(&t).with_context(|| format!("parsing {}", p.display()))
+                });
+            (p, parsed)
+        })
+        .collect()
+}
+
+/// Remove a learned/user recipe from `~/.kaika/recipes/` by name (case-insensitive). Returns the removed path if found.
+pub fn remove_learned(dirs: &Dirs, name: &str) -> Result<Option<PathBuf>> {
+    for (path, res) in learned_files(dirs) {
+        let matches = res
+            .as_ref()
+            .is_ok_and(|r| r.name.eq_ignore_ascii_case(name))
+            || path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case(name));
+        if matches {
+            std::fs::remove_file(&path)?;
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 /// Embedded recipes, overridden by recipes in the user's config directory.
@@ -112,7 +154,6 @@ pub fn find(dirs: &Dirs, name: &str) -> Option<Recipe> {
 /// Save a recipe kaika learned, as `~/.kaika/recipes/<name>.toml`.
 pub fn save_learned(dirs: &Dirs, r: &Recipe) -> Result<()> {
     let dir = dirs.root.join("recipes");
-    std::fs::create_dir_all(&dir)?;
     let stem: String = r
         .name
         .chars()
@@ -124,8 +165,28 @@ pub fn save_learned(dirs: &Dirs, r: &Recipe) -> Result<()> {
             }
         })
         .collect();
-    std::fs::write(dir.join(format!("{stem}.toml")), toml::to_string_pretty(r)?)?;
+    write_atomic(
+        &dir.join(format!("{stem}.toml")),
+        toml::to_string_pretty(r)?.as_bytes(),
+    )?;
     Ok(())
+}
+
+/// One stable (non-channel) item from a Sparkle appcast feed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AppcastItem {
+    pub url: Option<String>,
+    pub short_version: Option<String>,
+    pub version: Option<String>,
+}
+
+/// The value of `name` in an appcast item, written as an element or as an attribute.
+fn tagged(item: &str, name: &str) -> Option<String> {
+    let between = |open: &str, close: char| {
+        let rest = &item[item.find(open)? + open.len()..];
+        Some(rest[..rest.find(close)?].trim().to_string())
+    };
+    between(&format!("<{name}>"), '<').or_else(|| between(&format!("{name}=\""), '"'))
 }
 
 fn attr(tag: &str, name: &str) -> Option<String> {
@@ -134,19 +195,56 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     Some(tag[i..i + tag[i..].find('"')?].to_string())
 }
 
-/// The (url, version) pairs of a Sparkle appcast's enclosures.
-pub fn parse_appcast(xml: &str) -> Vec<(String, String)> {
-    let mut v = vec![];
-    for chunk in xml.split("<enclosure").skip(1) {
-        let tag = chunk.split('>').next().unwrap_or("");
-        if let Some(url) = attr(tag, "url") {
-            let ver = attr(tag, "sparkle:shortVersionString")
-                .or_else(|| attr(tag, "sparkle:version"))
-                .unwrap_or_default();
-            v.push((url, ver));
-        }
+/// Parse stable items from a Sparkle appcast XML feed, filtering out beta/nightly `sparkle:channel` items.
+pub(crate) fn parse_appcast_items(xml: &str) -> Vec<AppcastItem> {
+    if !xml.contains("<item") {
+        // Fallback for bare `<enclosure ...>` snippets without `<item>` wrappers.
+        return xml
+            .split("<enclosure")
+            .skip(1)
+            .filter_map(|chunk| {
+                let tag = chunk.split('>').next().unwrap_or("");
+                let url = attr(tag, "url")?;
+                Some(AppcastItem {
+                    url: Some(url),
+                    short_version: attr(tag, "sparkle:shortVersionString"),
+                    version: attr(tag, "sparkle:version"),
+                })
+            })
+            .collect();
     }
-    v
+    xml.split("<item")
+        .skip(1)
+        .map(|chunk| chunk.split("</item>").next().unwrap_or(chunk))
+        .filter(|item| !item.contains("sparkle:channel"))
+        .map(|item| {
+            let enclosure = item
+                .split("<enclosure")
+                .nth(1)
+                .and_then(|c| c.split('>').next())
+                .unwrap_or("");
+            let url = attr(enclosure, "url");
+            let short_version = tagged(item, "sparkle:shortVersionString");
+            let version = tagged(item, "sparkle:version");
+            AppcastItem {
+                url,
+                short_version,
+                version,
+            }
+        })
+        .collect()
+}
+
+/// The (url, version) pairs of a Sparkle appcast's stable enclosures.
+pub(crate) fn parse_appcast(xml: &str) -> Vec<(String, String)> {
+    parse_appcast_items(xml)
+        .into_iter()
+        .filter_map(|item| {
+            let url = item.url?;
+            let ver = item.short_version.or(item.version).unwrap_or_default();
+            Some((url, ver))
+        })
+        .collect()
 }
 
 /// Work out the newest download for a recipe, from whichever source it names.
@@ -254,8 +352,9 @@ mod tests {
     use crate::runner::Fake;
 
     #[test]
-    fn appcast_reads_enclosures() {
-        let xml = r#"<item><enclosure url="https://x.com/A-2.zip" sparkle:shortVersionString="2.0" length="1"/></item>
+    fn appcast_reads_enclosures_and_skips_channel_items() {
+        let xml = r#"<item><sparkle:channel>beta</sparkle:channel><enclosure url="https://x.com/A-3-beta.zip" sparkle:shortVersionString="3.0b1"/></item>
+                     <item><enclosure url="https://x.com/A-2.zip" sparkle:shortVersionString="2.0" length="1"/></item>
                      <item><enclosure url="https://x.com/A-1.zip" sparkle:version="1" /></item>"#;
         assert_eq!(
             parse_appcast(xml),
@@ -284,22 +383,6 @@ mod tests {
             find(&d, "Rectangle").unwrap().url.as_deref(),
             Some("https://x/y.dmg")
         );
-    }
-
-    #[test]
-    fn the_embedded_model_recipe_is_pinned_to_one_exact_file() {
-        let r = embedded()
-            .into_iter()
-            .find(|r| r.name == crate::model::MODEL_NAME)
-            .expect("the model recipe is embedded");
-        let url = r.url.unwrap();
-        assert!(
-            url.starts_with("https://huggingface.co/h2oai/h2o-lightning-4b-gguf/")
-                && url.ends_with(crate::model::MODEL_FILE),
-            "{url}"
-        );
-        let sum = r.sha256.expect("a model download must carry its checksum");
-        assert!(sum.len() == 64 && sum.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]

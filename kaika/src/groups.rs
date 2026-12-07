@@ -2,11 +2,12 @@
 //! picks one of a fixed set of groups from the name alone, once, and the answer is remembered in `groups.toml`. That
 //! can take half a minute, so it happens in the background and `list` never waits for it.
 
+use crate::backend::editor;
 use crate::browser;
 use crate::decision::Decider;
-use crate::paths::Dirs;
+use crate::paths::{Dirs, write_atomic};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// The groups the decider chooses from, in the order they are shown.
@@ -40,7 +41,7 @@ pub fn folded(group: &str) -> bool {
 fn by_source(source: &str) -> Option<&'static str> {
     if browser::is_source(source) {
         Some(ADDONS)
-    } else if ["vscode", "cursor", "windsurf"].contains(&source) {
+    } else if editor::is_editor(source) {
         Some(EDITOR)
     } else if source == "system" {
         Some(SYSTEM)
@@ -96,12 +97,13 @@ pub struct Assigned {
 
 /// The group of each `(source, name)`, from what is remembered; never waits for a slow decider.
 pub fn assign(dirs: &Dirs, decider: Option<&dyn Decider>, items: &[(String, String)]) -> Assigned {
+    let mut known = load(dirs);
     let mut why = None;
     let mut pending = 0;
     if let Some(d) = decider {
-        let new = unknown(&load(dirs), items).len();
+        let new = unknown(&known, items).len();
         if new > 0 && !d.group_is_slow() {
-            why = learn(dirs, d, items);
+            why = learn_with(dirs, d, items, &mut known);
         } else if new > 0 {
             let note = failure_note(dirs);
             why = std::fs::read_to_string(&note).ok();
@@ -113,7 +115,6 @@ pub fn assign(dirs: &Dirs, decider: Option<&dyn Decider>, items: &[(String, Stri
             }
         }
     }
-    let known = load(dirs);
     let groups = items
         .iter()
         .map(|i| {
@@ -135,20 +136,29 @@ pub fn assign(dirs: &Dirs, decider: Option<&dyn Decider>, items: &[(String, Stri
 /// Ask the decider about the items without a group and remember its answers. Returns what went wrong, which is also
 /// noted for [`assign`] to repeat.
 pub fn learn(dirs: &Dirs, decider: &dyn Decider, items: &[(String, String)]) -> Option<String> {
-    let new = unknown(&load(dirs), items);
+    let mut known = load(dirs);
+    learn_with(dirs, decider, items, &mut known)
+}
+
+fn learn_with(
+    dirs: &Dirs,
+    decider: &dyn Decider,
+    items: &[(String, String)],
+    known: &mut BTreeMap<String, String>,
+) -> Option<String> {
+    let new = unknown(known, items);
     if new.is_empty() {
         return None;
     }
     let why = match decider.group(&new, &CHOICES) {
         Ok(answers) => {
-            let mut known = load(dirs);
             for (item, group) in answers {
                 if new.contains(&item) && CHOICES.contains(&group.as_str()) {
                     known.insert(item, group);
                 }
             }
-            if let Ok(t) = toml::to_string(&known) {
-                save(dirs, &dirs.root.join("groups.toml"), &t);
+            if let Ok(t) = toml::to_string(known) {
+                let _ = write_atomic(&dirs.root.join("groups.toml"), t.as_bytes());
             }
             let left = new.iter().filter(|i| !known.contains_key(*i)).count();
             (left > 0).then(|| format!("no group came back for {left} of them"))
@@ -156,18 +166,12 @@ pub fn learn(dirs: &Dirs, decider: &dyn Decider, items: &[(String, String)]) -> 
         Err(e) => Some(e),
     };
     match &why {
-        Some(why) => save(dirs, &failure_note(dirs), why),
+        Some(why) => {
+            let _ = write_atomic(&failure_note(dirs), why.as_bytes());
+        }
         None => {
             let _ = std::fs::remove_file(failure_note(dirs));
         }
     }
     why
-}
-
-/// Replace a file in one step, so a `list` running meanwhile never reads half of it.
-fn save(dirs: &Dirs, path: &Path, text: &str) {
-    let new = path.with_extension("new");
-    let _ = std::fs::create_dir_all(&dirs.root)
-        .and_then(|()| std::fs::write(&new, text))
-        .and_then(|()| std::fs::rename(&new, path));
 }

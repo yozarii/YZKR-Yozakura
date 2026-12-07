@@ -38,7 +38,7 @@ pub fn parse_team_id(text: &str) -> Option<String> {
 }
 
 /// `Developer ID Installer: Name (TEAMID)` to `TEAMID`.
-pub fn parse_pkg_team(text: &str) -> Option<String> {
+fn parse_pkg_team(text: &str) -> Option<String> {
     text.lines()
         .find(|l| l.contains("Developer ID Installer"))
         .and_then(|l| {

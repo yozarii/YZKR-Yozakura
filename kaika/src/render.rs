@@ -24,7 +24,7 @@ pub fn browser() -> Option<PathBuf> {
 }
 
 /// The browser to use: the override if there is one (`off` means none), else the first installed.
-pub fn browser_from(over: Option<&str>, known: &[&str]) -> Option<PathBuf> {
+fn browser_from(over: Option<&str>, known: &[&str]) -> Option<PathBuf> {
     if let Some(p) = over {
         return (p != "off" && Path::new(p).is_file()).then(|| PathBuf::from(p));
     }
@@ -36,12 +36,12 @@ pub fn browser_from(over: Option<&str>, known: &[&str]) -> Option<PathBuf> {
 }
 
 /// A throwaway profile folder, unique to this process.
-pub fn profile_dir() -> PathBuf {
+fn profile_dir() -> PathBuf {
     std::env::temp_dir().join(format!("kaika-render-{}", std::process::id()))
 }
 
 /// The command line that prints a page after its scripts ran.
-pub fn argv(browser: &Path, profile: &Path, url: &str) -> Vec<String> {
+fn argv(browser: &Path, profile: &Path, url: &str) -> Vec<String> {
     vec![
         browser.display().to_string(),
         "--headless=new".into(),

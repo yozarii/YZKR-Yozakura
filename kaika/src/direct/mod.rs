@@ -10,7 +10,6 @@
 //! | `.pkg` | verified, then the system installer runs under `sudo`, announced in the plan |
 //! | `.tar.gz`, `.tgz` | a command-line package: unpacked whole, executables linked into `~/.kaika/bin` (`package`) |
 //! | a bare Mac program (`tool-osx-arm64`) | checksum required, kept like a command-line package; run only on a separate yes (`package`) |
-//! | `.gguf` | a model file: checksum required, moved into `~/.kaika/models` |
 
 mod app;
 mod package;
@@ -19,7 +18,7 @@ mod remove;
 pub use remove::{move_to_trash, uninstall};
 
 use crate::asset::{file_name, is_bare_mac_program};
-use crate::net::ensure_https;
+use crate::net::{self, ensure_https};
 use crate::paths::Dirs;
 use crate::recipe::{Asset, Recipe};
 use crate::runner::{Runner, argv};
@@ -214,7 +213,7 @@ pub fn run(r: &dyn Runner, dirs: &Dirs, job: &Job, progress: bool) -> Result<Ins
     let dl = dirs.cache.join("downloads");
     std::fs::create_dir_all(&dl)?;
     let file = dl.join(file_name(&job.url));
-    download(r, &job.url, &file, progress)?;
+    net::download_to(r, &job.url, &file, 900, progress)?;
     let mut failures = vec![];
     if let Some(f) = verify::check_checksum(&file, job.sha256.as_deref())? {
         failures.push(f);
@@ -228,34 +227,6 @@ pub fn run(r: &dyn Runner, dirs: &Dirs, job: &Job, progress: bool) -> Result<Ins
     let result = install_downloaded(r, dirs, job, &file, &stage, failures);
     let _ = std::fs::remove_dir_all(&stage);
     result
-}
-
-fn download(r: &dyn Runner, url: &str, file: &Path, progress: bool) -> Result<()> {
-    let file = path_str(file);
-    let mut cmd = argv(&[
-        "curl",
-        "-fSL",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "900",
-        "-o",
-        &file,
-        url,
-    ]);
-    if progress {
-        cmd.insert(1, "--progress-bar".into());
-        let code = r.run_live(&cmd)?;
-        if code != 0 {
-            bail!("download failed (curl exit {code})");
-        }
-    } else {
-        let o = r.run(&cmd)?;
-        if !o.ok() {
-            bail!("download failed: {}", o.stderr.trim());
-        }
-    }
-    Ok(())
 }
 
 /// Stop with the failures unless `force` says to go on.
@@ -284,8 +255,6 @@ fn install_downloaded(
     };
     if lower.ends_with(".pkg") {
         install_pkg(r, job, file, &expect, failures)
-    } else if lower.ends_with(".gguf") {
-        install_model(dirs, job, file, failures)
     } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         package::install_tarball(r, dirs, job, file, stage, failures)
     } else if job.is_bare_program() && package::is_mach_o(file) {
@@ -328,34 +297,6 @@ fn install_pkg(
     Ok(Installed {
         path: String::new(),
         team_id: rep.team_id.unwrap_or_default(),
-        overridden: failures,
-    })
-}
-
-/// A model file is a large opaque download that nothing can inspect, so a published checksum is the only check that
-/// means anything.
-fn install_model(
-    dirs: &Dirs,
-    job: &Job,
-    file: &Path,
-    mut failures: Vec<String>,
-) -> Result<Installed, DErr> {
-    if job.sha256.is_none() {
-        failures.push("model download has no published checksum to verify".into());
-    }
-    gate(&failures, job.force)?;
-    let dest_dir = dirs.root.join("models").join(&job.name);
-    std::fs::create_dir_all(&dest_dir)?;
-    let dest = dest_dir.join(
-        file.file_name()
-            .ok_or_else(|| anyhow!("the download has no name"))?,
-    );
-    if std::fs::rename(file, &dest).is_err() {
-        std::fs::copy(file, &dest)?; // moving avoids keeping a second multi-gigabyte copy in the cache
-    }
-    Ok(Installed {
-        path: path_str(&dest),
-        team_id: String::new(),
         overridden: failures,
     })
 }

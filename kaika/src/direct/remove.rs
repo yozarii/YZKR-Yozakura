@@ -1,8 +1,8 @@
-//! Removing a direct install: an app goes to the Trash, a command-line package and a model are deleted.
+//! Removing a direct install: an app goes to the Trash, a command-line package is deleted.
 
 use super::{path_str, run_ok};
 use crate::manifest::{Entry, now};
-use crate::paths::Dirs;
+use crate::paths::{Dirs, InfoPlist};
 use crate::runner::{Runner, argv};
 use anyhow::{Result, bail};
 use std::path::{Component, Path, PathBuf};
@@ -27,9 +27,6 @@ pub fn uninstall(r: &dyn Runner, dirs: &Dirs, e: &Entry, zap: bool) -> Result<Ve
     if !path.exists() {
         bail!("{} not found (already removed?)", path.display());
     }
-    if is_inside(&path, &dirs.root.join("models")) {
-        return remove_model(&path);
-    }
     if is_inside(&path, &dirs.packages) {
         return remove_package(dirs, &path);
     }
@@ -45,14 +42,6 @@ pub fn uninstall(r: &dyn Runner, dirs: &Dirs, e: &Entry, zap: bool) -> Result<Ve
         gone.extend(remove_support_files(dirs, &path, bundle_id));
     }
     Ok(gone)
-}
-
-fn remove_model(path: &Path) -> Result<Vec<String>> {
-    std::fs::remove_file(path)?;
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::remove_dir(parent); // the model's folder, once empty
-    }
-    Ok(vec![path_str(path)])
 }
 
 /// A command-line package: remove the links that point into it, then the package itself.
@@ -85,6 +74,11 @@ fn bundle_identifier(r: &dyn Runner, app: &Path) -> Option<String> {
     if !app.extension().is_some_and(|x| x == "app") {
         return None;
     }
+    let plist = InfoPlist::read(r, app);
+    let id = plist.get("CFBundleIdentifier");
+    if !id.is_empty() {
+        return Some(id.to_string());
+    }
     let info = app.join("Contents/Info");
     r.run(&argv(&[
         "defaults",
@@ -95,6 +89,7 @@ fn bundle_identifier(r: &dyn Runner, app: &Path) -> Option<String> {
     .ok()
     .filter(|o| o.ok())
     .map(|o| o.stdout.trim().to_string())
+    .filter(|s| !s.is_empty())
 }
 
 /// Move an app (or delete a plain file) out of the applications folder; a copy-and-delete when a rename cannot cross
@@ -118,8 +113,8 @@ pub fn move_to_trash(r: &dyn Runner, dirs: &Dirs, app: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `--zap`: the app's Application Support folder, and its caches, preferences and saved state when its bundle id is
-/// known. Returns what could be removed.
+/// `--zap`: the app's Application Support folders, caches, HTTP storages, WebKit data, sandbox container,
+/// preferences and saved state when its bundle id is known. Returns what could be removed.
 fn remove_support_files(dirs: &Dirs, app: &Path, bundle_id: Option<String>) -> Vec<String> {
     let lib = dirs.home.join("Library");
     let stem = app
@@ -128,7 +123,11 @@ fn remove_support_files(dirs: &Dirs, app: &Path, bundle_id: Option<String>) -> V
         .unwrap_or_default();
     let mut paths = vec![lib.join("Application Support").join(&stem)];
     if let Some(b) = bundle_id.filter(|b| !b.is_empty()) {
+        paths.push(lib.join("Application Support").join(&b));
         paths.push(lib.join("Caches").join(&b));
+        paths.push(lib.join("HTTPStorages").join(&b));
+        paths.push(lib.join("WebKit").join(&b));
+        paths.push(lib.join("Containers").join(&b));
         paths.push(lib.join("Preferences").join(format!("{b}.plist")));
         paths.push(
             lib.join("Saved Application State")

@@ -57,14 +57,18 @@ pub enum Action {
     },
     /// Put a browser extension's signed file into a profile.
     AddFile {
+        browser: &'static str,
+        id: String,
         name: String,
         version: String,
         url: String,
         sha256: String,
         dest: PathBuf,
     },
-    /// Name a Chrome extension in Chrome's External Extensions folder.
+    /// Name a Chromium extension in the browser's External Extensions folder.
     AddExternal {
+        browser: &'static str,
+        id: String,
         name: String,
         file: PathBuf,
     },
@@ -118,9 +122,15 @@ impl Action {
                 "download {name} {version} from {url}, check its SHA-256, and put it at {}",
                 dest.display()
             ),
-            Action::AddExternal { name, file } => format!(
-                "write {}, so that Chrome installs {name} from the Web Store",
-                file.display()
+            Action::AddExternal {
+                browser,
+                name,
+                file,
+                ..
+            } => format!(
+                "write {}, so that {} installs {name} from the Web Store",
+                file.display(),
+                browser::app(browser).0
             ),
             Action::Restart { apps } => format!(
                 "quit and open again: {}",

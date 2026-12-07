@@ -12,11 +12,14 @@ use crate::plugin::{self, Extension, Host, Query};
 use crate::select::norm;
 
 /// The browsers kaika can install into.
-pub(super) const TARGETS: [&str; 3] = ["zen", "firefox", "chrome"];
+const TARGETS: [&str; 5] = ["zen", "firefox", "chrome", "brave", "edge"];
+const CHROMIUM_TARGETS: [&str; 3] = ["chrome", "brave", "edge"];
 
 /// One extension on its way into a browser, with what to tell the person.
 pub(super) struct Install {
     pub browser: &'static str,
+    pub id: String,
+    pub name: String,
     pub action: Action,
     pub note: String,
 }
@@ -57,6 +60,8 @@ pub(super) fn from_query(ctx: &Ctx, q: &Query, host: Host, act: Act) -> KResult<
         Host::Zen => &["zen"],
         Host::Firefox => &["firefox"],
         Host::Chrome => &["chrome"],
+        Host::Brave => &["brave"],
+        Host::Edge => &["edge"],
         _ => &TARGETS,
     };
     named(ctx, pick(ctx, wanted)?, &q.product, act)
@@ -75,7 +80,7 @@ pub(super) fn from_url(ctx: &Ctx, url: &str) -> Option<KResult<Install>> {
     let rest = path.strip_prefix("https://chromewebstore.google.com/detail/")?;
     let mut parts = rest.trim_end_matches('/').rsplit('/');
     let id = parts.next()?.to_string();
-    // The name in the address, if it has one, is what the person sees until Chrome knows better.
+    // The name in the address, if it has one, is what the person sees until the browser knows better.
     let title = parts.next().unwrap_or(&id).replace('-', " ");
     if !addon_store::is_chrome_id(&id) {
         return Some(Err(KErr::fail(format!(
@@ -83,8 +88,8 @@ pub(super) fn from_url(ctx: &Ctx, url: &str) -> Option<KResult<Install>> {
         ))));
     }
     Some(
-        pick(ctx, &["chrome"])
-            .and_then(|_| external(ctx, id, title, "the address you gave".into())),
+        pick(ctx, &CHROMIUM_TARGETS)
+            .and_then(|b| external(ctx, b, id, title, "the address you gave".into())),
     )
 }
 
@@ -97,8 +102,8 @@ pub(super) fn named(ctx: &Ctx, target: &str, name: &str, act: Act) -> KResult<In
         ))
     })?;
     let browser = pick(ctx, &[browser])?;
-    if browser == "chrome" {
-        chromium(ctx, name, act)
+    if browser::is_chromium(browser) {
+        chromium(ctx, browser, name, act)
     } else {
         let found = addon_store::mozilla_search(ctx.r, name)?;
         let listings: Vec<Extension> = found.iter().map(|a| a.listing.clone()).collect();
@@ -183,7 +188,11 @@ fn gecko(ctx: &Ctx, browser: &'static str, a: Addon, how: String) -> KResult<Ins
     );
     Ok(Install {
         browser,
+        id: a.listing.id.clone(),
+        name: a.listing.title.clone(),
         action: Action::AddFile {
+            browser,
+            id: a.listing.id.clone(),
             name: a.listing.title,
             version: a.version,
             url: a.url,
@@ -196,7 +205,7 @@ fn gecko(ctx: &Ctx, browser: &'static str, a: Addon, how: String) -> KResult<Ins
     })
 }
 
-fn chromium(ctx: &Ctx, name: &str, act: Act) -> KResult<Install> {
+fn chromium(ctx: &Ctx, browser: &'static str, name: &str, act: Act) -> KResult<Install> {
     let (id, title, how) = if addon_store::is_chrome_id(name) {
         (name.to_string(), name.to_string(), "the id you gave".into())
     } else {
@@ -215,27 +224,40 @@ fn chromium(ctx: &Ctx, name: &str, act: Act) -> KResult<Install> {
                     host: None,
                     kind: plugin::Kind::Extension,
                 };
-                ask_decider(ctx, "chrome", &q, &found)?
+                ask_decider(ctx, browser, &q, &found)?
             }
         };
         if act.yes {
-            return Err(unseen("chrome", name, &e, &how));
+            return Err(unseen(browser, name, &e, &how));
         }
         (e.id, e.title, how)
     };
-    external(ctx, id, title, how)
+    external(ctx, browser, id, title, how)
 }
 
-fn external(ctx: &Ctx, id: String, title: String, how: String) -> KResult<Install> {
-    already(ctx, "chrome", &id, &title)?;
+fn external(
+    ctx: &Ctx,
+    browser: &'static str,
+    id: String,
+    title: String,
+    how: String,
+) -> KResult<Install> {
+    already(ctx, browser, &id, &title)?;
+    let app = browser::app(browser).0;
+    let file = browser::external(&ctx.dirs.home, browser, &id)
+        .ok_or_else(|| KErr::fail(format!("unknown Chromium browser '{browser}'")))?;
     let note = format!(
-        "{title}: {how}; check https://chromewebstore.google.com/detail/{id}. Chrome installs it when it next starts and asks you to enable it"
+        "{title}: {how}; check https://chromewebstore.google.com/detail/{id}. {app} installs it when it next starts and asks you to enable it"
     );
     Ok(Install {
-        browser: "chrome",
+        browser,
+        id: id.clone(),
+        name: title.clone(),
         action: Action::AddExternal {
+            browser,
+            id,
             name: title,
-            file: browser::external(&ctx.dirs.home, &id),
+            file,
         },
         note,
     })

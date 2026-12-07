@@ -2,7 +2,7 @@
 //! Trash.
 
 use super::addons;
-use super::rows::find_installed;
+use super::rows::{Scan, find_in_rows, live_rows, rows_from};
 use super::run::run_plan;
 use super::{Ctx, KErr, KResult, not_adopted};
 use crate::backend;
@@ -11,8 +11,18 @@ use crate::cli::Act;
 use crate::manifest::Manifest;
 use crate::plan::{Action, Plan};
 
-pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KResult {
+pub(super) fn uninstall(
+    ctx: &Ctx,
+    names: &[String],
+    zap: bool,
+    act: Act,
+    scanned: Option<Scan>,
+) -> KResult {
     let m = Manifest::load(&ctx.dirs)?;
+    let rows = match scanned {
+        Some(s) => rows_from(ctx, &s)?,
+        None => live_rows(ctx)?,
+    };
     let mut plan = Plan {
         title: format!("uninstall {}", names.join(", ")),
         actions: vec![],
@@ -22,7 +32,7 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
     let mut addons_found = vec![];
     let mut by_hand = vec![];
     for n in names {
-        let row = find_installed(ctx, n)?;
+        let row = find_in_rows(&rows, n)?;
         match row.source.as_str() {
             "app" | "tool" => return Err(not_adopted(&row.name)),
             "system" => {
@@ -49,12 +59,27 @@ pub(super) fn uninstall(ctx: &Ctx, names: &[String], zap: bool, act: Act) -> KRe
                     .get("direct", &row.name)
                     .cloned()
                     .ok_or_else(|| KErr::fail("manifest entry missing"))?;
-                plan.actions.push(Action::RemoveDirect { entry, zap });
+                if act.force
+                    && !entry.path.is_empty()
+                    && !std::path::Path::new(&entry.path).exists()
+                {
+                    plan.warnings.push(format!(
+                        "{}: {} is already gone; removing manifest entry only (-f)",
+                        entry.name, entry.path
+                    ));
+                    plan.actions.push(Action::Unrecord {
+                        source: "direct".into(),
+                        name: entry.name,
+                    });
+                } else {
+                    plan.actions.push(Action::RemoveDirect { entry, zap });
+                }
             }
             src => {
                 let b = backend::by_id(src).ok_or_else(|| KErr::fail("unknown backend"))?;
+                let argv = backend::pip::adapt_argv(ctx.r, b.uninstall_argv(&row.reference, zap));
                 plan.actions.push(Action::Cmd {
-                    argv: b.uninstall_argv(&row.reference, zap),
+                    argv,
                     admin: b.needs_admin(),
                 });
                 plan.actions.push(Action::Unrecord {

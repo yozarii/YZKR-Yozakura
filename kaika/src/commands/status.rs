@@ -5,12 +5,11 @@ use super::outdated::{current_updates, update_line};
 use super::rows::{Known, Row};
 use super::saved::{self, Update};
 use super::{Ctx, KResult, say, step};
+use crate::backend::editor;
 use crate::browser;
 use crate::net;
 use crate::rules::{Rules, covers};
 use serde_json::{Value, json};
-
-const EDITORS: [&str; 3] = ["vscode", "cursor", "windsurf"];
 
 /// The updates, their warnings and when they were checked; or why there is nothing to say about them.
 type Found = Result<(Vec<Update>, Vec<String>, Option<u64>), &'static str>;
@@ -19,7 +18,7 @@ type Found = Result<(Vec<Update>, Vec<String>, Option<u64>), &'static str>;
 fn counts(rows: &[Row]) -> (usize, usize, usize) {
     let addons = rows
         .iter()
-        .filter(|r| browser::is_source(&r.source) || EDITORS.contains(&r.source.as_str()))
+        .filter(|r| browser::is_source(&r.source) || editor::is_editor(&r.source))
         .count();
     let apps = rows.iter().filter(|r| r.is_app()).count();
     (apps, rows.len() - apps - addons, addons)
@@ -99,21 +98,29 @@ fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-pub(super) fn status(ctx: &Ctx, known: Known) -> KResult {
+pub(super) fn status(
+    ctx: &Ctx,
+    known: Known,
+    fresh: bool,
+    saved_updates: Option<saved::Updates>,
+) -> KResult {
     let rows = &known.rows;
-    // While watching, only what was saved; otherwise look now, if there is a network to look over.
-    let found: Found = if saved::watching(ctx) {
-        match saved::updates(ctx) {
+    // While watching (unless --fresh), use what was saved; otherwise look now, if there is a network to look over.
+    let found: Found = if !fresh && saved::watching(ctx) {
+        match saved_updates {
             Some(u) => Ok((u.still(rows), u.warnings.clone(), Some(u.at))),
             None => Err("being checked in the background; ask again in a moment"),
         }
     } else if net::online(ctx.r) {
         let (items, warnings) = current_updates(ctx, rows)?;
+        if fresh {
+            saved::keep_updates(ctx, &items, &warnings);
+        }
         Ok((items, warnings, None))
     } else {
         Err("not checked: offline")
     };
-    if saved::watching(ctx) && known.as_of.is_none() {
+    if !fresh && saved::watching(ctx) && known.as_of.is_none() {
         saved::refresh_later(ctx);
     }
     let (apps, tools, addons) = counts(rows);

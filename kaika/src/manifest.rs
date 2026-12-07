@@ -1,6 +1,6 @@
 //! The manifest: what kaika installed, from where, and how to update it.
 
-use crate::paths::Dirs;
+use crate::paths::{Dirs, write_atomic};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -25,6 +25,32 @@ pub struct Entry {
     pub resolved_by: String,
     #[serde(default)]
     pub installed_at: u64,
+}
+
+impl Entry {
+    /// The Homebrew cask token if `update_source` is `cask:<token>` or `kept:<token>`.
+    pub fn cask_token(&self) -> Option<&str> {
+        ["cask:", "kept:"]
+            .iter()
+            .find_map(|p| self.update_source.strip_prefix(p))
+    }
+
+    /// True if `update_source` is `cask:<token>` or `kept:<token>`.
+    pub fn has_cask_handover(&self) -> bool {
+        self.cask_token().is_some()
+    }
+
+    /// The recipe or appcast target if `update_source` is `recipe:<name>` or `appcast:<url>`.
+    pub fn recipe_source(&self) -> Option<&str> {
+        ["recipe:", "appcast:"]
+            .iter()
+            .find_map(|p| self.update_source.strip_prefix(p))
+    }
+
+    /// True if `update_source` is `recipe:<name>` or `appcast:<url>`.
+    pub fn has_recipe_source(&self) -> bool {
+        self.recipe_source().is_some()
+    }
 }
 
 /// Seconds since the epoch.
@@ -60,12 +86,7 @@ impl Manifest {
 
     /// Write the manifest atomically (a temporary file, then a rename).
     pub fn save(&self) -> Result<()> {
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = self.path.with_extension("toml.tmp");
-        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
-        std::fs::rename(&tmp, &self.path)?;
+        write_atomic(&self.path, toml::to_string_pretty(self)?.as_bytes())?;
         Ok(())
     }
 

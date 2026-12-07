@@ -1,18 +1,26 @@
 //! Read-only lookups: `kaika search` and `kaika info`.
 
-use super::rows::{Row, live_rows};
+use super::rows::{Row, Scan, live_rows, rows_from};
 use super::{Ctx, KErr, KResult, say};
 use crate::backend::{self, Candidate};
 use crate::manifest::{Entry, Manifest};
 use crate::recipe::{self, Recipe};
 use crate::select;
 
-/// Every backend's hits for the query, and the recipes whose name or description contains it.
+/// Every backend's hits for the query (in parallel), and the recipes whose name or description contains it.
 pub(super) fn search(ctx: &Ctx, query: &str) -> KResult {
-    let mut hits: Vec<Candidate> = vec![];
-    for b in backend::available(ctx.r) {
-        hits.extend(b.search(ctx.r, query));
-    }
+    let backends = backend::available(ctx.r);
+    let r = ctx.r;
+    let mut hits: Vec<Candidate> = std::thread::scope(|s| {
+        let handles: Vec<_> = backends
+            .iter()
+            .map(|b| s.spawn(move || b.search(r, query)))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
     let q = query.to_lowercase();
     for rec in recipe::all(&ctx.dirs) {
         if rec.name.to_lowercase().contains(&q) || rec.description.to_lowercase().contains(&q) {
@@ -32,6 +40,10 @@ pub(super) fn search(ctx: &Ctx, query: &str) -> KResult {
             "{}",
             serde_json::to_string(&hits).map_err(anyhow::Error::from)?
         );
+    } else if ctx.quiet {
+        for h in hits {
+            println!("{}:{}", h.source, h.name);
+        }
     } else {
         for h in hits {
             println!("{:<28}{}", format!("{}:{}", h.source, h.name), h.desc);
@@ -42,8 +54,12 @@ pub(super) fn search(ctx: &Ctx, query: &str) -> KResult {
 
 /// What kaika knows about a name: the installed package(s), the manifest entry, the recipe; or, for a name that is
 /// not installed, the backends that carry it.
-pub(super) fn info(ctx: &Ctx, name: &str) -> KResult {
-    let rows: Vec<Row> = live_rows(ctx)?
+pub(super) fn info(ctx: &Ctx, name: &str, scanned: Option<Scan>) -> KResult {
+    let all_rows = match scanned {
+        Some(s) => rows_from(ctx, &s)?,
+        None => live_rows(ctx)?,
+    };
+    let rows: Vec<Row> = all_rows
         .into_iter()
         .filter(|r| r.name.eq_ignore_ascii_case(name))
         .collect();
@@ -61,26 +77,41 @@ pub(super) fn info(ctx: &Ctx, name: &str) -> KResult {
         return Ok(());
     }
     for r in &rows {
-        print_installed(r, &m);
+        print_installed(ctx, r, &m);
     }
     if let Some(rec) = rec {
-        print_recipe(&rec);
+        print_recipe(ctx, &rec);
     }
     Ok(())
 }
 
-/// A name that is not installed and has no recipe: which backends carry it, if any.
+/// A name that is not installed and has no recipe: which backends carry it, if any (queried in parallel).
 fn available_elsewhere(ctx: &Ctx, name: &str) -> KResult {
-    let mut hits = vec![];
-    for b in backend::available(ctx.r) {
-        hits.extend(select::exact(
-            name,
-            &b.search(ctx.r, name),
-            &ctx.cfg.order(),
-        ));
-    }
+    let backends = backend::available(ctx.r);
+    let r = ctx.r;
+    let order = ctx.cfg.order();
+    let hits: Vec<Candidate> = std::thread::scope(|s| {
+        let handles: Vec<_> = backends
+            .iter()
+            .map(|b| {
+                let order = &order;
+                s.spawn(move || select::exact(name, &b.search(r, name), order))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
     if hits.is_empty() {
         return Err(KErr::fail(format!("nothing known about '{name}'")));
+    }
+    if ctx.json {
+        println!(
+            "{}",
+            serde_json::json!({ "installed": [], "manifest": [], "recipe": null, "available": hits })
+        );
+        return Ok(());
     }
     for h in hits {
         say(
@@ -91,7 +122,11 @@ fn available_elsewhere(ctx: &Ctx, name: &str) -> KResult {
     Ok(())
 }
 
-fn print_installed(r: &Row, m: &Manifest) {
+fn print_installed(ctx: &Ctx, r: &Row, m: &Manifest) {
+    if ctx.quiet {
+        println!("{}:{} {}", r.source, r.name, r.version);
+        return;
+    }
     println!(
         "{}:{}  version {}  {}",
         r.source,
@@ -122,7 +157,11 @@ fn print_installed(r: &Row, m: &Manifest) {
     }
 }
 
-fn print_recipe(rec: &Recipe) {
+fn print_recipe(ctx: &Ctx, rec: &Recipe) {
+    if ctx.quiet {
+        println!("direct:{}", rec.name);
+        return;
+    }
     println!(
         "recipe: {}{}",
         rec.name,

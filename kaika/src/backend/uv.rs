@@ -1,6 +1,8 @@
 //! uv tools (Python command-line tools).
 
 use super::{Backend, Candidate, Pkg, out};
+use crate::html;
+use crate::net;
 use crate::runner::{Runner, argv};
 
 /// uv tools (Python command-line tools).
@@ -35,25 +37,21 @@ impl Backend for Uv {
     }
     fn search(&self, r: &dyn Runner, query: &str) -> Vec<Candidate> {
         // PyPI's simple index answers 200 for a project that exists, 404 otherwise.
-        let url = format!("https://pypi.org/simple/{query}/");
-        match r.run(&argv(&["curl", "-sfI", "--max-time", "10", &url])) {
-            Ok(o) if o.ok() => {
-                vec![Candidate {
-                    source: "uv".into(),
-                    name: query.into(),
-                    reference: query.into(),
-                    desc: "PyPI".into(),
-                }]
-            }
-            _ => vec![],
+        let url = format!("https://pypi.org/simple/{}/", html::url_encode(query));
+        if net::head_ok(r, &url, 10) {
+            vec![Candidate {
+                source: "uv".into(),
+                name: query.into(),
+                reference: query.into(),
+                desc: "PyPI".into(),
+            }]
+        } else {
+            vec![]
         }
     }
     fn describe(&self, r: &dyn Runner, reference: &str) -> String {
-        let url = format!("https://pypi.org/pypi/{reference}/json");
-        let body = r
-            .run(&argv(&["curl", "-sf", "--max-time", "10", &url]))
-            .map(|o| o.stdout)
-            .unwrap_or_default();
+        let url = format!("https://pypi.org/pypi/{}/json", html::url_encode(reference));
+        let body = net::fetch_with_timeout(r, &url, 10).unwrap_or_default();
         let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
         v["info"]["summary"].as_str().unwrap_or("").to_string()
     }
@@ -78,8 +76,12 @@ mod tests {
     #[test]
     fn describe_reads_the_pypi_summary() {
         use crate::runner::Fake;
+        let cmd = format!(
+            "curl -fsSL --proto-redir =https --max-time 10 -A {} https://pypi.org/pypi/black/json",
+            net::USER_AGENT
+        );
         let r = Fake::default().with(
-            "curl -sf --max-time 10 https://pypi.org/pypi/black/json",
+            &cmd,
             r#"{"info":{"summary":"The uncompromising code formatter"}}"#,
         );
         assert_eq!(

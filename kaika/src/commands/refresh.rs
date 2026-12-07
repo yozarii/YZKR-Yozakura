@@ -9,7 +9,7 @@ use crate::net;
 use crate::rules::Rules;
 
 pub(super) fn refresh(ctx: &Ctx) -> KResult {
-    let scanned = {
+    let rows = {
         // Whatever is changing things finishes first, so what is saved is what it left behind.
         let _held = lock::wait(ctx)?;
         additions::keep_up(ctx);
@@ -18,13 +18,12 @@ pub(super) fn refresh(ctx: &Ctx) -> KResult {
         let rows = rows_from(ctx, &scanned)?;
         status::keep(ctx, &rows)?;
         news::announce(ctx, &rows, &Rules::load(&ctx.dirs)?);
-        scanned
+        rows
     };
     // What follows asks the network and takes a while; one at a time is enough.
     let Some(_alone) = lock::background(ctx)? else {
         return Ok(());
     };
-    let rows = rows_from(ctx, &scanned)?;
     if ctx.cfg.models_enabled() {
         let items = items(&rows);
         if groups::assign(&ctx.dirs, Some(ctx.decider), &items).pending > 0 {

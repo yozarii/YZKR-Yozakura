@@ -1,6 +1,6 @@
 //! User configuration: the backend preference order, and whether models may be used at all.
 
-use crate::paths::Dirs;
+use crate::paths::{Dirs, write_atomic};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
@@ -41,8 +41,10 @@ impl Config {
 
     /// Write the config.
     pub fn save(&self, dirs: &Dirs) -> Result<()> {
-        std::fs::create_dir_all(&dirs.root)?;
-        std::fs::write(dirs.root.join("kaika.toml"), toml::to_string_pretty(self)?)?;
+        write_atomic(
+            &dirs.root.join("kaika.toml"),
+            toml::to_string_pretty(self)?.as_bytes(),
+        )?;
         Ok(())
     }
 

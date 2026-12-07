@@ -5,6 +5,7 @@ use super::{Ctx, KErr, KResult, say};
 use crate::cli::Hold;
 use crate::rules::{Rules, names};
 use crate::runner::argv;
+use serde_json::json;
 
 fn list_of(rules: &mut Rules, hold: Hold) -> &mut std::collections::BTreeSet<String> {
     match hold {
@@ -27,6 +28,11 @@ pub(super) fn add(ctx: &Ctx, hold: Hold, wanted: &[String]) -> KResult {
     let mut rules = Rules::load(&ctx.dirs)?;
     if wanted.is_empty() {
         let list = list_of(&mut rules, hold);
+        if ctx.json {
+            let items: Vec<&String> = list.iter().collect();
+            println!("{}", json!({ word(hold): items }));
+            return Ok(());
+        }
         if list.is_empty() {
             say(ctx, &format!("nothing is {}", word(hold)));
         }
@@ -35,6 +41,8 @@ pub(super) fn add(ctx: &Ctx, hold: Hold, wanted: &[String]) -> KResult {
         }
         return Ok(());
     }
+    let _held = super::lock::wait(ctx)?;
+    let mut rules = Rules::load(&ctx.dirs)?;
     let rows = live_rows(ctx)?;
     let mut found = vec![];
     for name in wanted {
@@ -50,9 +58,11 @@ pub(super) fn add(ctx: &Ctx, hold: Hold, wanted: &[String]) -> KResult {
         }
         found.push((name, here));
     }
+    for (name, _) in &found {
+        list_of(&mut rules, hold).insert((*name).clone());
+    }
+    rules.save(&ctx.dirs)?;
     for (name, here) in found {
-        list_of(&mut rules, hold).insert(name.clone());
-        rules.save(&ctx.dirs)?;
         match hold {
             Hold::Hide => say(
                 ctx,
@@ -83,10 +93,14 @@ pub(super) fn add(ctx: &Ctx, hold: Hold, wanted: &[String]) -> KResult {
             }
         }
     }
+    if ctx.json {
+        println!("{}", json!({ "added": wanted, "hold": word(hold) }));
+    }
     Ok(())
 }
 
 pub(super) fn remove(ctx: &Ctx, hold: Hold, wanted: &[String]) -> KResult {
+    let _held = super::lock::wait(ctx)?;
     let mut rules = Rules::load(&ctx.dirs)?;
     for name in wanted {
         let list = list_of(&mut rules, hold);
@@ -95,9 +109,15 @@ pub(super) fn remove(ctx: &Ctx, hold: Hold, wanted: &[String]) -> KResult {
         if list.len() == before {
             return Err(KErr::fail(format!("'{name}' is not {}", word(hold))));
         }
-        rules.save(&ctx.dirs)?;
-        if hold == Hold::Pin {
-            let rows = live_rows(ctx)?;
+    }
+    rules.save(&ctx.dirs)?;
+    let rows = if hold == Hold::Pin {
+        Some(live_rows(ctx)?)
+    } else {
+        None
+    };
+    for name in wanted {
+        if let Some(rows) = &rows {
             let here: Vec<&Row> = rows
                 .iter()
                 .filter(|r| names(name, &r.source, &r.name))
@@ -105,6 +125,9 @@ pub(super) fn remove(ctx: &Ctx, hold: Hold, wanted: &[String]) -> KResult {
             homebrew(ctx, "unpin", &here)?;
         }
         say(ctx, &format!("{name} is no longer {}", word(hold)));
+    }
+    if ctx.json {
+        println!("{}", json!({ "removed": wanted, "hold": word(hold) }));
     }
     Ok(())
 }

@@ -7,17 +7,20 @@
 //! | module | commands |
 //! |---|---|
 //! | `additions` | files added to apps, kept across updates |
-//! | `adopt` | `adopt`: taking in what was installed without kaika; forgetting what is gone |
+//! | `adopt` | `adopt`, `unadopt`: taking in or forgetting what was installed without kaika |
 //! | `check` | what is out there: casks, vendor releases, the App Store and Rust toolchains against what is on disk |
+//! | `completions` | `completions`: zsh, bash and fish shell completion scripts |
 //! | `holds` | `hide`, `pin`, `block` and their opposites |
 //! | `news` | what appeared lately, and the notification about it |
 //! | `status`, `saved`, `refresh` | `status`; the results the background job keeps ready, and the job itself |
 //! | `install` | `install`: resolving a name or URL to a backend or a vendor download |
-//! | `uninstall`, `upgrade` | `uninstall`, `upgrade`, `update` |
+//! | `uninstall`, `upgrade` | `uninstall`, `upgrade`, `reinstall`, `update` |
+//! | `recipes` | `recipe`: list, show, and remove recipes |
 //! | `restart` | `restart`: quit running apps politely and open them again |
 //! | `query` | `search`, `info`; `rows` (what is installed) backs `list` and the others |
 //! | `outdated` | `outdated`, and its `--notify` daily check |
 //! | `schedule` | `schedule`: the launchd job that runs that check |
+//! | `sync` | `export`, `sync`: TOML snapshots of managed packages and rules |
 //! | `housekeeping` | `doctor`, `cleanup`, `config` |
 //! | `setup` | `setup`: missing tools, Python, the Gemini key; runs by itself on a Mac without Homebrew |
 //! | `run` | the plan: confirm it, then carry it out |
@@ -26,6 +29,7 @@ mod additions;
 mod addons;
 mod adopt;
 mod check;
+mod completions;
 mod holds;
 mod housekeeping;
 mod install;
@@ -34,6 +38,7 @@ mod needs;
 mod news;
 mod outdated;
 mod query;
+mod recipes;
 mod refresh;
 mod restart;
 pub use restart::Running;
@@ -44,6 +49,7 @@ mod schedule;
 mod setup;
 mod status;
 mod store;
+mod sync;
 mod uninstall;
 mod upgrade;
 
@@ -59,9 +65,11 @@ use crate::runner::Runner;
 pub struct Ctx<'a> {
     pub dirs: Dirs,
     pub r: &'a dyn Runner,
-    /// Decides between third-party candidates. Loads its model lazily, only when discovery asks.
+    /// Decides between third-party candidates.
     pub decider: &'a dyn Decider,
     pub cfg: Config,
+    /// Non-None only when `kaika.toml` failed to parse and a recovery command (`doctor`/`config`) is running.
+    pub cfg_err: Option<String>,
     pub json: bool,
     pub quiet: bool,
     pub verbose: bool,
@@ -112,12 +120,14 @@ pub type KResult<T = ()> = Result<T, KErr>;
 /// Exit code for "the network is unreachable" (sysexits.h EX_UNAVAILABLE).
 pub const EX_UNAVAILABLE: i32 = 69;
 
-/// Commands that cannot work without a network fail in about two seconds, before any solver or model starts.
+/// Commands that cannot work without a network fail in about two seconds, before anything slow starts.
 fn needs_network(cmd: &Cmd) -> bool {
     matches!(
         cmd,
         Cmd::Install { .. }
             | Cmd::Upgrade { .. }
+            | Cmd::Reinstall { .. }
+            | Cmd::Sync { .. }
             | Cmd::Update
             | Cmd::Outdated { .. }
             | Cmd::Search { .. }
@@ -125,16 +135,39 @@ fn needs_network(cmd: &Cmd) -> bool {
 }
 
 /// Run one parsed command. Offline, the commands that need the network exit 69 before anything starts; `outdated`
-/// does not need it while it can answer from what was saved.
+/// does not need it while it can answer from what was saved (unless `--fresh`).
 pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
-    let from_saved = !ctx.json
-        && matches!(
-            cmd,
-            Cmd::List { .. } | Cmd::Status | Cmd::Outdated { notify: false }
-        )
-        && saved::scan(ctx).is_some();
-    let saved_updates = from_saved && saved::updates(ctx).is_some();
-    let offline_is_fine = matches!(cmd, Cmd::Outdated { .. }) && saved_updates;
+    let want_saved = !ctx.json
+        && match &cmd {
+            Cmd::List { fresh, .. } | Cmd::Status { fresh } => !fresh,
+            Cmd::Outdated {
+                notify: false,
+                fresh,
+            } => !fresh,
+            _ => false,
+        };
+    let saved_seen = if want_saved { saved::scan(ctx) } else { None };
+    let from_saved = saved_seen.is_some();
+    let saved_updates = if matches!(
+        cmd,
+        Cmd::Status { fresh: false }
+            | Cmd::Outdated {
+                notify: false,
+                fresh: false,
+            }
+    ) {
+        saved::updates(ctx)
+    } else {
+        None
+    };
+    let offline_is_fine = matches!(
+        cmd,
+        Cmd::Outdated {
+            notify: false,
+            fresh: false
+        }
+    ) && from_saved
+        && saved_updates.is_some();
     if needs_network(&cmd) && !offline_is_fine && !net::online(ctx.r) {
         return Err(KErr {
             code: EX_UNAVAILABLE,
@@ -145,67 +178,85 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
         });
     }
     // Most commands first forget what is gone (and adopt, if the user asked for that by itself); not under -n, not
-    // `doctor` or `config`, which must work when kaika's records are broken, and not an answer from what was saved,
-    // which must not wait. What changes things holds the lock for as long as it runs; what only reads skips this
-    // while someone else holds it.
-    let (tidies, changes) = match &cmd {
-        Cmd::Uninstall { act, .. } | Cmd::Upgrade { act, .. } => (!act.dry_run, !act.dry_run),
-        Cmd::Adopt { act, .. } => (false, !act.dry_run),
-        Cmd::List { .. } | Cmd::Status | Cmd::Outdated { .. } => (!from_saved, false),
-        Cmd::Info { .. } | Cmd::Search { .. } | Cmd::Update => (true, false),
-        Cmd::Cleanup { dry_run } => (!dry_run, false),
-        // These do it on their own: after the first-run setup, or in the background.
-        Cmd::Install { .. } | Cmd::Setup { .. } | Cmd::Doctor | Cmd::Config { .. } => {
-            (false, false)
+    // `doctor` or `config`, which must work when kaika's records are broken, not `search`/`update` which don't need an
+    // installed scan, and not an answer from what was saved, which must not wait.
+    // The exclusive lock is never held across interactive prompts or slow discovery: it is held only during adopt
+    // bookkeeping and plan execution.
+    let (tidies, wait_lock, invalidates_scan, updates_rules_only) = match &cmd {
+        Cmd::Uninstall { act, .. }
+        | Cmd::Upgrade { act, .. }
+        | Cmd::Reinstall { act, .. }
+        | Cmd::Sync { act, .. } => (!act.dry_run, !act.dry_run, !act.dry_run, false),
+        Cmd::Adopt { act, .. } => (false, false, !act.dry_run, false),
+        Cmd::Unadopt { .. } => (false, false, true, false),
+        Cmd::Install { act, .. } | Cmd::Setup { act } => (false, false, !act.dry_run, false),
+        Cmd::List { .. } | Cmd::Status { .. } | Cmd::Outdated { .. } => {
+            (!from_saved, false, false, false)
         }
-        Cmd::Schedule { .. } | Cmd::Refresh | Cmd::Restart { .. } => (false, false),
+        Cmd::Info { .. } => (true, false, false, false),
+        Cmd::Cleanup { dry_run } => (!dry_run, false, false, false),
         Cmd::Hide { names } | Cmd::Pin { names } | Cmd::Block { names } => {
-            (false, !names.is_empty())
+            (false, false, false, !names.is_empty())
         }
-        Cmd::Unhide { .. } | Cmd::Unpin { .. } | Cmd::Unblock { .. } => (false, true),
-    };
-    let changing =
-        changes || matches!(&cmd, Cmd::Install { act, .. } | Cmd::Setup { act } if !act.dry_run);
-    let held = if changes {
-        Some(lock::wait(ctx)?)
-    } else {
-        None
+        Cmd::Unhide { .. } | Cmd::Unpin { .. } | Cmd::Unblock { .. } => (false, false, false, true),
+        Cmd::Search { .. }
+        | Cmd::Update
+        | Cmd::Doctor { .. }
+        | Cmd::Config { .. }
+        | Cmd::Schedule { .. }
+        | Cmd::Refresh
+        | Cmd::Restart { .. }
+        | Cmd::Recipe { .. }
+        | Cmd::Export { .. }
+        | Cmd::Completions { .. } => (false, false, false, false),
     };
     let mut scanned = None;
     if tidies {
-        if changes {
-            adopt::adopt(ctx)?;
+        if wait_lock {
+            let _held = lock::wait(ctx)?;
+            scanned = Some(adopt::adopt(ctx)?);
         } else if let Some(_free) = lock::free(ctx)? {
             scanned = Some(adopt::adopt(ctx)?);
         }
     }
-    let result = run(ctx, cmd, from_saved, scanned);
-    drop(held);
-    // Even a command that failed may have changed something.
-    if changing {
+    let result = run(ctx, cmd, saved_seen, saved_updates, scanned);
+    // Even a command that failed may have changed installed packages.
+    if invalidates_scan {
         saved::changed(ctx);
+    } else if updates_rules_only && result.is_ok() && saved::watching(ctx) {
+        // Only rules.toml changed: keep seen.json intact and refresh status.json in place.
+        if let Some(seen) = saved::scan(ctx)
+            && let Ok(rows) = rows::rows_from(ctx, &seen.scan)
+        {
+            let _ = status::keep(ctx, &rows);
+        }
     }
     result
 }
 
-/// Hand the command to its module; `from_saved` and `scanned` say where `list` and `status` get what is installed.
-fn run(ctx: &Ctx, cmd: Cmd, from_saved: bool, scanned: Option<rows::Scan>) -> KResult {
+/// Hand the command to its module; `saved_seen`, `saved_updates`, and `scanned` avoid redundant scans and reads.
+fn run(
+    ctx: &Ctx,
+    cmd: Cmd,
+    saved_seen: Option<saved::Seen>,
+    saved_updates: Option<saved::Updates>,
+    scanned: Option<rows::Scan>,
+) -> KResult {
     match cmd {
         Cmd::Install { names, act } => {
             setup::first_run(ctx, act)?;
-            let _held = if act.dry_run {
-                None
-            } else {
-                let held = lock::wait(ctx)?;
+            if !act.dry_run {
+                let _held = lock::wait(ctx)?;
                 adopt::adopt(ctx)?;
-                Some(held)
-            };
+            }
             install::install(ctx, &names, act)
         }
-        Cmd::Uninstall { names, zap, act } => uninstall::uninstall(ctx, &names, zap, act),
-        Cmd::Upgrade { names, all, act } => upgrade::upgrade(ctx, &names, all, act),
+        Cmd::Uninstall { names, zap, act } => uninstall::uninstall(ctx, &names, zap, act, scanned),
+        Cmd::Upgrade { names, all, act } => upgrade::upgrade(ctx, &names, all, act, scanned),
+        Cmd::Reinstall { names, act } => upgrade::reinstall(ctx, &names, act, scanned),
         Cmd::Restart { names, all, act } => restart::restart(ctx, &names, all, act),
         Cmd::Adopt { names, all, act } => adopt::command(ctx, &names, all, act),
+        Cmd::Unadopt { names } => adopt::unadopt(ctx, &names),
         Cmd::Update => upgrade::update(ctx),
         Cmd::Hide { names } => holds::add(ctx, Hold::Hide, &names),
         Cmd::Unhide { names } => holds::remove(ctx, Hold::Hide, &names),
@@ -213,15 +264,27 @@ fn run(ctx: &Ctx, cmd: Cmd, from_saved: bool, scanned: Option<rows::Scan>) -> KR
         Cmd::Unpin { names } => holds::remove(ctx, Hold::Pin, &names),
         Cmd::Block { names } => holds::add(ctx, Hold::Block, &names),
         Cmd::Unblock { names } => holds::remove(ctx, Hold::Block, &names),
-        Cmd::List { group, all } => {
-            rows::list(ctx, &group, all, rows::known(ctx, from_saved, scanned)?)
-        }
-        Cmd::Status => status::status(ctx, rows::known(ctx, from_saved, scanned)?),
+        Cmd::List {
+            group,
+            all,
+            fresh: _,
+        } => rows::list(ctx, &group, all, rows::known(ctx, saved_seen, scanned)?),
+        Cmd::Status { fresh } => status::status(
+            ctx,
+            rows::known(ctx, saved_seen, scanned)?,
+            fresh,
+            saved_updates,
+        ),
         Cmd::Refresh => refresh::refresh(ctx),
         Cmd::Search { query } => query::search(ctx, &query),
-        Cmd::Info { name } => query::info(ctx, &name),
-        Cmd::Outdated { notify } => outdated::outdated(ctx, notify),
-        Cmd::Doctor => housekeeping::doctor(ctx),
+        Cmd::Info { name } => query::info(ctx, &name, scanned),
+        Cmd::Outdated { notify, fresh } => {
+            outdated::outdated(ctx, notify, fresh, saved_seen, saved_updates, scanned)
+        }
+        Cmd::Recipe { action } => recipes::run(ctx, action),
+        Cmd::Export { output } => sync::export(ctx, output.as_deref()),
+        Cmd::Sync { file, act } => sync::sync(ctx, &file, act, scanned),
+        Cmd::Doctor { fix } => housekeeping::doctor(ctx, fix),
         Cmd::Cleanup { dry_run } => housekeeping::cleanup(ctx, dry_run),
         Cmd::Schedule {
             action,
@@ -237,6 +300,7 @@ fn run(ctx: &Ctx, cmd: Cmd, from_saved: bool, scanned: Option<rows::Scan>) -> KR
             Ok(())
         }
         Cmd::Config { args } => housekeeping::config(ctx, &args),
+        Cmd::Completions { shell } => completions::completions(ctx, &shell),
     }
 }
 
@@ -251,9 +315,16 @@ fn step(ctx: &Ctx, msg: &str) {
     }
 }
 
-/// Print a line of normal output (silenced by `-q`).
+/// Print a line of normal output (silenced by `-q` and `--json`, so `--json` stdout is never corrupted).
 fn say(ctx: &Ctx, msg: &str) {
-    if !ctx.quiet {
+    if !ctx.quiet && !ctx.json {
         println!("{}", crate::ui::fit(msg));
+    }
+}
+
+/// Print diagnostic details to stderr when `-v` / `--verbose` is set.
+pub(super) fn vlog(ctx: &Ctx, msg: &str) {
+    if ctx.verbose {
+        eprintln!("[kaika] {msg}");
     }
 }

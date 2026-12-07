@@ -1,7 +1,7 @@
 //! Showing a plan, getting the go-ahead, and carrying it out.
 
 use super::addons;
-use super::{Ctx, KErr, KResult, say, step};
+use super::{Ctx, KErr, KResult, lock, say, step};
 use crate::backend;
 use crate::cli::Act;
 use crate::direct::{self, DErr, Job};
@@ -9,7 +9,8 @@ use crate::manifest::{Entry, Manifest, now};
 use crate::plan::{ARROW, Action, Decision, Plan, arrow, decide};
 use crate::recipe;
 use crate::runner::argv;
-use std::io::{IsTerminal, Read, Write};
+use serde_json::json;
+use std::io::{BufRead, IsTerminal, Read, Write};
 
 /// Is there a terminal to ask? `KAIKA_ASSUME_TTY=1` makes the prompt readable from stdin (tests).
 pub(super) fn tty() -> bool {
@@ -88,13 +89,63 @@ mod keys {
     }
 }
 
+/// Ask the user to pick `1..=count` at a terminal, or cancel with empty/0/`q`.
+pub(super) fn pick_number(question: &str, count: usize) -> Option<usize> {
+    print!("{}", crate::ui::fit(question));
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let stdin = std::io::stdin();
+    let mut locked = stdin.lock();
+    if locked.read_line(&mut line).is_err() {
+        return None;
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("q") || trimmed == "0" {
+        return None;
+    }
+    trimmed
+        .parse::<usize>()
+        .ok()
+        .filter(|&n| n >= 1 && n <= count)
+        .map(|n| n - 1)
+}
+
 /// Show the plan, ask for the go-ahead unless `-y`, and run it. `-n` shows it and stops; with no terminal and no
 /// `-y` nothing runs and the exit code is 4.
 /// Says whether the plan ran.
 pub(super) fn run_plan(ctx: &Ctx, plan: Plan, act: Act) -> KResult<bool> {
+    run_plan_around(ctx, plan, act, || {}, || {})
+}
+
+/// Like [`run_plan`], running `before` right before execution (only after confirmation) and `after` once execution
+/// finishes (even if a step failed). Acquires the exclusive lock only for execution, never across interactive prompts.
+pub(super) fn run_plan_around(
+    ctx: &Ctx,
+    plan: Plan,
+    act: Act,
+    before: impl FnOnce(),
+    after: impl FnOnce(),
+) -> KResult<bool> {
     let go = confirm(ctx, &plan, act)?;
     if go {
-        execute(ctx, &plan)?;
+        let _held = lock::wait(ctx)?;
+        before();
+        let res = execute(ctx, &plan);
+        after();
+        let done = res?;
+        if ctx.json {
+            let done_text: Vec<String> = done.iter().map(Done::describe).collect();
+            println!(
+                "{}",
+                json!({
+                    "title": plan.title,
+                    "actions": plan.actions.iter().map(Action::describe).collect::<Vec<_>>(),
+                    "warnings": plan.warnings,
+                    "done": done_text,
+                    "ok": true,
+                })
+            );
+        }
     }
     Ok(go)
 }
@@ -102,6 +153,19 @@ pub(super) fn run_plan(ctx: &Ctx, plan: Plan, act: Act) -> KResult<bool> {
 /// Whether to run the plan. Prints it when it is shown.
 fn confirm(ctx: &Ctx, plan: &Plan, act: Act) -> KResult<bool> {
     if plan.is_empty() {
+        if ctx.json {
+            println!(
+                "{}",
+                json!({
+                    "title": plan.title,
+                    "actions": [],
+                    "warnings": plan.warnings,
+                    "done": [],
+                    "ok": true,
+                })
+            );
+            return Ok(false);
+        }
         // What kept something out of the plan still matters (a download from another vendor, a held-back package).
         for w in &plan.warnings {
             say(ctx, &format!("warning: {w}"));
@@ -212,12 +276,21 @@ fn shell_word(s: &str) -> String {
 
 /// Carry out each action in order. A failure stops the plan and says what had been done by then, unless the steps are
 /// independent: then the rest still run and every failure is reported at the end.
-fn execute(ctx: &Ctx, plan: &Plan) -> KResult {
+fn execute(ctx: &Ctx, plan: &Plan) -> KResult<Vec<Done>> {
     let mut m = Manifest::load(&ctx.dirs)?;
     let mut done = vec![];
     let mut failed: Vec<KErr> = vec![];
+    let mut dirty_adopt = false;
     for a in &plan.actions {
-        if let Err(mut e) = perform(ctx, &mut m, a, &mut done) {
+        if dirty_adopt && !matches!(a, Action::Adopt { .. }) {
+            m.save()?;
+            dirty_adopt = false;
+        }
+        if let Err(mut e) = perform(ctx, &mut m, a, &mut done, &mut dirty_adopt) {
+            if dirty_adopt {
+                let _ = m.save();
+                dirty_adopt = false;
+            }
             if plan.keep_going {
                 eprintln!("{}", crate::ui::fit(&format!("failed: {}", e.msg)));
                 failed.push(e);
@@ -230,11 +303,14 @@ fn execute(ctx: &Ctx, plan: &Plan) -> KResult {
             return Err(e);
         }
     }
+    if dirty_adopt {
+        m.save()?;
+    }
     if !done.is_empty() {
         step(ctx, &summary(&done));
     }
     let Some(first) = failed.first() else {
-        return Ok(());
+        return Ok(done);
     };
     Err(KErr {
         code: first.code,
@@ -251,9 +327,15 @@ fn execute(ctx: &Ctx, plan: &Plan) -> KResult {
     })
 }
 
-/// One action. The manifest is written after every change that touches it, so an interrupted plan leaves a manifest
-/// that matches what was done.
-fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KResult {
+/// One action. External side effects flush the manifest immediately so an interrupted plan stays consistent;
+/// pure manifest adoptions batch their save at the end of the run.
+fn perform(
+    ctx: &Ctx,
+    m: &mut Manifest,
+    a: &Action,
+    done: &mut Vec<Done>,
+    dirty_adopt: &mut bool,
+) -> KResult {
     match a {
         Action::Cmd { argv, .. } => {
             step(ctx, &format!("Running {}", argv.join(" ")));
@@ -271,7 +353,7 @@ fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KRe
         }
         Action::Adopt { entry, .. } => {
             m.upsert((**entry).clone());
-            m.save()?;
+            *dirty_adopt = true;
             done.push(Done::Adopted(entry.name.clone()));
         }
         Action::Unrecord { source, name } => {
@@ -290,23 +372,54 @@ fn perform(ctx: &Ctx, m: &mut Manifest, a: &Action, done: &mut Vec<Done>) -> KRe
         } => {
             step(ctx, &format!("Removing {name}"));
             addons::remove(ctx, source, id, places)?;
+            if m.remove(source, name) || m.remove(source, id) {
+                m.save()?;
+            }
             done.push(Done::Removed(name.clone()));
         }
         Action::Reopen { browser } => addons::open(ctx, browser)?,
         Action::AddFile {
+            browser,
+            id,
             name,
+            version,
             url,
             sha256,
             dest,
-            ..
         } => {
             step(ctx, &format!("Downloading and verifying {name}"));
             addons::add_file(ctx, url, sha256, dest)?;
+            m.upsert(Entry {
+                name: name.clone(),
+                source: (*browser).into(),
+                version: version.clone(),
+                path: dest.display().to_string(),
+                reference: id.clone(),
+                resolved_by: "browser store".into(),
+                installed_at: now(),
+                ..Default::default()
+            });
+            m.save()?;
             done.push(Done::Added(name.clone()));
         }
-        Action::AddExternal { name, file } => {
+        Action::AddExternal {
+            browser,
+            id,
+            name,
+            file,
+        } => {
             step(ctx, &format!("Adding {name}"));
             addons::add_external(file)?;
+            m.upsert(Entry {
+                name: name.clone(),
+                source: (*browser).into(),
+                path: file.display().to_string(),
+                reference: id.clone(),
+                resolved_by: "browser store".into(),
+                installed_at: now(),
+                ..Default::default()
+            });
+            m.save()?;
             done.push(Done::Added(name.clone()));
         }
         Action::RemoveDirect { entry, zap } => {
@@ -463,11 +576,8 @@ fn install_direct(ctx: &Ctx, m: &mut Manifest, job: &Job, done: &mut Vec<Done>) 
 fn verified(job: &Job, team: &str) -> String {
     let mut checks = vec![];
     if job.is_signed_kind() {
-        let name = crate::asset::file_name(&job.url).to_lowercase();
-        if !name.ends_with(".gguf") {
-            checks.push("signature".to_string());
-            checks.push("notarization".to_string());
-        }
+        checks.push("signature".to_string());
+        checks.push("notarization".to_string());
     }
     if job.sha256.is_some() {
         checks.push("published checksum".to_string());

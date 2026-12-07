@@ -6,17 +6,16 @@
 
 use super::addons;
 use super::needs;
-use super::run::run_plan;
+use super::run::{pick_number, run_plan, tty};
 use super::store;
-use super::{Ctx, KErr, KResult, step};
+use super::{Ctx, KErr, KResult, say, step, vlog};
 use crate::asset::file_name;
 use crate::backend::{self, Candidate};
 use crate::cli::Act;
-use crate::decision;
+use crate::decision::{self, Outcome};
 use crate::direct::Job;
 use crate::discovery;
 use crate::names;
-use crate::outcome::Outcome;
 use crate::plan::{Action, Plan};
 use crate::plugin::{self, Extension, Kind, Query};
 use crate::recipe::{self, Asset};
@@ -34,10 +33,22 @@ enum Resolution {
 }
 
 pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
+    let plan = build_plan(ctx, names, act, None)?;
+    run_plan(ctx, plan, act)?;
+    Ok(())
+}
+
+/// Build an install plan for `names` (reused by `install` and `sync`).
+pub(super) fn build_plan(
+    ctx: &Ctx,
+    names: &[String],
+    act: Act,
+    title: Option<String>,
+) -> KResult<Plan> {
     let one = plugin::joined(names).map(|q| vec![q]);
     let names = one.as_deref().unwrap_or(names);
     let mut plan = Plan {
-        title: format!("install {}", names.join(", ")),
+        title: title.unwrap_or_else(|| format!("install {}", names.join(", "))),
         actions: vec![],
         warnings: vec![],
         keep_going: false,
@@ -71,62 +82,50 @@ pub(super) fn install(ctx: &Ctx, names: &[String], act: Act) -> KResult {
             let explicit = t.source.is_some();
             (resolve_install(ctx, &t, act)?, explicit)
         };
-        match &resolution {
-            Resolution::Backend { cand, .. } => {
+        match resolution {
+            Resolution::Backend { cand, note } => {
                 refuse(&cand.source, &cand.name)?;
                 sources.push(cand.source.clone());
+                let b =
+                    backend::by_id(&cand.source).ok_or_else(|| KErr::fail("unknown backend"))?;
+                let argv = backend::pip::adapt_argv(ctx.r, b.install_argv(&cand.reference));
+                plan.actions.push(Action::Cmd {
+                    argv,
+                    admin: b.needs_admin(),
+                });
+                plan.actions.push(Action::Record {
+                    source: cand.source.clone(),
+                    name: cand.name.clone(),
+                    reference: cand.reference.clone(),
+                    resolved_by: if explicit_source {
+                        "explicit source".into()
+                    } else {
+                        "backend lookup".into()
+                    },
+                });
+                plan.warnings
+                    .extend(note.map(|n| format!("{}: {n}", cand.name)));
             }
-            Resolution::Direct(job, _) => refuse("direct", &job.name)?,
-            Resolution::Addon(_) => {}
-        }
-        match resolution {
+            Resolution::Direct(job, note) => {
+                refuse("direct", &job.name)?;
+                plan.warnings
+                    .extend(note.map(|n| format!("{}: {n}", job.name)));
+                plan.actions.push(Action::Direct(job));
+            }
             Resolution::Addon(a) => {
+                refuse(a.browser, &a.name)?;
+                refuse(a.browser, &a.id)?;
                 plan.warnings.push(a.note);
                 browsers.push(a.browser);
                 extensions.push(a.action);
             }
-            other => add_to_plan(&mut plan, other, explicit_source)?,
         }
     }
     needs::add(ctx, &mut plan, &sources, act)?;
     if !extensions.is_empty() {
         addons::plan_around(ctx, &mut plan, &browsers, extensions);
     }
-    run_plan(ctx, plan, act)?;
-    Ok(())
-}
-
-fn add_to_plan(plan: &mut Plan, resolution: Resolution, explicit_source: bool) -> KResult {
-    match resolution {
-        Resolution::Backend { cand, note } => {
-            let b = backend::by_id(&cand.source).ok_or_else(|| KErr::fail("unknown backend"))?;
-            plan.actions.push(Action::Cmd {
-                argv: b.install_argv(&cand.reference),
-                admin: b.needs_admin(),
-            });
-            plan.actions.push(Action::Record {
-                source: cand.source.clone(),
-                name: cand.name.clone(),
-                reference: cand.reference.clone(),
-                resolved_by: if explicit_source {
-                    "explicit source".into()
-                } else {
-                    "backend lookup".into()
-                },
-            });
-            plan.warnings
-                .extend(note.map(|n| format!("{}: {n}", cand.name)));
-        }
-        Resolution::Addon(_) => {
-            return Err(KErr::fail("extensions are planned with their browser"));
-        }
-        Resolution::Direct(job, note) => {
-            plan.warnings
-                .extend(note.map(|n| format!("{}: {n}", job.name)));
-            plan.actions.push(Action::Direct(job));
-        }
-    }
-    Ok(())
+    Ok(plan)
 }
 
 // ---------- resolving a name ----------
@@ -140,17 +139,17 @@ fn resolve_install(ctx: &Ctx, t: &Target, act: Act) -> KResult<Resolution> {
     let choice = select::choose(&t.name, &hits, &ctx.cfg.order());
     // Only an open registry has this exact name, but a reviewed source has something named like it ("chrome" is
     // npm's unrelated package; the app is the cask google-chrome): never guess, show the options.
-    let open_only = match &choice {
-        Choice::One(c) | Choice::Several { chosen: c, .. } => tier_of(c) == 2,
-        Choice::None => false,
+    let open_exact = match &choice {
+        Choice::One(c) | Choice::Several { chosen: c, .. } if tier_of(c) == 2 => Some(c),
+        _ => None,
     };
-    if (matches!(choice, Choice::None) || open_only)
+    if (matches!(choice, Choice::None) || open_exact.is_some())
         && let Some(found) = plain_text_guess(ctx, t, act)?
     {
         return Ok(found);
     }
-    if open_only {
-        refuse_open_registry(t, &hits, &choice)?;
+    if let Some(exact) = open_exact {
+        refuse_open_registry(t, &hits, exact)?;
     }
     match choice {
         Choice::None => discover(ctx, &t.name, act),
@@ -203,7 +202,7 @@ fn resolve_explicit(
     Ok(Resolution::Backend { cand, note: None })
 }
 
-/// Every backend's hits for the name, plus a recipe of that name.
+/// Every backend's hits for the name (queried in parallel), plus a recipe of that name.
 fn lookup(ctx: &Ctx, backends: &[Box<dyn backend::Backend>], name: &str) -> Vec<Candidate> {
     // Package names are hyphenated, people type spaces: "Sublime Merge" finds `sublime-merge`.
     let term = name
@@ -212,10 +211,24 @@ fn lookup(ctx: &Ctx, backends: &[Box<dyn backend::Backend>], name: &str) -> Vec<
         .split_whitespace()
         .collect::<Vec<_>>()
         .join("-");
-    let mut hits: Vec<Candidate> = backends
-        .iter()
-        .flat_map(|b| b.search(ctx.r, &term))
-        .collect();
+    vlog(
+        ctx,
+        &format!("searching {} backends for '{term}'", backends.len()),
+    );
+    let r = ctx.r;
+    let mut hits: Vec<Candidate> = std::thread::scope(|s| {
+        let handles: Vec<_> = backends
+            .iter()
+            .map(|b| {
+                let term = &term;
+                s.spawn(move || b.search(r, term))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
     if let Some(rec) = recipe::find(&ctx.dirs, name) {
         hits.push(Candidate {
             source: "direct".into(),
@@ -253,7 +266,7 @@ fn plain_text_guess(ctx: &Ctx, t: &Target, act: Act) -> KResult<Option<Resolutio
 }
 
 /// An exact name that only an open registry carries, next to a reviewed source's near match: say so, install nothing.
-fn refuse_open_registry(t: &Target, hits: &[Candidate], choice: &Choice) -> KResult {
+fn refuse_open_registry(t: &Target, hits: &[Candidate], exact_cand: &Candidate) -> KResult {
     let mut near = select::near(&t.name, hits);
     near.sort_by_key(|c| (c.source != "cask", c.name.len())); // apps (casks) first: what a short name usually means
     let Some(first_near) = near.first() else {
@@ -264,18 +277,15 @@ fn refuse_open_registry(t: &Target, hits: &[Candidate], choice: &Choice) -> KRes
         .map(|c| format!("{}:{}", c.source, c.name))
         .collect::<Vec<_>>()
         .join(", ");
-    let exact = match choice {
-        Choice::One(c) | Choice::Several { chosen: c, .. } => format!("{}:{}", c.source, c.name),
-        Choice::None => String::new(),
-    };
+    let exact = format!("{}:{}", exact_cand.source, exact_cand.name);
     Err(KErr::fail(format!(
         "'{}' exactly names only {exact}, an unreviewed registry package, while reviewed sources have {list}; nothing was installed. Say which you mean with source:name, for example kaika install {}:{} (or {exact} for the registry package)",
         t.name, first_near.source, first_near.name
     )))
 }
 
-/// The name exists in several sources. Trust tiers settle what they can; a true tie keeps the preference order and
-/// the plan describes every tied candidate so a person can choose another with `source:name`.
+/// The name exists in several sources. Trust tiers settle what they can; a true tie offers an interactive numbered
+/// picker at a terminal (when not `-y`/`-n`/`--json`), or keeps the preference order and describes every tied candidate.
 fn resolve_tie(
     ctx: &Ctx,
     chosen: Candidate,
@@ -288,34 +298,44 @@ fn resolve_tie(
         .iter()
         .map(|c| (format!("{}:{}", c.source, c.name), String::new()))
         .collect();
-    let note = match decision::decide_backend(&ids) {
+    match decision::decide_backend(&ids) {
         Outcome::Picked(p) => {
             let also = others
                 .iter()
                 .map(|o| format!("{}:{}", o.source, o.name))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!(
+            let note = format!(
                 "also available as {also} (less trusted sources are never chosen over {}); {}",
                 p.id, p.how
-            )
+            );
+            resolution_for(ctx, chosen, Some(note), act)
         }
         Outcome::Unsure(why) => {
             let top = decision::tier(&ids[0].0);
-            let described: Vec<String> = all
-                .iter()
-                .filter(|c| tier_of(c) == top)
-                .map(|c| describe_candidate(ctx, c))
-                .collect();
-            format!(
+            let tied: Vec<&Candidate> = all.iter().filter(|c| tier_of(c) == top).collect();
+            let described: Vec<String> = tied.iter().map(|c| describe_candidate(ctx, c)).collect();
+            if tty() && !act.yes && !act.dry_run && !ctx.json && tied.len() > 1 {
+                say(ctx, &format!("Multiple sources match '{}':", chosen.name));
+                for (i, d) in described.iter().enumerate() {
+                    say(ctx, &format!("  {}) {d}", i + 1));
+                }
+                let idx = pick_number(
+                    &format!("Choose [1-{}] (or Enter to cancel): ", tied.len()),
+                    tied.len(),
+                )
+                .ok_or_else(|| KErr::fail("cancelled; nothing changed"))?;
+                return resolution_for(ctx, tied[idx].clone(), None, act);
+            }
+            let note = format!(
                 "{why}; chose {}:{} by preference order. Candidates: {}. Use source:name to choose another",
                 chosen.source,
                 chosen.name,
                 described.join("; ")
-            )
+            );
+            resolution_for(ctx, chosen, Some(note), act)
         }
-    };
-    resolution_for(ctx, chosen, Some(note), act)
+    }
 }
 
 /// `source:name (what it is)`, the description clipped to 90 characters.
@@ -394,16 +414,9 @@ fn pick_editor(ctx: &Ctx, named: Option<&str>) -> KResult<&'static str> {
             )));
         }
     };
-    let editor = all
-        .iter()
-        .find(|e| e.id == id)
-        .ok_or_else(|| KErr::fail("unknown editor"))?;
+    let editor = crate::backend::editor::by_id(id).ok_or_else(|| KErr::fail("unknown editor"))?;
     // The app can be there without its command: installing it again would not help.
-    let app = match editor.id {
-        "vscode" => "Visual Studio Code.app",
-        "cursor" => "Cursor.app",
-        _ => "Windsurf.app",
-    };
+    let app = editor.app_name;
     if !ctx.r.exists(editor.tool) && ctx.dirs.apps.join(app).exists() {
         return Err(KErr::fail(format!(
             "{app} is installed but its `{}` command is not on PATH: open it, run \"Shell Command: Install '{}' command in PATH\" from the command palette, then try again; nothing changed",
@@ -520,6 +533,7 @@ fn discover(ctx: &Ctx, name: &str, act: Act) -> KResult<Resolution> {
             "no backend carries it, and vendor-site discovery is off",
         ));
     }
+    vlog(ctx, &format!("discovering '{name}' via Wikidata / GitHub"));
     match discovery::discover(ctx.r, ctx.decider, name) {
         Outcome::Unsure(why) => Err(not_found(&format!("vendor-site discovery unsure: {why}"))),
         Outcome::Picked(d) => Ok(discovered_resolution(name, d, act)),

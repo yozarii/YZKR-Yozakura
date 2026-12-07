@@ -223,6 +223,7 @@ mod tests {
             r,
             decider: d,
             cfg: Default::default(),
+            cfg_err: None,
             json: false,
             quiet: true,
             verbose: false,

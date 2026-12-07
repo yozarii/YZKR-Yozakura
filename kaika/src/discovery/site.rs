@@ -7,10 +7,9 @@
 
 use super::{Discovered, get, github, ignored};
 use crate::asset::{file_name, link_pattern};
-use crate::decision::{self, Cand, Decider, Pick, Task};
+use crate::decision::{self, Cand, Decider, Outcome, Pick, Task};
 use crate::html;
 use crate::links::{Link, download_links, download_pages, redirected_links};
-use crate::outcome::Outcome;
 use crate::quarantine;
 use crate::recipe::{self, Recipe};
 use crate::render;
@@ -147,7 +146,6 @@ pub(super) fn from_site(
     };
     let how_extra = if found.rendered { RENDERED } else { "" };
     Outcome::Picked(Discovered {
-        name: query.into(),
         asset_pattern: Some(link_pattern(&file_name(&download.id))),
         url: download.id,
         version: String::new(),
@@ -212,7 +210,6 @@ fn from_release_feed(
     };
     match recipe::latest(r, &rec) {
         Ok(a) => Outcome::Picked(Discovered {
-            name: query.into(),
             asset_pattern: Some(link_pattern(&a.name)),
             url: a.url,
             version: a.version,

@@ -4,6 +4,7 @@
 use super::rows::{Row, Scan};
 use super::{Ctx, schedule};
 use crate::manifest::now;
+use crate::paths::write_atomic;
 use crate::runner::argv;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -87,12 +88,24 @@ fn write<T: Serialize>(ctx: &Ctx, file: &str, value: &T) {
         return;
     }
     let path = ctx.dirs.root.join(file);
-    let new = path.with_extension(format!("{}.new", std::process::id()));
     if let Ok(text) = serde_json::to_string(value) {
-        let _ = std::fs::create_dir_all(&ctx.dirs.root)
-            .and_then(|()| std::fs::write(&new, text))
-            .and_then(|()| std::fs::rename(&new, &path));
+        let _ = write_atomic(&path, text.as_bytes());
     }
+}
+
+/// Remove corrupt saved JSON cache files under `~/.kaika/`. Returns the names removed.
+pub(super) fn clean_corrupt(ctx: &Ctx) -> Vec<String> {
+    let mut removed = vec![];
+    for file in [SCAN, UPDATES, STATUS, "ledger.json"] {
+        let path = ctx.dirs.root.join(file);
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && serde_json::from_str::<serde_json::Value>(&text).is_err()
+            && std::fs::remove_file(&path).is_ok()
+        {
+            removed.push(file.to_string());
+        }
+    }
+    removed
 }
 
 pub(super) fn scan(ctx: &Ctx) -> Option<Seen> {

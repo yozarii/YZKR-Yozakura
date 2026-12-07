@@ -1,16 +1,87 @@
 //! Decisions about third-party apps: which site is official, which download fits.
 //!
-//! The deciding is done by a local model behind the `Decider` trait (see `model.rs`); this module owns the
+//! The deciding is done by the Gemini API behind the `Decider` trait (see `gemini.rs`); this module owns the
 //! rules around it that no model may override:
 //! 1. Candidates that talk to the chooser are dropped before the model sees them (`quarantine`).
 //! 2. A lone candidate needs no model; at most 8 are offered.
 //! 3. Which package *source* to use is never a model's decision: trust tiers and structure decide (`decide_backend`).
 
-use crate::outcome::Outcome;
 use crate::quarantine;
+use std::collections::HashSet;
+
+/// The result every decision shares.
+#[derive(Debug, PartialEq)]
+pub enum Outcome<T> {
+    Picked(T),
+    /// Not decided. Never an error: the caller falls back or asks the user.
+    Unsure(String),
+}
 
 /// At most this many candidates are put to a decider.
 pub const MAX_CANDIDATES: usize = 8;
+
+/// A single pass this sure is accepted.
+pub const ACCEPT: f64 = 0.8;
+
+/// The option that means none of the candidates is right.
+pub const NONE_KEY: &str = "none";
+
+pub(crate) const MAX_TEXT: usize = 220;
+
+/// Probabilities for each option key, then for "none".
+pub type Probs = Vec<(String, f64)>;
+
+pub(crate) fn clip(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_TEXT)
+        .collect()
+}
+
+/// One option key per candidate, informative and unique: a URL becomes its file name.
+pub(crate) fn keys_for(cands: &[Cand]) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    cands
+        .iter()
+        .map(|c| {
+            let raw = if c.id.contains("://") {
+                c.id.split(['?', '#'])
+                    .next()
+                    .unwrap_or(&c.id)
+                    .rsplit('/')
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(&c.id)
+            } else {
+                c.id.as_str()
+            };
+            let mut base: String = raw
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(60)
+                .collect::<String>()
+                .trim()
+                .to_string();
+            if base.is_empty() || base.eq_ignore_ascii_case(NONE_KEY) {
+                base = "option".into();
+            }
+            let mut key = base.clone();
+            let mut n = 2;
+            while !seen.insert(key.clone()) {
+                key = format!("{base}#{n}");
+                n += 1;
+            }
+            key
+        })
+        .collect()
+}
+
+pub(crate) fn argmax(p: &[(String, f64)]) -> usize {
+    p.iter()
+        .enumerate()
+        .fold(0, |best, (i, x)| if x.1 > p[best].1 { i } else { best })
+}
 
 /// A decided candidate and how it was decided, for the plan.
 #[derive(Debug, PartialEq, Clone)]
@@ -56,11 +127,8 @@ impl Task {
     }
 }
 
-/// Chooses among peers for third-party apps. Implemented by the local model, and by test doubles.
+/// Chooses among peers for third-party apps. Implemented by Gemini, and by test doubles.
 pub trait Decider {
-    /// Start loading whatever the model needs, without waiting. Called as soon as discovery begins so loading
-    /// overlaps the network fetches.
-    fn preload(&self) {}
     /// Choose one candidate id. Texts have already been quarantined and the list is non-empty and capped.
     fn choose(&self, task: Task, query: &str, cands: &[Cand]) -> Outcome<Pick>;
     /// Whether [`group`](Decider::group) can take long (it asks over the network), so `list` leaves it to a
@@ -75,8 +143,10 @@ pub trait Decider {
 }
 
 /// A decider that never decides: models off, or nothing set up.
+#[cfg(test)]
 pub struct NoDecider(pub String);
 
+#[cfg(test)]
 impl Decider for NoDecider {
     fn choose(&self, _: Task, _: &str, _: &[Cand]) -> Outcome<Pick> {
         Outcome::Unsure(self.0.clone())
@@ -374,5 +444,26 @@ mod tests {
             vec![c("a", "a"), c("b", "b")],
         );
         assert!(matches!(j.outcome, Outcome::Unsure(m) if m == "off"));
+    }
+
+    #[test]
+    fn option_keys_are_informative_unique_and_never_none() {
+        let c = vec![
+            Cand::new("https://x.example/dl/Ghost-3.0.dmg?x=1", "t"),
+            Cand::new("https://y.example/dl/Ghost-3.0.dmg", "t"),
+            Cand::new("none", "t"),
+            Cand::new("", "t"),
+            Cand::new("site.example", "t"),
+        ];
+        assert_eq!(
+            keys_for(&c),
+            [
+                "Ghost-3.0.dmg",
+                "Ghost-3.0.dmg#2",
+                "option",
+                "option#2",
+                "site.example"
+            ]
+        );
     }
 }

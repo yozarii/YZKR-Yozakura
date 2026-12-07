@@ -1,6 +1,7 @@
 //! Command-line definition. Flags keep their established meanings from brew, apt, npm and uv.
 
 use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
 
 /// kaika's command line: the global flags, then one command.
 #[derive(Parser)]
@@ -31,6 +32,18 @@ pub struct Act {
     /// Override safety: proceed past failed verification, conflicts or an existing install
     #[arg(short = 'f', long)]
     pub force: bool,
+}
+
+/// Subcommands of `kaika recipe`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum RecipeCmd {
+    /// List embedded and learned recipes
+    List,
+    /// Print the TOML definition of a recipe
+    Show { name: String },
+    /// Remove a learned or user recipe from ~/.kaika/recipes/
+    #[command(visible_alias = "remove")]
+    Rm { name: String },
 }
 
 /// The three things the user can ask kaika to hold back.
@@ -89,17 +102,36 @@ pub enum Cmd {
         /// Open every group
         #[arg(long)]
         all: bool,
+        /// Ignore saved background results and scan live
+        #[arg(long)]
+        fresh: bool,
     },
     /// Look again and save the results; the background job and `list` start this
     #[command(hide = true)]
     Refresh,
     /// What is installed, what has updates and what is waiting to be adopted
-    Status,
+    Status {
+        /// Ignore saved background results and check live
+        #[arg(long)]
+        fresh: bool,
+    },
     /// Take in what was installed without kaika, so that it can upgrade and uninstall it
     Adopt {
         names: Vec<String>,
         #[arg(long)]
         all: bool,
+        #[command(flatten)]
+        act: Act,
+    },
+    /// Remove entries from kaika's manifest without uninstalling them
+    Unadopt {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Reinstall managed packages via their backend or direct source
+    Reinstall {
+        #[arg(required = true)]
+        names: Vec<String>,
         #[command(flatten)]
         act: Act,
     },
@@ -133,9 +165,34 @@ pub enum Cmd {
         /// Post a macOS notification when the set of updates changed since the last one (for the daily check); installs nothing
         #[arg(long)]
         notify: bool,
+        /// Ignore saved background results and check live
+        #[arg(long)]
+        fresh: bool,
+    },
+    /// Inspect or remove recipes in ~/.kaika/recipes/
+    Recipe {
+        #[command(subcommand)]
+        action: Option<RecipeCmd>,
+    },
+    /// Export a TOML snapshot of managed packages and rules
+    Export {
+        /// Write snapshot to a file instead of stdout
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+    },
+    /// Plan installing missing packages from an export snapshot
+    Sync {
+        /// Path to the TOML file produced by `kaika export`
+        file: PathBuf,
+        #[command(flatten)]
+        act: Act,
     },
     /// Check this machine: backends, state, decision layer
-    Doctor,
+    Doctor {
+        /// Clean stale locks/corrupt cache files and reload the watcher if needed
+        #[arg(long)]
+        fix: bool,
+    },
     /// Remove old downloads and caches
     Cleanup {
         #[arg(short = 'n', long)]
@@ -159,4 +216,9 @@ pub enum Cmd {
     },
     /// Show or change configuration: `config`, `config get KEY`, `config set KEY VALUE`, `config path`
     Config { args: Vec<String> },
+    /// Print shell completions for zsh, bash, or fish
+    Completions {
+        #[arg(value_parser = ["zsh", "bash", "fish"])]
+        shell: String,
+    },
 }

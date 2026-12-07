@@ -2,6 +2,7 @@
 
 use super::run::{ask, tty};
 use super::{Ctx, KErr, KResult, say, step};
+use crate::addon_store::is_chrome_id;
 use crate::browser::{self, Place};
 use crate::cli::Act;
 use crate::direct::move_to_trash;
@@ -10,10 +11,13 @@ use crate::plan::{Action, Plan};
 use crate::runner::argv;
 use crate::verify::sha256_file;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+static XPI_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// Whether the browser is open now.
-pub(super) fn running(ctx: &Ctx, browser: &str) -> bool {
+fn running(ctx: &Ctx, browser: &str) -> bool {
     ctx.r
         .run(&argv(&["pgrep", "-ix", browser::app(browser).1]))
         .is_ok_and(|o| o.ok())
@@ -64,26 +68,13 @@ pub(super) fn plan_around(
 
 /// Download an extension, and keep it only if it is the file the store described.
 pub(super) fn add_file(ctx: &Ctx, url: &str, sha256: &str, dest: &Path) -> KResult {
-    net::ensure_https(url)?;
     std::fs::create_dir_all(&ctx.dirs.cache).map_err(anyhow::Error::from)?;
-    let part = ctx.dirs.cache.join("extension.xpi");
-    let out = ctx.r.run(&argv(&[
-        "curl",
-        "-fsSL",
-        "--proto-redir",
-        "=https",
-        "--max-time",
-        "300",
-        "-o",
-        &part.display().to_string(),
-        url,
-    ]))?;
-    if !out.ok() {
-        return Err(KErr::fail(format!(
-            "download failed: {}",
-            out.stderr.trim()
-        )));
-    }
+    let seq = XPI_SEQ.fetch_add(1, Ordering::Relaxed);
+    let part = ctx
+        .dirs
+        .cache
+        .join(format!("extension-{}-{seq}.xpi", std::process::id()));
+    net::download_to(ctx.r, url, &part, 300, false)?;
     if !sha256_file(&part)?.eq_ignore_ascii_case(sha256) {
         let _ = std::fs::remove_file(&part);
         return Err(KErr {
@@ -137,7 +128,10 @@ pub(super) fn in_browser(ctx: &Ctx, source: &str, name: &str, id: &str, act: Act
         "{name} is removed in the browser: {}",
         browser::how_to_remove(source, id)
     ));
-    let Some(page) = browser::page(source, id) else {
+    let Some(page) = is_chrome_id(id)
+        .then(|| browser::page(source, id))
+        .flatten()
+    else {
         return Err(by_hand);
     };
     let app = browser::app(source).0;

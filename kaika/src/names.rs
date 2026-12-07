@@ -6,7 +6,7 @@
 //! word, typo or acronym match plus a popularity rule, so the answer is the same every time and the plan says why.
 
 use crate::net::fetch;
-use crate::paths::Dirs;
+use crate::paths::{Dirs, write_atomic};
 use crate::runner::Runner;
 use serde_json::Value;
 use std::path::Path;
@@ -17,7 +17,7 @@ const FORMULAE: &str = "https://formulae.brew.sh/api/analytics/install-on-reques
 const KEEP: usize = 8000;
 const FRESH: Duration = Duration::from_secs(7 * 24 * 3600);
 /// A package installed fewer times than this in a year is too obscure to be guessed.
-pub const MIN_INSTALLS: u64 = 1000;
+const MIN_INSTALLS: u64 = 1000;
 
 /// A reviewed package and how many times it was installed in a year.
 #[derive(Debug, Clone, PartialEq)]
@@ -118,7 +118,7 @@ fn distance(a: &str, b: &str, limit: usize) -> usize {
 }
 
 /// How `query` could be a way of writing `name`, if at all. An exact match is not a "how": it is handled elsewhere.
-pub fn how(query: &str, name: &str) -> Option<How> {
+fn how(query: &str, name: &str) -> Option<How> {
     let q = norm(query);
     if q.chars().count() < 4 || q == norm(name) {
         return None;
@@ -174,7 +174,7 @@ pub fn best(query: &str, entries: &[Entry]) -> Result<Found, Vec<Entry>> {
 }
 
 /// Homebrew's public install counts, from its analytics JSON.
-pub fn parse_analytics(json: &str, key: &str, source: &'static str) -> Vec<Entry> {
+fn parse_analytics(json: &str, key: &str, source: &'static str) -> Vec<Entry> {
     let Ok(v) = serde_json::from_str::<Value>(json) else {
         return vec![];
     };
@@ -228,8 +228,8 @@ fn fresh(p: &Path) -> bool {
         .is_some_and(|age| age < FRESH)
 }
 
-/// Install counts for the reviewed packages: from the week-old cache when there is one, otherwise fetched and
-/// cached (the public files are megabytes, the cache is a few hundred kilobytes). A failed fetch falls back to a
+/// Install counts for the reviewed packages: from the week-old cache when there is one, otherwise fetched in parallel
+/// and cached (the public files are megabytes, the cache is a few hundred kilobytes). A failed fetch falls back to a
 /// stale cache, then to nothing.
 pub fn popular(r: &dyn Runner, dirs: &Dirs) -> Vec<Entry> {
     let file = dirs.cache.join("popularity.tsv");
@@ -238,19 +238,27 @@ pub fn popular(r: &dyn Runner, dirs: &Dirs) -> Vec<Entry> {
     {
         return from_tsv(&t);
     }
-    let mut all = vec![];
-    for (url, key, source) in [(CASKS, "cask", "cask"), (FORMULAE, "formula", "brew")] {
-        if let Ok(body) = fetch(r, url) {
-            all.extend(parse_analytics(&body, key, source));
-        }
-    }
+    let (casks, formulae) = std::thread::scope(|s| {
+        let c = s.spawn(|| {
+            fetch(r, CASKS)
+                .map(|body| parse_analytics(&body, "cask", "cask"))
+                .unwrap_or_default()
+        });
+        let f = s.spawn(|| {
+            fetch(r, FORMULAE)
+                .map(|body| parse_analytics(&body, "formula", "brew"))
+                .unwrap_or_default()
+        });
+        (c.join().unwrap_or_default(), f.join().unwrap_or_default())
+    });
+    let mut all = casks;
+    all.extend(formulae);
     if all.is_empty() {
         return std::fs::read_to_string(&file)
             .map(|t| from_tsv(&t))
             .unwrap_or_default();
     }
-    let _ = std::fs::create_dir_all(&dirs.cache);
-    let _ = std::fs::write(&file, to_tsv(&all));
+    let _ = write_atomic(&file, to_tsv(&all).as_bytes());
     all
 }
 

@@ -1,12 +1,10 @@
 //! The `kaika` binary: parse the command line, build the context, run one command, exit with its code.
 
 use clap::Parser;
-use kaika::auto::Auto;
-use kaika::cli::Cli;
+use kaika::cli::{Cli, Cmd};
 use kaika::commands::{self, Ctx};
 use kaika::config::Config;
 use kaika::gemini::{GeminiDecider, KeySource};
-use kaika::model::LlamaDecider;
 use kaika::paths::Dirs;
 use kaika::runner::RealRunner;
 
@@ -32,40 +30,35 @@ fn main() {
     add_homebrew_to_path();
     let cli = Cli::parse();
     let dirs = Dirs::from_env();
-    let cfg = match Config::load(&dirs) {
-        Ok(c) => c,
+    let (cfg, cfg_err) = match Config::load(&dirs) {
+        Ok(c) => (c, None),
         Err(e) => {
-            eprintln!("kaika: {e:#}");
-            std::process::exit(1);
+            if matches!(cli.cmd, Cmd::Doctor { .. } | Cmd::Config { .. }) {
+                (Config::default(), Some(format!("{e:#}")))
+            } else {
+                eprintln!("kaika: {e:#}");
+                std::process::exit(1);
+            }
         }
     };
-    let runner = RealRunner;
+    let runner = RealRunner::new(cli.verbose);
     let keys = KeySource::new(
         &dirs,
         cfg.key_command.as_deref(),
         cfg.key_store.as_deref() == Some("keychain"),
     );
-    let decider = if keys.configured() {
-        Auto::Gemini(GeminiDecider::new(&runner, keys, cfg.models_enabled()))
-    } else {
-        Auto::Local(LlamaDecider::new(
-            &runner,
-            dirs.clone(),
-            cfg.models_enabled(),
-        ))
-    };
+    let decider = GeminiDecider::new(&runner, keys, cfg.models_enabled());
     let ctx = Ctx {
         dirs,
         r: &runner,
         decider: &decider,
         cfg,
+        cfg_err,
         json: cli.json,
         quiet: cli.quiet,
         verbose: cli.verbose,
     };
-    let result = commands::dispatch(&ctx, cli.cmd);
-    decider.shutdown(); // std::process::exit skips destructors, so stop the model explicitly
-    if let Err(e) = result {
+    if let Err(e) = commands::dispatch(&ctx, cli.cmd) {
         eprintln!("{}", kaika::ui::fit(&format!("kaika: {}", e.msg)));
         std::process::exit(e.code);
     }

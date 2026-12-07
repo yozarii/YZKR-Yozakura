@@ -5,13 +5,14 @@
 //! else as `file added`. The copies are kept in `~/.kaika/additions/<bundle id>/`. Taking the files out again while
 //! the app stays the same (an uninstaller, or by hand) also drops the copy.
 
-use super::adopt::info;
 use super::check::bundles;
 use super::{Ctx, say};
+use crate::paths::{InfoPlist, write_atomic};
 use crate::runner::{Runner, argv};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Loaders add small text files; anything bigger or more numerous is something else and is left alone.
 const MAX_FILES: usize = 50;
@@ -68,19 +69,16 @@ fn copy_into(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Bring one app and what is kept for it in line. Returns whether files were put back.
 fn sync(r: &dyn Runner, store: &Path, app: &Path) -> Result<bool, String> {
-    let id = info(r, &app.to_string_lossy(), "CFBundleIdentifier");
+    let info_plist = InfoPlist::read(r, app);
+    let id = info_plist.get("CFBundleIdentifier");
     if id.is_empty() || id.starts_with('.') || id.contains('/') || id.starts_with("com.apple.") {
         return Ok(false);
     }
     let Ok(plist) = std::fs::metadata(app.join("Contents/Info.plist")) else {
         return Ok(false);
     };
-    let copy = format!(
-        "{} {}",
-        info(r, &app.to_string_lossy(), "CFBundleVersion"),
-        plist.ino()
-    );
-    let home = store.join(&id);
+    let copy = format!("{} {}", info_plist.get("CFBundleVersion"), plist.ino());
+    let home = store.join(id);
     let kept: Option<Record> = std::fs::read_to_string(home.join("record.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok());
@@ -108,26 +106,46 @@ fn sync(r: &dyn Runner, store: &Path, app: &Path) -> Result<bool, String> {
         copy_into(&app.join(rel), &home.join("files").join(rel)).map_err(fail)?;
     }
     let record = serde_json::to_string(&Record { copy, files }).map_err(|e| e.to_string())?;
-    std::fs::write(home.join("record.json"), record).map_err(fail)?;
+    write_atomic(&home.join("record.json"), record.as_bytes()).map_err(fail)?;
     Ok(restored)
 }
 
-/// Keep a copy of what was added to every app, and put back what an update removed. Called before and after an
-/// upgrade, and by the background job for apps that update themselves.
+/// Keep a copy of what was added to every app, and put back what an update removed. Called around upgrades that
+/// touch apps, and by the background job for apps that update themselves.
 pub(super) fn keep_up(ctx: &Ctx) {
     let store = ctx.dirs.root.join("additions");
     let r = ctx.r;
     let apps = bundles(ctx);
-    // Checking a signature reads the whole app, so the apps are checked at the same time.
+    if apps.is_empty() {
+        return;
+    }
+    // Checking a signature reads the whole app, so use bounded concurrency (up to 6 worker threads).
+    let next = AtomicUsize::new(0);
+    let workers = apps.len().min(6);
     let results: Vec<(PathBuf, Result<bool, String>)> = std::thread::scope(|s| {
-        let asking: Vec<_> = apps
-            .iter()
-            .map(|a| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let apps = &apps;
                 let store = &store;
-                s.spawn(move || (a.clone(), sync(r, store, a)))
+                let next = &next;
+                s.spawn(move || {
+                    let mut out = vec![];
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= apps.len() {
+                            break;
+                        }
+                        let a = &apps[i];
+                        out.push((a.clone(), sync(r, store, a)));
+                    }
+                    out
+                })
             })
             .collect();
-        asking.into_iter().filter_map(|t| t.join().ok()).collect()
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
     });
     for (app, result) in results {
         let name = app.file_stem().unwrap_or_default().to_string_lossy();

@@ -3,8 +3,8 @@
 //! An entry is `name` or `source:name`; a bare name covers every source, and `Google Chrome` covers the cask
 //! `google-chrome`.
 
-use crate::backend::app::norm;
-use crate::paths::Dirs;
+use crate::paths::{Dirs, write_atomic};
+use crate::select::norm;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -56,11 +56,7 @@ impl Rules {
     }
 
     pub fn save(&self, dirs: &Dirs) -> Result<()> {
-        std::fs::create_dir_all(&dirs.root)?;
-        let path = Self::path(dirs);
-        let new = path.with_extension("toml.new");
-        std::fs::write(&new, toml::to_string(self)?)?;
-        std::fs::rename(&new, &path)?;
+        write_atomic(&Self::path(dirs), toml::to_string(self)?.as_bytes())?;
         Ok(())
     }
 

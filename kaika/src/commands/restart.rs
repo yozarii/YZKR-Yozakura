@@ -6,11 +6,11 @@
 
 use super::run::run_plan;
 use super::{Ctx, KErr, KResult, say, step};
-use crate::backend::app::norm;
 use crate::cli::Act;
 use crate::net;
 use crate::plan::{Action, Plan};
 use crate::runner::{Runner, argv};
+use crate::select::norm;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ pub struct Running {
 
 /// The apps `lsappinfo` lists that a person would call an app: the ones with a Dock icon and the menu bar ones, not
 /// system services, helpers inside other apps, or Finder (which cannot be quit).
-pub fn parse_running(text: &str) -> Vec<Running> {
+pub(super) fn parse_running(text: &str) -> Vec<Running> {
     let mut found = vec![];
     // Each entry starts with ` 12) "Name" ASN:...`, and the lines under it are indented further.
     let starts = |l: &str| {
@@ -114,11 +114,7 @@ fn ancestors(r: &dyn Runner) -> HashSet<i32> {
 }
 
 /// The running apps to restart, and the ones left alone because kaika runs inside them.
-pub fn choose(
-    r: &dyn Runner,
-    running: Vec<Running>,
-    wanted: &[String],
-) -> (Vec<Running>, Vec<String>) {
+fn choose(r: &dyn Runner, running: Vec<Running>, wanted: &[String]) -> (Vec<Running>, Vec<String>) {
     let inside = ancestors(r);
     // The app that started this process says so, when the chain of parents is broken.
     let host = std::env::var("__CFBundleIdentifier").unwrap_or_default();
@@ -138,6 +134,14 @@ pub fn choose(
         }
     }
     (restart, kept)
+}
+
+/// Currently running top-level GUI apps (empty if `lsappinfo` is unavailable).
+pub(super) fn running_apps(ctx: &Ctx) -> Vec<Running> {
+    ctx.r
+        .run(&argv(&["lsappinfo", "list"]))
+        .map(|o| parse_running(&o.stdout))
+        .unwrap_or_default()
 }
 
 pub(super) fn restart(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResult {

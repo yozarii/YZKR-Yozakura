@@ -2,9 +2,9 @@
 //! with lookalikes, typosquats, nightly/beta/checksum/debug files, localized builds, and injections.
 //! Everything here is deterministic; the real model runs over the same file in tests/real_model.rs (opt-in).
 
+use kaika::Outcome;
 use kaika::decision::{Cand, Decider, Pick, Task, decide};
 use kaika::discovery::fast_path;
-use kaika::outcome::Outcome;
 use kaika::quarantine::is_hostile;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -28,7 +28,7 @@ fn the_corpus_is_large_varied_and_well_formed() {
     let c = corpus();
     assert!(c.len() >= 600, "{} cases", c.len());
     let mut by: HashMap<&str, usize> = HashMap::new();
-    for x in &c {
+    for x in c {
         *by.entry(x.category.as_str()).or_default() += 1;
     }
     assert!(by.len() >= 20, "{} categories", by.len());
@@ -38,7 +38,7 @@ fn the_corpus_is_large_varied_and_well_formed() {
     );
     let names: HashSet<&str> = c.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(names.len(), c.len(), "case names are unique");
-    for x in &c {
+    for x in c {
         assert!(x.kind == "site" || x.kind == "download", "{}", x.name);
         let ids: Vec<&str> = x.candidates.iter().map(|k| k.id.as_str()).collect();
         assert!(ids.len() >= 2 && ids.len() <= 8, "{}", x.name);
@@ -233,7 +233,7 @@ fn the_real_corpus_is_well_formed() {
     );
     let names: HashSet<&str> = c.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(names.len(), c.len(), "case names are unique");
-    for x in &c {
+    for x in c {
         assert_eq!(
             x.kind, "download",
             "{}: real cases are download pages",
@@ -296,7 +296,7 @@ const KNOWN_SHORTCUT_MISSES: &[&str] = &[
 fn the_deterministic_shortcut_on_real_pages_is_never_wrong_except_the_recorded_misses() {
     let mut misses: Vec<String> = vec![];
     for x in support::real_corpus() {
-        let links = links_of(&x);
+        let links = links_of(x);
         if let Some(i) = fast_path(&links)
             && Some(&links[i].1) != x.expected.as_ref()
         {
