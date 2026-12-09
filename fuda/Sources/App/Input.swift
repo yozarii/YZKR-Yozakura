@@ -44,10 +44,12 @@ final class SettingsStore {
         let v = _value
         os_unfair_lock_unlock(&lock)
         try? v.save(to: Settings.defaultURL)
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .fudaSettingsChanged, object: nil) }
     }
 }
 
 extension Notification.Name {
+    static let fudaSettingsChanged = Notification.Name("local.yzkr.fuda.settingsChanged")
     static let fudaPaused = Notification.Name("local.yzkr.fuda.paused")
 }
 

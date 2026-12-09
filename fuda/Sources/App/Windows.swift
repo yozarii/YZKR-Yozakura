@@ -95,6 +95,59 @@ func focusedWindow() -> Window? {
     return standardWindow(w, of: app)
 }
 
+/// Any window of a running app, standard or not (for placement decisions).
+func makeWindow(_ el: AXUIElement, pid: pid_t) -> Window? {
+    guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+    return Window(element: el, windowID: axWindowID(el), pid: pid,
+                  bundleID: app.bundleIdentifier ?? "", app: app.localizedName ?? "")
+}
+
+func traits(of w: Window) -> WindowTraits {
+    var settable: DarwinBoolean = false
+    AXUIElementIsAttributeSettable(w.element, kAXSizeAttribute as CFString, &settable)
+    let sub: String? = axValue(w.element, kAXSubroleAttribute)
+    let fsButton: AXUIElement? = axValue(w.element, kAXFullScreenButtonAttribute)
+    return WindowTraits(bundleID: w.bundleID, standard: sub == kAXStandardWindowSubrole,
+                        resizable: settable.boolValue, hasFullScreenButton: fsButton != nil,
+                        title: axValue(w.element, kAXTitleAttribute) ?? "")
+}
+
+/// Applies a frame in Position → Size → Position order (macOS clamps size to the current screen
+/// before moving, and clamps position when moved before shrinking). Apps exposing
+/// `AXEnhancedUserInterface` get it switched off for the duration. Returns the frame read back.
+@discardableResult
+func setFrame(_ w: Window, _ r: CGRect) -> CGRect? {
+    let appEl = AXUIElementCreateApplication(w.pid)
+    AXUIElementSetMessagingTimeout(appEl, axTimeout)
+    let enhanced = axBool(appEl, "AXEnhancedUserInterface") == true
+    if enhanced { AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
+    defer { if enhanced { AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) } }
+    setPosition(w, r.origin)
+    var size = r.size
+    if let v = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(w.element, kAXSizeAttribute as CFString, v) }
+    setPosition(w, r.origin)
+    return axFrame(w.element)
+}
+
+func setPosition(_ w: Window, _ p: CGPoint) {
+    var p = p
+    if let v = AXValueCreate(.cgPoint, &p) { AXUIElementSetAttributeValue(w.element, kAXPositionAttribute as CFString, v) }
+}
+
+func mouseButtonDown() -> Bool {
+    [CGMouseButton.left, .right, .center].contains { CGEventSource.buttonState(.combinedSessionState, button: $0) }
+}
+
+/// Visible frame (below the menu bar, minus the Dock) of the display containing `point`, in
+/// top-left coordinates matching Accessibility. Main thread only.
+func visibleFrameTopLeft(containing point: CGPoint) -> CGRect? {
+    guard let primary = NSScreen.screens.first else { return nil }
+    let h = primary.frame.height
+    func flip(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: h - r.maxY, width: r.width, height: r.height) }
+    let screen = NSScreen.screens.first { flip($0.frame).contains(point) } ?? primary
+    return flip(screen.visibleFrame)
+}
+
 func isFullScreen(_ w: Window) -> Bool {
     axBool(w.element, "AXFullScreen") == true
 }
@@ -114,7 +167,7 @@ final class AppWatcher {
     /// (notification, element, pid) — called on the main thread.
     var onEvent: (String, AXUIElement, pid_t) -> Void = { _, _, _ in }
     private var observers: [pid_t: AXObserver] = [:]
-    private let notifications = [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification]
+    private let notifications = [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification, kAXWindowCreatedNotification]
     private var tokens: [NSObjectProtocol] = []
 
     func start() {

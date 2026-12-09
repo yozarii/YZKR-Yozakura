@@ -64,5 +64,50 @@ check("cleared shortcut survives roundtrip", { var s = Settings.defaults; s.shor
 check("custom value roundtrip", { var s = Settings.defaults; s.marginScale = 0.5; s.rules["x"] = .wide; return roundtrip(s) == s }())
 try? FileManager.default.removeItem(at: tdir)
 
+// MARK: geometry
+let v = CGRect(x: 0, y: 38, width: 1710, height: 1074)
+let base = Margins()
+func size(_ r: Rule, _ sc: Double) -> CGSize { shapeFrame(r, visible: v, margins: base, scale: sc).size }
+func near(_ s: CGSize, _ w: Double, _ h: Double) -> Bool { abs(s.width - w) <= 1 && abs(s.height - h) <= 1 }
+check("wide 100", near(size(.wide, 1), 1594, 938)); check("wide 0", near(size(.wide, 0), 1710, 1074))
+check("wide 200", near(size(.wide, 2), 1363, 802))
+check("compact 100", near(size(.compact, 1), 1251, 938)); check("compact 0", near(size(.compact, 0), 1432, 1074))
+check("compact 200", near(size(.compact, 2), 1069, 802))
+check("origin", shapeFrame(.wide, visible: v, margins: base, scale: 1).origin == CGPoint(x: 58, y: 106))
+let portrait = CGRect(x: 0, y: 38, width: 1000, height: 1400)
+let pf = shapeFrame(.wide, visible: portrait, margins: base, scale: 1)
+check("no margin overflow", pf.minX == 58 && pf.maxX == 942 && pf.width == 884)
+let cramped = CGRect(x: 0, y: 38, width: 800, height: 600)
+let cf = marginArea(visible: cramped, margins: Margins(left: 300, right: 300, top: 250, bottom: 250), scale: 1)
+check("min floor", cf.width == 400 && cf.height == 300)
+check("floor centered", cf.midX == cramped.midX && cf.midY == cramped.midY)
+let tiny = CGRect(x: 0, y: 0, width: 300, height: 200)
+check("floor clamped to tiny display", marginArea(visible: tiny, margins: base, scale: 1).size == CGSize(width: 300, height: 200))
+check("refused size centered", centered(CGSize(width: 715, height: 938), in: CGRect(x: 58, y: 106, width: 1594, height: 938)).minX == 497.5)
+let r = CGRect(x: 58, y: 106, width: 1594, height: 938)
+check("moved", !isStillShaped(current: r.offsetBy(dx: 20, dy: 0), applied: r))
+check("jitter", isStillShaped(current: r.offsetBy(dx: 2, dy: 0), applied: r))
+
+// MARK: placement
+let zen = WindowTraits(bundleID: "app.zen-browser.zen", standard: true, resizable: true, hasFullScreenButton: true, title: "Zen")
+let dialog = WindowTraits(bundleID: "app.zen-browser.zen", standard: false, resizable: false, hasFullScreenButton: false, title: "Open")
+let systemSettings = WindowTraits(bundleID: "com.apple.systempreferences", standard: true, resizable: true, hasFullScreenButton: false, title: "General")
+var zenSettings = zen; zenSettings.title = "Settings"
+check("old window left", placement(for: zen, newlyCreated: false, rules: [:]) == .leave)
+check("new zen", placement(for: zen, newlyCreated: true, rules: [:]) == .wide)
+check("dialog", placement(for: dialog, newlyCreated: true, rules: [:]) == .leave)
+check("fixed size left", placement(for: WindowTraits(bundleID: "x", standard: true, resizable: false, hasFullScreenButton: true, title: "x"), newlyCreated: true, rules: [:]) == .leave)
+check("system settings rule beats heuristic", placement(for: systemSettings, newlyCreated: true, rules: Settings.defaults.rules) == .compact)
+check("app settings window", placement(for: zenSettings, newlyCreated: true, rules: [:]) == .leave)
+check("leave rule", placement(for: zen, newlyCreated: true, rules: ["app.zen-browser.zen": .leave]) == .leave)
+check("no fullscreen button left", placement(for: systemSettings, newlyCreated: true, rules: [:]) == .leave)
+
+// MARK: window actions
+let A = CGRect(x: 58, y: 106, width: 1594, height: 938)
+check("left half", halfFrame(.leftHalf, area: A, gap: 12) == CGRect(x: 58, y: 106, width: 791, height: 938))
+check("right half", halfFrame(.rightHalf, area: A, gap: 12) == CGRect(x: 861, y: 106, width: 791, height: 938))
+check("not a half", halfFrame(.swap, area: A, gap: 12) == nil)
+check("halves stay inside area", halfFrame(.rightHalf, area: A, gap: 12)!.maxX == A.maxX)
+
 if failures > 0 { print("\(failures) failed"); exit(1) }
 print("all passed")

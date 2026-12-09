@@ -41,7 +41,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !started else { return }
         started = true
         accessItem.isHidden = true
-        watcher.onEvent = { [weak self] _, _, _ in self?.controller.focusChanged() }
+        watcher.onEvent = { [weak self] note, element, pid in
+            if note == kAXWindowCreatedNotification { self?.controller.windowCreated(element, pid: pid) }
+            else { self?.controller.focusChanged() }
+        }
+        NotificationCenter.default.addObserver(forName: .fudaSettingsChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.controller.settingsChanged()
+        }
+        controller.prime()
         watcher.start()
         input.start()
         controller.focusChanged()
@@ -83,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Guards.shared.refreshDisplays()
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.controller.focusChanged()
+            self?.controller.spaceChanged()
         }
         let dc = DistributedNotificationCenter.default()
         for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false),
