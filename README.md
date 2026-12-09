@@ -1,27 +1,40 @@
 # YZKR
 
-Personal suite of macOS (Apple silicon) tools and workspace components.
+A lifelong personal suite of macOS (Apple silicon) tools and workspace components — built to grow and adapt over time rather than be "finished" once.
+
+## Philosophy
+
+YZKR is organized around three invariants applied consistently across every tool and surface:
+
+- **Single Responsibility Principle (SRP):** Each tool owns one clear domain (`kaika` installs and tracks software, `miru` supervises processes and running apps, `fuda` manages windows and macOS chrome, `kura` curates the personal library, `np` guards secrets). Nothing bleeds into another tool's job.
+- **Separation of Concerns (SoC):** All real logic lives in small, composable CLIs and daemons; UIs stay thin and replaceable. Terminal work stays in a fixed-coordinate terminal home base, while visual documents (`.docx`, `.pdf`, tables, slides) share one calm visual language.
+- **DRY (contracts, not coupling):** Shared schemas, CLI flags, exit codes, atomic JSON status IPC, and key lookup live once in [docs/design/conventions.md](docs/design/conventions.md). Tools stay independent and communicate through plain files rather than tight runtime coupling.
+- **Invariant layouts & explicit boundaries:** Interfaces should never shift under your fingers as state changes. Writing down clean system boundaries, ownership tables, and invariants keeps the structure crisp even when translating structural ideas into linear words is lossy.
 
 ## Repository map
 
 | Path | What lives here |
 |---|---|
-| `kaika/` | Universal macOS package manager in Rust (Homebrew, npm, uv, App Store, vendor downloads, editor and browser extensions). See [kaika/README.md](kaika/README.md). |
-| `terminal/` | Ghostty terminal home screen with a pinned live header split (`yzkr-header`), line-counting PTY wrapper (`yzkr-lines`), two-line prompt, and installer. See [terminal/README.md](terminal/README.md). |
+| `kaika/` | Universal macOS package manager in Rust (Homebrew, npm, uv, pip, cargo, App Store, vendor downloads, editor and browser extensions). See [kaika/README.md](kaika/README.md). |
+| `terminal/` | Ghostty terminal home base with v3 calm single-column `8 / 15 / 2`-row `kqueue` header (`yzkr-header`), line-counting PTY & zero-leak keybind wrapper (`yzkr-lines`), two-line prompt, and installer. See [terminal/README.md](terminal/README.md). |
 | `bin/` | Symlink-safe launchers (`bin/kaika`, `bin/yzkr-home`) that run the release binaries from this checkout. |
-| `docs/design/` | Design documents and implementation plans. See [docs/design/README.md](docs/design/README.md). |
-| `docs/TOMAKE.md` | Backlog of future mini-project CLIs. |
+| `docs/PLAN.md` | Living self-pruning lifelong roadmap across waves. See [docs/PLAN.md](docs/PLAN.md). |
+| `docs/CURRENT.md` | Public-safe cold-resume snapshot and rolling activity log. See [docs/CURRENT.md](docs/CURRENT.md). |
+| `docs/handoff/` | Multi-agent coordination mailbox protocol for parallel waves. See [docs/handoff/README.md](docs/handoff/README.md). |
+| `docs/design/` | Design documents, shared conventions, and implementation plans. See [docs/design/README.md](docs/design/README.md). |
+| `docs/TOMAKE.md` | Backlog of future mini-project CLIs and surfaces. See [docs/TOMAKE.md](docs/TOMAKE.md). |
 
 ## Status
 
 | Tool | Status | Purpose | Docs |
 |---|---|---|---|
-| `kaika` | Built | Universal package manager for macOS | [README](kaika/README.md), [design](docs/design/kaika.md) |
-| `terminal` | Built | Ghostty home screen with live header and prompt | [README](terminal/README.md), [design](docs/design/terminal-home.md) |
-| `fuda` | Designed (next) | Window deck and window manager with wallpaper margin | [design](docs/design/fuda.md), [plan](docs/design/fuda-plan.md) |
-| `miru` | Designed | Background process manager for the terminal home screen | [design](docs/design/terminal-home.md), [TOMAKE](docs/TOMAKE.md) |
-| `kura` | Designed | Personal library CLI | [design](docs/design/kura.md) |
-| `AI OS` | Designed | Model tiers and routing layer | [design](docs/design/ai-os-models.md) |
+| `kaika` | Built (v0.1) | Universal package manager for macOS (`adopt`, 12-key `config`, updates, holds) | [README](kaika/README.md), [design](docs/design/kaika.md) |
+| `terminal` | Built (v3) | Ghostty home base with calm single-column `8 / 15 / 2`-row `kqueue` header & zero-leak `⌥⌘1/2/3/H` switching | [README](terminal/README.md), [design](docs/design/terminal-home.md) |
+| `fuda` | Designed (next) | Window deck, wallpaper margins, `YZKR` left-side menu bar item & Zen-style popover (hidden-icon grid, header controls, YT Music mini-player), Dock & desktop chrome | [design](docs/design/fuda.md), [plan](docs/design/fuda-plan.md) |
+| `miru` | Designed | Companion CLI for running apps, `miru state` live telemetry view, background processes, services, ports & unified AI session/subagent monitoring | [design](docs/design/miru.md) |
+| `kura` | Designed | Personal library CLI & memory source of truth | [design](docs/design/kura.md) |
+| `AI OS` | Designed | Context backend, model tiers, privacy routing, and two-surface architecture | [design](docs/design/ai-os.md), [models](docs/design/ai-os-models.md) |
+| `conventions` | Active | Shared SoC/SRP/DRY ownership matrix, IPC, CLI flags, paths, and key lookup | [conventions](docs/design/conventions.md) |
 
 ## Quick build and test
 

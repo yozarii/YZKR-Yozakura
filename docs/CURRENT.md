@@ -1,0 +1,40 @@
+# YZKR Current State
+
+Status: **living snapshot** · Updated: 2026-12-07
+
+> **Public-Repo Privacy Boundary:** This repository is public. `docs/CURRENT.md` records **repository, tool, and architecture state only** — never personal machine state, credentials, local paths outside the repo, or private notes. Personal machine-wide state lives strictly outside git in `~/.local/state/yzkr/CURRENT.md` (and the future local Kura vault).
+
+## Resume Snapshot
+
+| Field | State |
+|---|---|
+| **Current Wave** | **Wave 3 complete** → next fresh session starts **Wave 4: `fuda` v1** |
+| **Branch** | `main` |
+| **Built: `kaika`** | **v0.1** (Rust, 423 tests passing) — 5 `adopt` fixes, self-documenting 12-key `config`, retired local model, security/perf fixes, split tests ([design/kaika.md](design/kaika.md)) |
+| **Built: `terminal/`** | **v3** (Rust + Ghostty, 45 tests passing) — calm single-column `8 / 15 / 2`-row `yzkr-header`, `kqueue` + `DEC ?2026`, `HH:MM` clock (no seconds), single-line `net`, generic `agents`, `yzkr-lines` zero-leak `⌥⌘1/2/3/H` keybind interceptor + `header` shell helper ([design/terminal-home.md](design/terminal-home.md)) |
+| **Designed (Next)** | `fuda` ([design/fuda.md](design/fuda.md) · [design/fuda-plan.md](design/fuda-plan.md)), `miru` ([design/miru.md](design/miru.md)), `kura` ([design/kura.md](design/kura.md)), `AI OS` ([design/ai-os.md](design/ai-os.md)) |
+| **Open / Deferred** | 1. `terminal/ghostty.conf` keeps `macos-titlebar-style = transparent` until `fuda` v2.1 ships the `YZKR` menu bar item, then switches to `hidden`.<br>2. `kaika restart` stays in `kaika` until `miru` v0 ships (Wave 5).<br>3. SketchyBar is dropped — macOS native menu bar + `fuda`'s `YZKR` `NSPanel` is the chosen path. |
+| **Next Pickup Step** | Start a fresh session on **Wave 4 — `fuda` Task 1** (skeleton, `fuda signing` designated-requirement codesign, `~/Applications/fuda.app` install + `SMAppService`, deck swap/flip/reverse-flip, left-edge block) per [design/fuda-plan.md](design/fuda-plan.md). |
+
+Operating docs: [PLAN.md](PLAN.md) (forward-looking roadmap) · [handoff/README.md](handoff/README.md) (multi-agent mailbox) · [design/README.md](design/README.md) (specs).
+
+---
+
+## Recent Activity Log
+
+*(Rolling cap: keep the last ~15–20 major milestones here; older commit-level history lives in `git log`.)*
+
+- **2026-12-07 · Wave 3 (Terminal v3, `kaika` polish & operating docs):**
+  - Redesigned `yzkr-header` to the **v3 calm single-column layout** (`DEFAULT = 8`, `EXPANDED = 15`, `STRIP = 2` rows), restrained lavender/muted-purple palette (`cyan` active, `orange` attention), `HH:MM` clock without seconds, single-line `net` (`↓ / ↑ + vpn`), generic `agents` row, zero CPU/cores/top noise, and instant zero-leak `⌥⌘1/2/3/H` switching via `yzkr-lines` (`mode-<pid>`) + `header` shell helper.
+  - Polished `kaika` v0.1 with 5 `adopt` fixes and a self-documenting 12-key `config` surface.
+  - Updated `fuda` (`YZKR` left-side menu bar `NSPanel` next to `Help` + notch fallback, Zen-style frosted-glass popover, hidden-icon grid, YT Music Mini-Player with `MediaBridge` + Little Zen, SketchyBar dropped), `miru` (`miru state` interactive telemetry view + unified AI session/subagent monitoring via additive `"agents"` in `status.json`), `terminal-home`, and `conventions` design docs.
+  - Added living operating docs: [PLAN.md](PLAN.md), [CURRENT.md](CURRENT.md), and [handoff/README.md](handoff/README.md).
+- **2026-12-07 · Wave 2 (Foundations, Architecture & `kqueue` Upgrade):**
+  - Expanded `fuda` design/plan, added `miru`, `conventions`, and `ai-os`/`ai-os-models` designs, and reconciled `kura` and `kaika` docs around SoC/SRP/DRY and the two-surface architecture (`1bde6f5`).
+  - Retired `kaika`'s local model, fixed security/performance bugs, added CLI features, and split integration tests (`658f9aa`).
+  - Aligned Ghostty sizing with `fuda`'s Compact frame, added OSC 7/133 shell integration, and migrated `yzkr-header` to an event-driven `kqueue` loop (`d2a971d`).
+  - Cleaned repo scaffolds, added symlink-safe `bin/kaika` and `bin/yzkr-home` launchers, root `README.md`, and CI (`eae0dee`).
+- **2026-12-03 – 2026-12-07 · Wave 1 (Initial `kaika` v0 & Ghostty Home Base):**
+  - Shipped initial `kaika` v0 package manager (source update checks, hide/pin/block, `adopt`, `upgrade --all`, `restart --all`, `status.json`).
+  - Shipped initial Ghostty Terminal Home Base (replaced earlier Ghostty + `tmux` build with native Ghostty split, Rust `yzkr-lines` + `yzkr-header`, and idempotent `terminal/install` & `terminal/uninstall`).
+  - Approved `fuda` v1/v2 design and implementation plan and created `docs/TOMAKE.md` backlog.

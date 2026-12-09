@@ -14,7 +14,7 @@ Clean boundary across YZKR tools:
 |---|---|---|
 | [`kaika`](kaika.md) | Installing, upgrading, adopting and removing software | Running apps or long-lived process supervision |
 | [`fuda`](fuda.md) | Windows, deck switching, layouts and macOS chrome (menu bar, Dock) | Starting/stopping processes, background jobs or services |
-| **`miru`** | Running GUI apps (open/quit/restart/kill), background jobs, declarative services, logs, ports, resource hogs | Window geometry or package installation |
+| **`miru`** | Running GUI apps (open/quit/restart/kill), background jobs, declarative services, logs, ports, deep live machine telemetry (`miru state`), and unified AI session/subagent monitoring | Window geometry or package installation |
 
 `miru` absorbs two earlier pieces:
 1. The background-process concept split off from [terminal-home.md](terminal-home.md).
@@ -26,8 +26,9 @@ Clean boundary across YZKR tools:
 - Manage GUI app lifecycle (`open`, `quit`, `restart`, `kill`) cleanly from the terminal or hotkeys, including `--focused` and `--all`.
 - Define repeatable service groups (`~/.config/miru/services.toml`) that start and stop with one command (`miru up mcp`, `miru down`).
 - Surface failures clearly (`● failed (exit 1)`) instead of letting background processes die silently.
-- Give fast answers to everyday process questions: what is listening on a port, what is eating CPU/RAM, what is running.
-- Feed [`yzkr-header`](terminal-home.md) live service state via an atomic JSON status file with zero polling.
+- Give fast answers to everyday process questions: what is listening on a port, what is eating CPU/RAM, what is running — plus an interactive live terminal telemetry view (`miru state`) that owns all deep CPU/core/memory/network/top/app/service/agent inspection removed from `yzkr-header`.
+- Track active AI sessions, threads, and subagents across providers (`Claude Code`, `Antigravity`, future `OpenRouter` Chat TUI) behind clean provider adapters.
+- Feed [`yzkr-header`](terminal-home.md) live service and AI agent state via an atomic JSON status file with zero polling.
 
 ## Non-goals
 
@@ -54,6 +55,7 @@ One Rust workspace/crate (`miru/`) producing one binary `miru` (which also runs 
 - **Terminal-independent lifetime:** supervised jobs belong to `miru daemon`, not to Ghostty or zsh, so closing a Ghostty tab or window leaves background services running.
 - **No silent exits:** when a job exits or crashes, the supervisor retains its record (`● exited (0)` or `● failed (exit 1)`) with exit code, timestamp and tail logs until restarted or acknowledged (`miru ack <name>` / `miru clean`).
 - **Instance disambiguation:** starting a second instance of the same command assigns an unambiguous handle (e.g. `dev` → `dev#2`, or explicit `--name <alias>`), and commands accepting a fuzzy name show a short numbered pick list on ambiguity (or exit `2` in `--json` / non-TTY mode).
+- **Unified AI Session / Thread / Subagent Monitoring:** `miru daemon` runs lightweight, provider-specific read adapters (e.g. `Claude Code` session files, `Antigravity` session/subagent state, and the future `OpenRouter` Chat TUI) behind a single normalized `AgentSession` model. Adapters never leak secrets or prompt contents — they only report session identity, provider, state (`working` | `needs_you` | `idle`), short title, workspace folder, active subagent count, and start timestamp — publishing an additive `"agents"` object into `~/.local/state/miru/status.json` for `yzkr-header` and `miru state`.
 
 ## Commands
 
@@ -129,7 +131,24 @@ pty = true                  # attachable interactive/color output
 
 **Auto-side list:** an optional `[shell]` section in `services.toml` lists commands the owner wants sent to `miru run` automatically from the zsh wrapper (never guessed by run time).
 
-### 4. Port and resource utilities
+### 4. Live machine & agent telemetry (`miru state`)
+
+`miru state` is a long-running interactive live terminal view (like `networkQuality` or `htop`) that runs directly inside the terminal below [`yzkr-header`](terminal-home.md) and exits cleanly on `q` or `Ctrl+C` (restoring the terminal screen cleanly).
+
+To keep `yzkr-header` calm and uncluttered (single-column v3 layout), `miru state` owns all deep live machine and agent telemetry:
+
+- **Hardware & system load:** aggregate CPU, per-core load bars, memory pressure and breakdown, live network throughput (`↓ / ↑`), and top CPU / RAM consumers.
+- **Apps & services:** active GUI apps, supervised `miru` services and routines, crash-loop/failure alerts.
+- **Unified AI sessions, threads & subagents:** every active session across `Claude Code`, `Antigravity`, and future `OpenRouter` Chat TUI providers, with live state (`working`, `needs_you`, `idle`), workspace folder, active subagent count, and elapsed time.
+
+| Command | Behavior |
+|---|---|
+| `miru state` | Launch the interactive live view below the header (`q` or `Ctrl+C` to exit). |
+| `miru state --once` | Render one snapshot and exit `0` cleanly (non-interactive friendly). |
+| `miru state --json` | Emit one machine-readable JSON snapshot (hardware, apps, services, and `agents`) and exit `0`. |
+| `miru state --filter <cpu\|services\|agents>` | Focus the live view (or `--once` / `--json` output) on a single telemetry slice (`cpu`, `services`, or `agents`). |
+
+### 5. Port and resource utilities
 
 | Command | Behavior |
 |---|---|
@@ -139,7 +158,7 @@ pty = true                  # attachable interactive/color output
 
 ## `yzkr-header` integration
 
-Whenever a supervised job changes state (starts, stops, crashes, enters crash-loop, or is acknowledged), `miru daemon` atomically writes `~/.local/state/miru/status.json` using the temp-file + `rename(2)` pattern in [conventions.md](conventions.md):
+Whenever a supervised job or tracked AI session changes state (starts, stops, crashes, enters crash-loop, needs input, spawns subagents, or is acknowledged), `miru daemon` atomically writes `~/.local/state/miru/status.json` using the temp-file + `rename(2)` pattern in [conventions.md](conventions.md). Provider adapters populate the additive `"agents"` object so `yzkr-header`'s `agents` row stays provider-agnostic:
 
 ```json
 {
@@ -171,11 +190,28 @@ Whenever a supervised job changes state (starts, stops, crashes, enters crash-lo
       "ended_at": "2026-12-07T10:18:02Z",
       "exit_code": 1
     }
-  ]
+  ],
+  "agents": {
+    "working": 1,
+    "needs_you": 0,
+    "idle": 1,
+    "subagents": 2,
+    "sessions": [
+      {
+        "id": "antigravity-dbb9c54d",
+        "provider": "Antigravity",
+        "state": "working",
+        "title": "Design docs and living roadmap",
+        "folder": "YZKR",
+        "subagents": 2,
+        "since": 1796670000
+      }
+    ]
+  }
 }
 ```
 
-`yzkr-header` watches `~/.local/state/miru/status.json` (or its parent directory) with `kqueue` `EVFILT_VNODE` and redraws immediately on change — zero polling. Statuses such as `attention` ("waiting on you") are opt-in per tool via hooks/adapters; without an adapter the status is simply `running`, `exited`, `failed`, or `crash-loop`.
+`yzkr-header` watches `~/.local/state/miru/status.json` (or its parent directory) with `kqueue` `EVFILT_VNODE` and redraws immediately on change — zero polling. Statuses such as `attention` ("waiting on you") are opt-in per tool via hooks/adapters; without an adapter a supervised job status is simply `running`, `exited`, `failed`, or `crash-loop`, while `"agents"` cleanly aggregates whichever provider adapters are installed.
 
 ## Safety rules
 
@@ -187,6 +223,6 @@ Whenever a supervised job changes state (starts, stops, crashes, enters crash-lo
 
 ## Phased build order
 
-1. **v0 — App lifecycle + process/port inspection:** `miru open`, `quit`, `kill`, `restart` (`<app>`, `--all`, `--focused`), `miru port`, `miru free`, `miru hogs`. Once v0 is verified, migrate `kaika restart` out of `kaika` and retire `restart-focused-app.sh`.
-2. **v1 — Background process supervisor:** `miru daemon` (Unix socket, PTY + `setsid` process groups, bounded ring buffer, rotating logs, graceful shutdown, crash retention), `miru run`, `ps`, `stop`, `logs`, `attach` (Ghostty tab/split + in-place fallback), `ack`/`clean`, and atomic `~/.local/state/miru/status.json` wired into `yzkr-header`.
+1. **v0 — App lifecycle, `miru state` live view & port inspection:** `miru open`, `quit`, `kill`, `restart` (`<app>`, `--all`, `--focused`), **`miru state`** (`--once`, `--json`, `--filter <cpu|services|agents>` interactive live terminal view covering CPU, per-core load, memory pressure, network throughput, top CPU/RAM hogs, running GUI apps, and initial agent/service panels), `miru port`, `miru free`, `miru hogs`. Once v0 is verified, migrate `kaika restart` out of `kaika` and retire `restart-focused-app.sh`.
+2. **v1 — Background process supervisor & unified AI session adapters:** `miru daemon` (Unix socket, PTY + `setsid` process groups, bounded ring buffer, rotating logs, graceful shutdown, crash retention), `miru run`, `ps`, `stop`, `logs`, `attach` (Ghostty tab/split + in-place fallback), `ack`/`clean`, **unified AI session/subagent adapters** (`Claude Code`, `Antigravity`, future `OpenRouter` Chat TUI), and atomic `~/.local/state/miru/status.json` (including the additive `"agents"` object) wired into `yzkr-header` and `miru state`.
 3. **v2 — Declarative services and login agent:** `~/.config/miru/services.toml`, `miru up` / `down` / profiles, restart policies with crash-loop breaker, `miru daemon install` (`local.yzkr.miru.daemon`), and optional zsh auto-side wrapper.

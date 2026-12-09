@@ -4,7 +4,7 @@ Status: **approved (ready for Task 1)** · Updated: 2026-12-07
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A native Swift/AppKit menu bar app that flips through the windows of a desktop like a deck, places them inside a wallpaper margin, and (in v2) manages macOS chrome (menu bar icon hiding, Dock/desktop suppression, monitor profiles, scratchpads, focus indicator, and emergency panic reset).
+**Goal:** A native Swift/AppKit menu bar app that flips through the windows of a desktop like a deck, places them inside a wallpaper margin, and (in v2) manages macOS chrome — including a left-side `YZKR` menu bar item next to `Help` (with automatic notch fallback), a Zen-style frosted-glass popover (Terminal Header controls, chrome/profile toggles, compact hidden-icon grid with fuzzy search & auto-reveal, and a YouTube Music Mini-Player), Dock/desktop suppression, monitor profiles, scratchpads, focus indicator, and emergency panic reset.
 
 **Architecture:** `fuda/Sources/Core` holds pure logic (no AppKit, no Accessibility) covered by unit checks. `fuda/Sources/App` holds input hooks, Accessibility window control, chrome controllers, and the AppKit UI. Stage Manager provides hiding and animation. One input thread only rewrites or swallows events; all Accessibility and window work runs on a dedicated serial queue.
 
@@ -20,7 +20,7 @@ Status: **approved (ready for Task 1)** · Updated: 2026-12-07
 - Only Accessibility permission. Stage Manager / Trackpad / macOS tiling checks remain read-only reports with links to System Settings. Opt-in v2 chrome toggles (`com.apple.dock`, `com.apple.finder`) always save existing user defaults first and restore them cleanly on disable, panic reset, or uninstall.
 - Base margins: left `58`, right `58`, top `68`, bottom `68` pt below the menu bar. Scale `0.0` to `2.0`, default `1.0`.
 - Wide ratio `1594.0 / 938.0`, compact ratio `4.0 / 3.0`. Gap between halves `12` pt. Safe minimum window floor `400 × 300` pt (clamped to display `visible` bounds). No drag-to-edge snapping.
-- Compact by default: `com.apple.Terminal`, `com.mitchellh.ghostty` (aligned with `terminal/ghostty.conf` Compact sizing), `com.apple.systempreferences`, `com.apple.finder`.
+- Compact by default: `com.apple.Terminal`, `com.mitchellh.ghostty` (aligned with `terminal/ghostty.conf` Compact sizing; `macos-titlebar-style` stays `transparent` until Task 8 ships the `YZKR` menu bar item, then switches to `hidden`), `com.apple.systempreferences`, `com.apple.finder`.
 - Window rectangles use top-left origin screen coordinates (matching Accessibility).
 - **Privacy in logs:** logs may record bundle IDs, app names, and `CGWindowID`, **never `WindowTraits.title`**.
 - **Atomic settings persistence:** `settings.json` writes go to a sibling temp file (`settings.json.tmp.<pid>`) and atomically `rename(2)` over `settings.json`.
@@ -59,15 +59,17 @@ All `Sources/App` implementations must obey these rules:
 | `fuda/Sources/Core/Geometry.swift` | Margin area, clamped `shapeFrame` with `400×300` floor, halves, edge clamp |
 | `fuda/Sources/Core/Placement.swift` | Shape placement rules & heuristics |
 | `fuda/Sources/Core/Swipe.swift` | Three-finger swipe recognizer (down = flip, optional up = reverse-flip) |
-| `fuda/Sources/Core/MenuBarModel.swift` | v2: 3-section menu bar layout, fuzzy search matcher, per-display rules |
-| `fuda/Sources/App/main.swift` | Startup, permission polling, menu bar status item, panic handler |
+| `fuda/Sources/Core/MenuBarModel.swift` | v2: 3-section menu bar layout, notch clearance math for left-side `YZKR` panel placement, fuzzy search matcher, per-display rules |
+| `fuda/Sources/App/main.swift` | Startup, permission polling, v1 menu bar status item, panic handler |
 | `fuda/Sources/App/Input.swift` | Event taps (`IsSecureEventInputEnabled`, fullscreen/lock/drag guards), shortcuts, left/bottom edge block |
 | `fuda/Sources/App/Windows.swift` | Filtered AX reads, `_AXUIElementGetWindow`, `Position→Size→Position` + `AXEnhancedUserInterface`, main-runloop `AXObserver` + `NSWorkspace` hooks |
 | `fuda/Sources/App/Controller.swift` | Serial queue, deck, placement, window actions, scratchpads, panic reset |
 | `fuda/Sources/App/SettingsWindow.swift` | Native AppKit multi-tab settings window |
 | `fuda/Sources/App/SystemChecks.swift` | Read-only macOS setting checks, `SMAppService.mainApp` |
 | `fuda/Sources/App/Trackpad.swift` | `MultitouchSupport` off-thread bridge, active-touch filter, wake + Bluetooth hotplug |
-| `fuda/Sources/App/MenuBarManager.swift` | v2: Menu bar 3-section hiding, notch-safe floating bar, fuzzy search popover, auto-reveal, resilient fallback |
+| `fuda/Sources/App/MenuBarManager.swift` | v2: Left-side `YZKR` `NSPanel` (`level = .popUpMenu`, `AXMenuBar` `Help` tracking + notch fallback to right-side `NSStatusItem`), 3-section hiding, smart auto-reveal, resilient fallback |
+| `fuda/Sources/App/YzkrPopover.swift` | v2: Zen-style frosted-glass dropdown popover (Terminal Header `2/8/15/Toggle` strip, Pause/Settings, chrome/profile toggles, compact hidden-icon grid + fuzzy search, YT Music Mini-Player) |
+| `fuda/Sources/App/MediaBridge.swift` | v2: Swappable Now Playing adapter (`mediaremote-adapter` bridge or lightweight Zen media helper) for macOS 15.4+/27 MediaRemote restrictions + click-to-open `https://music.youtube.com` in Little Zen |
 | `fuda/Sources/App/ChromeManager.swift` | v2: Reversible Dock & Desktop icon suppression with saved-default rollback |
 | `fuda/Sources/App/FocusOverlay.swift` | v2: Optional ultra-thin active-window border / background dimming |
 | `fuda/Tests/main.swift` | Core checks using `check(_ name: String, _ ok: Bool)`; exits 1 on any failure |
@@ -253,15 +255,20 @@ check("not a half", halfFrame(.swap, area: A, gap: 12) == nil)
 
 Built incrementally on top of a working v1. Each task ships independently behind opt-in settings.
 
-### Task 8: Menu bar icon hiding ("Ice, but better")
+### Task 8: `YZKR` menu bar item, Zen-style frosted-glass popover, hidden-icon grid & YT Music Mini-Player
 
-**Files:** Create `Sources/Core/MenuBarModel.swift`, `Sources/App/MenuBarManager.swift`. Modify `Settings.swift`, `SettingsWindow.swift`, `Input.swift`, `Tests/main.swift`.
+**Files:** Create `Sources/Core/MenuBarModel.swift`, `Sources/App/MenuBarManager.swift`, `Sources/App/YzkrPopover.swift`, `Sources/App/MediaBridge.swift`. Modify `Settings.swift`, `SettingsWindow.swift`, `Input.swift`, `Tests/main.swift`, and (once verified) `terminal/ghostty.conf`.
 
-- [ ] **Step 1 (Core):** Unit-tested 3-section partition model (`alwaysVisible`, `hidden`, `alwaysHidden`), per-display visibility policy (e.g. collapsed on notched built-in display, expanded on external monitors), and subsequence/fuzzy matcher for menu bar item search.
-- [ ] **Step 2 (Hiding + resilient fallback):** Implement menu bar item enumeration and section separation using Accessibility / `NSStatusItem` spacers (reusing `fuda`'s existing Accessibility permission). Wrap OS-version-sensitive behavior in a health check: if `MenuBarAgent` / `ControlCenter` layout fails verification, restore all icons to visible automatically, disable hiding, and show a clear diagnostic in Settings.
-- [ ] **Step 3 (Notch-safe floating bar & auto-reveal):** Show hidden items in a borderless AppKit floating panel below the menu bar on hover, scroll over menu bar, or hotkey — completely avoiding the MacBook notch. Detect icon badge/title/image changes for smart auto-reveal of alerting items.
-- [ ] **Step 4 (Keyboard fuzzy search & trigger):** Global hotkey opens a compact AppKit search bar listing hidden (and visible) menu bar items; typing filters live, Return triggers `kAXPressAction` on the matched item without unfolding the menu bar.
-- [ ] **Step 5:** Commit `fuda: menu bar manager`.
+- [ ] **Step 1 (Core):** Unit-tested 3-section partition model (`alwaysVisible`, `hidden`, `alwaysHidden`), notch clearance placement calculator (`Help` menu right edge vs. display notch bounds → `.leftNextToHelp(CGPoint)` or `.rightStatusItemFallback`), per-display visibility policy, and subsequence/fuzzy matcher for menu bar item search.
+- [ ] **Step 2 (`YZKR` left-side menu bar item + notch fallback):** Render `YZKR` immediately to the right of the frontmost app's `Help` menu via a borderless, non-activating AppKit `NSPanel` at `level = .popUpMenu` overriding `constrainFrameRect(_:to:)`, dynamically positioned from `AXMenuBar` (`Help` item's `AXPosition` + `AXSize`) on frontmost app activation and menu changes — zero Ghostty forking, zero SIP disable, no SketchyBar. Automatically fall back to a standard right-side `NSStatusItem` whenever the frontmost app's menus extend close to the MacBook notch.
+- [ ] **Step 3 (3-section hiding + smart auto-reveal + resilient fallback):** Implement menu bar item enumeration and hiding using Accessibility / `NSStatusItem` spacers (reusing `fuda`'s existing Accessibility permission). Wrap OS-version-sensitive behavior in a health check: if `MenuBarAgent` / `ControlCenter` layout fails verification, restore all icons to visible automatically, disable hiding, and show a clear diagnostic in Settings. Detect icon badge/title/image changes for smart auto-reveal of alerting items.
+- [ ] **Step 4 (Zen-style frosted-glass dropdown popover):** Build `YzkrPopover.swift` (`NSVisualEffectView` frosted glass) anchored below the `YZKR` trigger with:
+  - Top quick-action strip: **Terminal Header size controls** (`Strip 2 · ⌥⌘1`, `Default 8 · ⌥⌘2`, `Expanded 15 · ⌥⌘3`, `Toggle · ⌥⌘H`), **Pause `fuda`**, and **Settings…**.
+  - Clean toggle rows: **Dock suppression**, **Desktop clutter**, and **active monitor profile**.
+  - **Compact hidden-icon grid:** wraps all hidden macOS menu bar icons neatly inside the popover, plus a keyboard fuzzy search field (global hotkey focuses search directly; typing filters live, Return triggers `kAXPressAction`).
+- [ ] **Step 5 (YouTube Music Mini-Player + `MediaBridge`):** Add the bottom Mini-Player card to `YzkrPopover` with blurred/dimmed album cover art background, track/artist labels, prev / play-pause / next controls, interactive progress bar, and click-to-open `https://music.youtube.com` in **Little Zen** (Zen's compact popup / Glance window). Isolate playback metadata/controls behind `MediaBridge` to account for macOS 15.4+/27 MediaRemote/Now Playing entitlement restrictions (supporting `mediaremote-adapter` or a lightweight Zen media helper, with a clean launcher fallback).
+- [ ] **Step 6 (Ghostty titlebar flip):** Once `YZKR` menu bar placement and popover controls are verified across Ghostty and other apps, switch `terminal/ghostty.conf` from `macos-titlebar-style = transparent` to `macos-titlebar-style = hidden`.
+- [ ] **Step 7:** Commit `fuda: YZKR menu bar popover, hidden icons and YT Music mini-player`.
 
 ### Task 9: Dock and desktop clutter suppression
 

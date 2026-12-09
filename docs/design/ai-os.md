@@ -18,7 +18,7 @@ Judge every piece by one question: does it help get real work done, or is it a d
    - **Obsidian vault** (Google Drive synced folder): notes, AI logs, school and work files. No live `.git` directories inside it.
    - **GitHub:** projects and code. Code never goes in the synced folder.
 4. **Tools.** MCP servers and CLIs (`kaika` installs them, `miru` supervises local background services and MCPs, `np` guards credentials).
-5. **Surfaces and planes.** Terminal-first for daily action, Obsidian for reading/writing/graph, optional web views only where official APIs shine (see below).
+5. **Two clean surfaces (split by medium, not by vendor).** A keyboard-first **Terminal Home Base** and a calm **Unified Visual GUI**, both framed by [`fuda`](fuda.md) and backed by the exact same single-purpose CLIs, Context Backend, and SDKs (see below).
 
 ## Context backend (first build)
 
@@ -29,34 +29,55 @@ Judge every piece by one question: does it help get real work done, or is it a d
 - **Runs as:** a small local daemon (supervised by [`miru`](miru.md)), no cloud service. Cloud sessions cannot reach it and get context from repo files only.
 
 Decisions settled:
-- First sessions targeted: local Claude Code and Gemini/Antigravity.
+- First sessions targeted: local Claude Code and Gemini/Antigravity (plus personal OpenRouter ZDR chats once the Chat TUI ships).
 - Write-back: one immutable session file per session in `Inbox/sessions/`, filed by Kura.
 - Deployment: local daemon only.
 
-## Surfaces: terminal-first, Obsidian for knowledge, web optional
+## Two clean surfaces (split by medium, not by vendor)
 
-YZKR deliberately separates **action surfaces** from **reading/visual surfaces** so every capability remains composable:
+Following the SoC, SRP, and DRY principles in [conventions.md](conventions.md), YZKR avoids cramming everything into fragile Obsidian plugins or ad-hoc web front ends. Instead, every workflow lives on one of **two medium-based surfaces**, while all business logic stays in single-purpose CLIs, the local Context Backend, and official SDKs:
 
-- **Terminal-first (primary daily action surface):** [`terminal-home.md`](terminal-home.md), `kaika`, `miru`, `kura`, and the future CLIs in [`../TOMAKE.md`](../TOMAKE.md) handle installs, processes, notes ingestion, media, VPN, and quick lookups directly from Ghostty. Every tool exposes a clean CLI (`--json`, standard exit codes) so both the owner and AI agents drive the exact same commands.
-- **Obsidian planes (knowledge, graph and visual workspace):**
-  | Plane | Surface | Notes |
-  | :-- | :-- | :-- |
-  | 1 Editor and file browsing | **Obsidian** with thin plugins | Reading, long-form notes, and vault browsing. Code editing stays in an IDE or Claude Code. |
-  | 2 Graph | Obsidian graph view | Mostly free; powered by Kura's one-way links and Obsidian Backlinks. |
-  | 3 Control panel | Later (TUI or Obsidian pane) | Health of the daemon, keys, circuit breaker, budget, and `miru` services. |
-  | 4 Terminal and chat | Ghostty (`terminal-home.md`) + optional Obsidian panes | Standalone Ghostty is primary; Obsidian web/terminal panes and Canvas cards are optional views when working visually inside the vault. |
-- **Web front ends (optional, secondary):** personal-domain subdomains (`<domain>`) are built only when a dedicated visual UI over official APIs beats a terminal or native client — never as a replacement for local CLIs.
+### 1. Terminal Home Base (keyboard-first, invariant layout)
 
-**Plugins stay thin.** They are UI only. Logic lives in the CLIs and the shared context backend, so nothing is locked into Obsidian or a browser and the same logic drives terminal TUIs and agents. Plugins call the CLIs and never hold keys or models themselves.
+Everything text-, code-, CLI-, and chat-driven runs inside Ghostty with zero layout shifts:
+
+- **Home Base Dashboard (`terminal/`):** Ghostty + `yzkr-lines` + fixed-coordinate [`yzkr-header`](terminal-home.md) showing live workspace state (`cwd`, git, folder counts), full `kaika` inventory (`apps`/`tools`/`addons`/updates/adopt/new), file clutter (`Downloads`/`Desktop`/disk), system (`vpn`/`np`/power), running apps/procs/services (`miru`), hardware sparklines, and active agent sessions (`claude`).
+- **Core single-purpose CLIs:** [`kaika`](kaika.md) (packages, apps, extensions, adoption, recipes), [`miru`](miru.md) (running apps, background processes, services, routines, ports), `np` (passwords, secrets, and `key_command` provider), [`kura`](kura.md) (personal library, archival, vault memory), and **`yazi` + macOS Quick Look** for immediate keyboard-first Finder replacement (see [../TOMAKE.md](../TOMAKE.md)).
+- **Modal Text & Code Editor *(planned, not started)*:** Custom Neovim-based distribution carrying the owner's own modal shorthands and workflows (never a raw C fork of Vim) covering Markdown, code, configs, and scripts.
+- **Unified Chat & Agent TUI *(planned, not started — OpenCode-style)*:**
+  - Wraps **Claude Code CLI** and **Antigravity CLI/SDK** via structured JSON streaming and official SDKs (never fragile PTY scraping) for heavy coding and agent work.
+  - Wraps **OpenRouter SDK** (and Antigravity SDK) for everyday and personal chat sessions (shows, life, quick Q&A).
+  - Uses Tier 1 deciders for cheap smart routing, with one **strict privacy routing rule:** all personal life and vault chats **must** route through **OpenRouter with Zero Data Retention (ZDR)** pinned (`data_collection: "deny"`, ZDR-verified providers only) — **never** Google AI Studio's free tier, which may train on prompts (see [ai-os-models.md](ai-os-models.md)).
+  - Atomically writes session summaries into Kura (`Inbox/sessions/YYYY-MM-DD-HHMMSS-<id>.md`).
+
+### 2. Unified Visual GUI *(planned, not started)*
+
+One calm visual design language, one shortcut map, and one shared toolbar across every visual file type so switching between documents, spreadsheets, slides, media, and code never triggers the jarring context switch of Word / Excel / PowerPoint / Google Workspace. Built as **one thin rendering shell** backed by the exact same CLIs, Context Backend, and SDKs — zero duplicated business logic:
+
+| Mode / File Type | Purpose & UX | Format / Backing |
+| :-- | :-- | :-- |
+| **Documents (`.docx` + `.pdf`)** | `.docx` lives natively alongside `.pdf` (no lossy Markdown round-trips). Clean, ribbon-free page view with natural line-by-line editing (`Enter` for new line, calm styling) for `.docx` and crisp viewing/annotation for `.pdf`. | Native `.docx` & `.pdf` |
+| **Tables (`.xlsx` / Markdown×Excel hybrid)** | Auto-growing, readable cells like Markdown tables combined with real Excel power (formulas, multiline cells, structured sheets). | `.xlsx`-compatible |
+| **Presentations & visual media** | Calm viewer/annotator plus live Markdown/Typst slide authoring (avoiding a multi-year WYSIWYG PowerPoint reimplementation). | Markdown / Typst + media |
+| **Calm Agent-First IDE mode** | IntelliJ-class code intelligence (LSP, diff, tests) + Claude Code / Antigravity Desktop's simple agent flow + Obsidian's calm layout. | Backed directly by the same CLIs & SDKs |
+
+- **Window & Chrome Layer ([`fuda`](fuda.md)):** Frames both Ghostty (Terminal Home Base) and the Unified Visual GUI cleanly inside the wallpaper margin, hides menu-bar clutter, and suppresses the Dock.
+
+### Role of Kura & Obsidian (zero lock-in)
+
+- **[`Kura`](kura.md)'s vault** stays plain Markdown + `_img/` assets + locked YAML frontmatter inside Google Drive.
+- **Obsidian** serves as the day-one visual reader, writer, and graph view over that vault. Any Obsidian plugins stay strictly thin (UI only — calling CLIs, never holding keys or models).
+- Because files are plain Markdown and all logic lives in CLIs and the Context Backend, the future **Unified Visual GUI** opens the exact same vault seamlessly with zero migration and zero lock-in.
+- **Optional web front ends** (`<domain>`) remain strictly secondary, used only when a dedicated visual UI over official APIs beats a local native or terminal client — never as a replacement for local CLIs.
 
 ## Agents
 
 Two agents, each with one job:
 
 - **Librarian ([Kura](kura.md)):** files, links and archives, never rewrites.
-- **Shuzen (修繕, the Upkeeper):** keeps the system itself healthy. Plugin and Obsidian updates, broken panes, key and budget checks, daemon health, stale `HANDOFF.md` or `TODO.md`.
+- **Shuzen (修繕, the Upkeeper):** keeps the ecosystem healthy across tools, configs, keys and budget checks, daemon health (`miru`), and stale `HANDOFF.md` or `TODO.md`.
   - Rules: the model reads and chooses, code acts; snapshot before any change; run a smoke test after; report what changed; ask before anything it cannot undo.
-  - Why it exists: custom plugins and terminal panes are fragile (Obsidian and plugin updates break them), and fixing them by hand would eat the time the system is meant to save.
+  - Why it exists: maintaining configs, hooks, daemons, and thin UI integrations by hand eats the time the system is meant to save.
 
 ## Domain, mail and web front ends
 
@@ -77,15 +98,20 @@ Decided 2026-12-01. The owner gets a personal domain (written `<domain>` here; n
 - Docs live in the code, plus `README.md`, `HANDOFF.md` and `TODO.md` per project. Big designs stay in `docs/design/`.
 - Append-only logs, snapshots for history, nothing silently rewritten.
 
-## How kaika, miru and Kura fit in
+## How kaika, fuda, miru and Kura fit in
 
-- **[`kaika`](kaika.md):** inherits the unified key lookup order; keeps its own free Gemini key path (Public privacy tier) for package resolution; serves as the installer Shuzen calls to install tools and plugins.
-- **[`miru`](miru.md):** supervises the local Context Backend daemon and MCP servers, reporting live health to `yzkr-header`.
-- **[`Kura`](kura.md):** built as a standalone CLI usable by anyone outside YZKR, yet inside this AI OS it **is** the Librarian and the sole memory/vault source of truth. Its vault is the Obsidian vault, its locked YAML frontmatter schema is the contract the Context Backend reads, and its judgment model plugs into the swappable decider interface in [ai-os-models.md](ai-os-models.md) under the **Personal vault** ZDR privacy tier.
+- **[`kaika`](kaika.md):** inherits the unified key lookup order; keeps its own free Gemini key path (Public privacy tier) for package resolution; serves as the installer Shuzen calls to install tools and extensions.
+- **[`fuda`](fuda.md):** frames both Ghostty (Terminal Home Base) and the Unified Visual GUI cleanly inside the wallpaper margin and keeps macOS chrome quiet.
+- **[`miru`](miru.md):** supervises the local Context Backend daemon, MCP servers, and background routines, reporting live health to `yzkr-header`.
+- **[`Kura`](kura.md):** built as a standalone CLI usable by anyone outside YZKR, yet inside this AI OS it **is** the Librarian and the sole memory/vault source of truth. Its vault is plain Markdown + assets readable by Obsidian today and the future Unified Visual GUI tomorrow, its locked YAML frontmatter schema is the contract the Context Backend reads, and its judgment model plugs into the swappable decider interface in [ai-os-models.md](ai-os-models.md) under the **Personal vault** ZDR privacy tier.
 
 ## Build order
 
-1. Context backend: read Kura vault (via locked frontmatter schema) and repo files, serve bundle over MCP and CLI, write immutable session files to `Inbox/sessions/`.
-2. Thin UI: CLI/TUI bundle preview + optional Obsidian plugin (search, bundle preview).
-3. Shuzen (Upkeeper), starting with read-only health, budget, and `HANDOFF.md` staleness checks.
-4. Control panel and Canvas cards (if still warranted after daily terminal + Obsidian use).
+Ship one milestone cleanly before starting the next — never build five surfaces in parallel:
+
+1. **Polish live tools:** [`kaika`](kaika.md) and [`terminal/`](terminal-home.md) (plus immediate `yazi` + macOS Quick Look Finder replacement).
+2. **[`fuda`](fuda.md):** Window deck, wallpaper margins, menu bar hiding, and Dock/desktop chrome.
+3. **[`miru`](miru.md):** Running app lifecycle (absorbing `kaika restart`), background process supervisor, declarative services, and ports.
+4. **[`kura`](kura.md) & Context Backend:** Vault schema + Librarian v1, local MCP/CLI context daemon (supervised by `miru`), immutable `Inbox/sessions/` write-back, and read-only Shuzen health/budget checks.
+5. **Terminal Chat/Agent TUI & Modal Editor:** OpenCode-style Chat & Agent TUI (Claude Code CLI, Antigravity CLI/SDK, OpenRouter ZDR personal chat) and Neovim-based modal text/code editor.
+6. **Unified Visual GUI:** Single calm visual shell for `.docx`/`.pdf`, Markdown×Excel tables, presentations/media, and calm agent-first IDE mode — built on top of the proven CLIs and Context Backend.

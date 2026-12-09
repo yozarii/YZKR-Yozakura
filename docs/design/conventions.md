@@ -2,7 +2,30 @@
 
 Status: **active** · Updated: 2026-12-07
 
-Shared rules and interfaces that YZKR tools follow so independent small projects fit together without tight coupling. Individual tool docs inherit these conventions unless they note an exception.
+Shared rules and interfaces that YZKR tools follow so independent small projects fit together as one cohesive ecosystem without tight coupling. Individual tool docs inherit these conventions unless they note an exception.
+
+## Core design principles (SoC · SRP · DRY)
+
+Every YZKR tool, daemon, and UI surface is designed around three engineering rules:
+
+- **Separation of Concerns (SoC):** Business logic, data pipelines, and machine mutations live strictly in single-purpose CLIs and local daemons. Visual views ([`yzkr-header`](terminal-home.md), Obsidian today, and the planned Chat/Agent TUI and Unified Visual GUI in [ai-os.md](ai-os.md)) stay **thin presentation layers** that invoke those CLIs/SDKs and read atomic status files — never duplicating domain logic, embedding API keys, or scraping fragile PTYs. The ecosystem splits by **medium** (Terminal Home Base vs. Unified Visual GUI), never by vendor.
+- **Single Responsibility Principle (SRP):** Each tool owns one clear domain and never bleeds into a neighbor's boundary.
+- **Don't Repeat Yourself (DRY):** Shared *contracts* — atomic JSON status IPC, CLI flags and exit codes, secret lookup order, path/ID layout, and the calm visual design language — are defined once here and reused everywhere, while tools remain **decoupled** (no tight runtime coupling, no mega-monolith).
+
+### Ownership matrix
+
+| Tool / Surface | Owns (single responsibility) | Spec / Tracker |
+|---|---|---|
+| **`kaika`** | Installing, upgrading, adopting, holding, and removing software, apps, extensions, and recipes (`kaika restart` stays until `miru` v0 ships) | [kaika.md](kaika.md) |
+| **`fuda`** | Window deck, wallpaper margins, `YZKR` menu bar item & Zen-style popover (hidden-icon grid, header controls, YT Music mini-player), Dock & desktop chrome (framing both Ghostty and the Visual GUI) | [fuda.md](fuda.md) |
+| **`miru`** | Running GUI apps (`open`/`quit`/`restart`/`kill`), background processes, declarative services, routines, logs, ports, deep live machine telemetry (`miru state`), and unified AI session/subagent monitoring | [miru.md](miru.md) |
+| **`np`** | Passwords, secrets, and `key_command` provider for all tools (status-only outward; never leaks vault items) | [../TOMAKE.md](../TOMAKE.md) |
+| **`kura`** | Personal library, archival, and vault memory source of truth (plain Markdown + assets, never rewrites content) | [kura.md](kura.md) |
+| **`terminal/`** | Ghostty synthwave shell (`yzkr-lines` line counter & zero-leak keybind interceptor) and v3 calm single-column Home Base Dashboard (`yzkr-header`, `8 / 15 / 2` rows) | [terminal-home.md](terminal-home.md) |
+| **File navigation** | Keyboard-first Finder replacement (`yazi`) + macOS Quick Look previews | [../TOMAKE.md](../TOMAKE.md) |
+| **AI OS backend** | Local Context Backend (MCP + CLI), immutable `Inbox/sessions/` write-back, tiered ZDR model routing & spend guardrails | [ai-os.md](ai-os.md) · [ai-os-models.md](ai-os-models.md) |
+| **Terminal editors & chat** *(planned)* | Neovim-based modal text/code editor; OpenCode-style Chat & Agent TUI (Claude Code, Antigravity, OpenRouter ZDR) | [ai-os.md](ai-os.md) · [../TOMAKE.md](../TOMAKE.md) |
+| **Unified Visual GUI** *(planned)* | One calm visual shell for `.docx`/`.pdf`, Markdown×Excel tables, slides/media, and calm agent-first IDE workflows | [ai-os.md](ai-os.md) · [../TOMAKE.md](../TOMAKE.md) |
 
 ## 1. Atomic JSON status IPC
 
@@ -16,7 +39,8 @@ Tools that expose live state to other tools (such as [`yzkr-header`](terminal-ho
 - **Event-driven watching:** readers watch the file or parent directory with `kqueue` (`EVFILT_VNODE`) instead of polling, falling back gracefully if the file does not exist yet or is momentarily replaced.
 - **Current producers:**
   - `kaika`: `~/.kaika/status.json` (kept current by `kaika schedule on`; note legacy `checked_at` epoch field stays for backward compatibility alongside additive fields).
-  - `miru` (planned): `~/.local/state/miru/status.json`.
+  - `terminal/` (`yzkr-header` v3): per-shell atomic files in `~/Library/Caches/yzkr-terminal/` — `ws-<pid>.json` (live workspace snapshot: `cwd`, git branch/dirty/ahead-behind, folder counts, written by zsh hooks) and `mode-<pid>` (header height mode `strip` / `default` / `expanded` / `toggle`, written by `yzkr-lines`, the `header` shell helper, or `fuda`'s `YZKR` popover), both watched via `kqueue` `EVFILT_VNODE`.
+  - `miru` (planned): `~/.local/state/miru/status.json` — supervised services/jobs plus the additive `"agents"` object aggregating active AI sessions, threads, and subagents across providers (`Claude Code`, `Antigravity`, future `OpenRouter` Chat TUI) for `yzkr-header` and `miru state`.
 
 ## 2. CLI flags, output and exit codes
 
@@ -94,4 +118,4 @@ Rust is the default language for YZKR CLIs and daemons (`kaika`, `terminal/lines
 - **Quality gate:** `cargo fmt --check`, `cargo clippy --all-targets` with zero warnings, and `cargo test` green before merge.
 - **Hermetic tests:** default `cargo test` runs against temporary directories and stub runners — never touching the real `$HOME`, `/Applications`, live network, focus, passwords, or hosted models. Real-world integration tests are marked `#[ignore]`.
 - **Distribution:** standalone tools keep a Homebrew formula and release checklist under `<tool>/packaging/` when ready to ship outside the repo.
-- **Clean boundaries:** each tool owns one domain — e.g. [`kaika`](kaika.md) installs and updates software, [`fuda`](fuda.md) owns windows and macOS chrome, [`miru`](miru.md) owns running apps, background processes and services, and [`kura`](kura.md) owns personal notes and archives.
+- **Clean boundaries:** every tool follows the [Ownership matrix](#ownership-matrix) above — never duplicating another tool's domain or coupling runtimes directly.

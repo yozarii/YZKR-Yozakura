@@ -24,7 +24,20 @@ Rule for all four: **the model reads and chooses; `kaika`'s own code acts.** A m
 ## Shipped capabilities (macOS)
 
 - **Core commands:** `install`, `uninstall` (`--zap`), `upgrade` (`--all`), `update`, `list` (`<group>` / `--all`), `search`, `info`, `outdated` (`--notify`), `status`, `setup`, `doctor` (`--fix`), `cleanup`, `schedule` (`on` / `off` / `status`), `config`, `completions`.
-- **Adoption & inventory:** discovers software installed outside `kaika` (apps including subfolders, `brew`, `npm`, `uv`, `mas`, `pip`, `cargo`, editors, local bins, browser add-ons, Sine mods). `kaika adopt <name> | --all` brings items under management; `kaika unadopt <name>` releases them without uninstalling; `kaika export` exports the managed inventory; `kaika recipe` inspects and manages curated/learned recipes.
+- **Upgraded adoption & inventory (`kaika adopt`):** discovers software installed outside `kaika` across apps (including subfolders and `extra_app_dirs`), `brew`, `npm`, `uv`, `mas`, `pip`, `cargo`, editors, local/symlinked CLI tools in `bin` directories (`extra_bin_dirs`), browser extensions, and Sine mods. `kaika adopt <name> | --all` brings items under management without mutating installed binaries or Homebrew state — detecting Electron updaters (`app-update.yml`), Sparkle feeds (`SUFeedURL`), `.pkg` and alias cask matches (mapping alternate app names/bundles to their canonical cask), symlinked CLI tools, and browser extensions. `kaika unadopt <name>` releases them without uninstalling; `kaika export` exports the managed inventory; `kaika recipe` inspects and manages curated/learned recipes.
+- **Self-documenting configuration (`kaika config`):** manages `~/.kaika/kaika.toml` with built-in descriptions and defaults (`kaika config` / `list`, `get`, `set`, `unset`, `reset`, `path`, `edit`):
+  - `order` — backend preference order (`brew,cask,uv,npm,mas,direct`)
+  - `models` — enable/disable Gemini model calls (`on` / `off`)
+  - `group_with_ai` — enable/disable AI grouping in `kaika list` (`on` / `off`)
+  - `key_command` — shell command printing the Gemini API key on stdout (e.g. via `np`)
+  - `key_store` — local secret storage (`keychain` / `none`)
+  - `adopt` — auto-adopt outside software (`on` / `off`)
+  - `default_browser` — default browser target for extension installs
+  - `default_editor` — default editor target for extension installs
+  - `zap_by_default` — default `--zap` cleanup behavior on uninstall (`on` / `off`)
+  - `offline_check` — pre-flight offline check before network calls (`on` / `off`)
+  - `extra_app_dirs` — additional directories scanned for `.app` bundles
+  - `extra_bin_dirs` — additional directories scanned for local/symlinked CLI tools
 - **Holds (`~/.kaika/rules.toml`):** `hide`/`unhide` (omit from `list`/`status`/notifications), `pin`/`unpin` (freeze version, syncing Homebrew pins), `block`/`unblock` (refuse install/upgrade and flag if present).
 - **Source-accurate update checks:** checks App Store receipts, embedded Sparkle (`SUFeedURL`) / `electron-updater` (`app-update.yml`) feeds, Homebrew casks (including self-updating casks), vendor GitHub releases, `mas`, and `rustup check`. Preserves mod-loader additions (e.g. Sine inside Zen) across upgrades.
 - **Fast status & IPC (`~/.kaika/status.json`):** `kaika schedule on` runs a daily update check and a `launchd` watcher (`io.kaika.watch`) that keeps `list`, `status`, and `outdated` cached and atomically writes `~/.kaika/status.json` (read via `kqueue` by [`yzkr-header`](terminal-home.md)). Passing `--fresh` bypasses the cache and re-queries live state.
@@ -48,7 +61,7 @@ Goal: zero browser policy (`Managed by your organization`) by default, and the m
 Order of use: **deterministic resolution first → Gemini key → ask the user.**
 
 - **Decision calls:** `gemini-decision-1` (typed closed choice with calibrated probabilities, no free text) answers first; unsure answers fall back to `gemini-3.8-flash` constrained strictly to option keys. Untrusted web text passes through `quarantine` before reaching any model.
-- **`kaika list` grouping:** when a Gemini key is configured, `kaika list` sends **`source:name` pairs of your installed software** to `gemini-3.8-flash` in the background to assign display groups (cached per item in `~/.kaika/groups.toml`). Browser and editor extensions are never sent.
+- **`kaika list` grouping:** when a Gemini key is configured and `group_with_ai` is enabled, `kaika list` sends **`source:name` pairs of your installed software** to `gemini-3.8-flash` in the background to assign display groups (cached per item in `~/.kaika/groups.toml`). Browser and editor extensions are never sent. Setting `kaika config set group_with_ai off` disables list grouping while keeping model-assisted install resolution available.
 - **Privacy disclosure:** Google's free Gemini API tier may be used by Google to improve its products (falling under the **Public** privacy tier in [ai-os-models.md](ai-os-models.md)). `kaika setup` discloses this upfront: candidate package/page texts, installed `source:name` pairs for `list` grouping, and (when input 4 ships) public README/page text are sent to Google. Setting `KAIKA_MODELS=off` (or `kaika config set models off`, or omitting a key) keeps everything 100% local — `list` falls back to grouping by source and ambiguous installs ask you directly.
 
 ## Architecture and safety tiers

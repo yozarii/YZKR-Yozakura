@@ -75,7 +75,7 @@ Every request is tagged with a privacy tier enforced in code before any network 
 | Tier | What it covers | Allowed routing |
 | :-- | :-- | :-- |
 | **Public** | Public package names, open-web candidate titles/URLs, public repo metadata | Free tiers OK (e.g. `kaika`'s free Gemini key, OpenRouter free promotions) |
-| **Personal vault** | Obsidian notes, Kura packages, session logs, private project context | **Zero Data Retention (ZDR) mandatory** (`data_collection: "deny"`, ZDR-verified providers only; never routed to free training tiers) |
+| **Personal vault** | Obsidian notes, Kura packages, personal life & everyday chats, session logs, private project context | **Zero Data Retention (ZDR) mandatory** (`data_collection: "deny"`, ZDR-verified OpenRouter providers only; **never** routed to Google AI Studio free tier or other free training tiers) |
 | **Secrets** | API keys, passwords, `np` vault items, private keys, personal admin/ID documents | **Local-only — never sent to any cloud model.** Deterministic secret scanner blocks requests containing secret patterns before egress |
 
 ### Local spend and request circuit breaker
