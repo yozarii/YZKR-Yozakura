@@ -128,6 +128,8 @@ pub enum Cmd {
         #[arg(required = true)]
         names: Vec<String>,
     },
+    /// Give an app installed from a vendor download another name
+    Rename { old: String, new: String },
     /// Reinstall managed packages via their backend or direct source
     Reinstall {
         #[arg(required = true)]

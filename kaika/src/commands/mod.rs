@@ -40,6 +40,7 @@ mod outdated;
 mod query;
 mod recipes;
 mod refresh;
+mod rename;
 mod restart;
 pub use restart::Running;
 mod rows;
@@ -191,7 +192,7 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
         | Cmd::Reinstall { act, .. }
         | Cmd::Sync { act, .. } => (!act.dry_run, !act.dry_run, !act.dry_run, false),
         Cmd::Adopt { act, .. } => (false, false, !act.dry_run, false),
-        Cmd::Unadopt { .. } => (false, false, true, false),
+        Cmd::Unadopt { .. } | Cmd::Rename { .. } => (false, false, true, false),
         Cmd::Install { act, .. } | Cmd::Setup { act } => (false, false, !act.dry_run, false),
         Cmd::List { .. } | Cmd::Status { .. } | Cmd::Outdated { .. } => {
             (!from_saved, false, false, false)
@@ -260,6 +261,7 @@ fn run(
         Cmd::Restart { names, all, act } => restart::restart(ctx, &names, all, act),
         Cmd::Adopt { names, all, act } => adopt::command(ctx, &names, all, act),
         Cmd::Unadopt { names } => adopt::unadopt(ctx, &names),
+        Cmd::Rename { old, new } => rename::rename(ctx, &old, &new),
         Cmd::Update => upgrade::update(ctx),
         Cmd::Hide { names } => holds::add(ctx, Hold::Hide, &names),
         Cmd::Unhide { names } => holds::remove(ctx, Hold::Hide, &names),

@@ -95,6 +95,17 @@ pub struct Assigned {
     pub pending: usize,
 }
 
+/// Move the remembered group of `source:old` to `source:new`.
+pub fn rename(dirs: &Dirs, source: &str, old: &str, new: &str) {
+    let mut known = load(dirs);
+    if let Some(g) = known.remove(&format!("{source}:{old}")) {
+        known.insert(format!("{source}:{new}"), g);
+        if let Ok(t) = toml::to_string(&known) {
+            let _ = write_atomic(&dirs.root.join("groups.toml"), t.as_bytes());
+        }
+    }
+}
+
 /// The group of each `(source, name)`, from what is remembered; never waits for a slow decider.
 pub fn assign(dirs: &Dirs, decider: Option<&dyn Decider>, items: &[(String, String)]) -> Assigned {
     let mut known = load(dirs);
