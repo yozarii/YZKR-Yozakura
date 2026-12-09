@@ -76,7 +76,7 @@ private func zOrder() -> [CGWindowID] {
 /// Standard windows of the current desktop, front to back. Windows of hidden apps are excluded.
 func currentWindows() -> [Window] {
     let apps = NSWorkspace.shared.runningApplications.filter {
-        $0.activationPolicy == .regular && !$0.isHidden && !$0.isTerminated
+        ($0.activationPolicy == .regular || $0.processIdentifier == getpid()) && !$0.isHidden && !$0.isTerminated
     }
     let all = apps.flatMap { windows(of: $0) }
     let z = zOrder()
@@ -189,7 +189,8 @@ final class AppWatcher {
 
     private func attach(_ app: NSRunningApplication) {
         let pid = app.processIdentifier
-        guard app.activationPolicy == .regular, observers[pid] == nil, pid != getpid() else { return }
+        // fuda's own Settings window is a card too, so our own process is watched like any app.
+        guard app.activationPolicy == .regular || pid == getpid(), observers[pid] == nil else { return }
         var obs: AXObserver?
         let cb: AXObserverCallback = { _, element, note, refcon in
             guard let refcon = refcon else { return }
