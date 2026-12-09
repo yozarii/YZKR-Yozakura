@@ -17,5 +17,12 @@ app=/Applications/Ghostty.app
 [ -d "$app" ] || { echo "yzkr-home: Ghostty is missing. Run: kaika install cask:ghostty" >&2; exit 127; }
 [ -x "$root/lines/target/release/yzkr-lines" ] && [ -x "$root/lines/target/release/yzkr-header" ] || {
   echo "yzkr-home: programs not built yet. Run: cargo build --release --manifest-path $root/lines/Cargo.toml" >&2; exit 127; }
+# If Ghostty is already running with scripting enabled, open a new window in that
+# instance so AppleScript can attach the header split (macOS Apple Events only
+# route to the first running Ghostty process).
+if osascript -l JavaScript "$root/ghostty.js" newwindow "direct:$root/session.zsh" >/dev/null 2>&1; then
+  echo "yzkr-home: opened in running Ghostty (quit Ghostty with ⌘Q first to also reload ghostty.conf)" >&2
+  exit 0
+fi
 exec open -na "$app" --args --config-default-files=false \
   --config-file="$root/ghostty.conf" --command="direct:$root/session.zsh"

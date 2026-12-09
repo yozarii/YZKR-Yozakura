@@ -1,40 +1,69 @@
-//! The pinned header, a Ghostty split above the shell: a live view of the Mac.
-//! Driven by macOS `kqueue` for instant state updates, smooth 3 Hz sparklines,
-//! and flicker-free line-diffed rendering. Keeps its height and never keeps the keyboard.
+//! The pinned header, a Ghostty split above the shell: a calm single-column Home Base.
+//! Driven by macOS `kqueue` for instant state updates, on-demand mode switching
+//! (`strip` / `default` / `expanded`), and flicker-free line-diffed rendering.
+//! Keeps its height and never keeps the keyboard.
 //!
 //!   yzkr-header SHELL_PID SHELL_TTY [READY_FILE]
 
-mod claude;
+mod agents;
 mod events;
 mod status;
 mod sys;
 mod view;
 
-use claude::SessionCache;
+use agents::{AgentSession, SessionCache};
 use events::Events;
-use status::{KaikaFile, Kind, Status};
-use std::collections::{HashMap, VecDeque};
+use status::{KaikaFile, Kind, MiruFile, ModeCommand, ModeFile, Status, WorkspaceFile};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const SECOND: Duration = Duration::from_secs(1);
-const FAST_TICK: Duration = Duration::from_millis(333);
-const BUSIEST_EVERY: Duration = Duration::from_secs(3);
+const FAST_TICK: Duration = Duration::from_millis(500);
+const PROCS_EVERY: Duration = Duration::from_secs(5);
 const DISK_EVERY: Duration = Duration::from_secs(15);
 const DIR_RETRY_EVERY: Duration = Duration::from_secs(10);
 const REFIT_DEBOUNCE: Duration = Duration::from_millis(300);
 const ROUTE_DEBOUNCE: Duration = Duration::from_millis(150);
-/// Gentle EMA factor for 3 Hz sparkline smoothing (0 < alpha <= 1).
+/// Gentle EMA factor for network rate smoothing (0 < alpha <= 1).
 const EMA_ALPHA: f64 = 0.45;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderMode {
+    Strip,
+    Default,
+    Expanded,
+}
+
+impl HeaderMode {
+    fn rows(self) -> u16 {
+        match self {
+            HeaderMode::Strip => view::STRIP,
+            HeaderMode::Default => view::DEFAULT,
+            HeaderMode::Expanded => view::EXPANDED,
+        }
+    }
+
+    fn apply(self, cmd: ModeCommand) -> Self {
+        match cmd {
+            ModeCommand::Toggle => match self {
+                HeaderMode::Default => HeaderMode::Expanded,
+                HeaderMode::Expanded | HeaderMode::Strip => HeaderMode::Default,
+            },
+            ModeCommand::Strip => HeaderMode::Strip,
+            ModeCommand::Default => HeaderMode::Default,
+            ModeCommand::Expanded => HeaderMode::Expanded,
+        }
+    }
+}
 
 fn size(fd: RawFd) -> (u16, u16) {
     // SAFETY: TIOCGWINSZ fills a winsize.
@@ -98,22 +127,28 @@ impl Ghostty {
         }
     }
 
-    /// The header's height for a window with `shell` rows below it.
-    fn wanted(rows: u16, shell: u16) -> u16 {
-        match u32::from(rows) + u32::from(shell) {
-            0..20 => view::TITLE,
-            20..28 => view::COMPACT,
-            _ => view::FULL,
+    /// The header's effective height for a desired `target`, clamping to `STRIP`
+    /// only when the total window height is `< 16` rows.
+    fn wanted(target: u16, rows: u16, shell: u16) -> u16 {
+        let total = u32::from(rows) + u32::from(shell);
+        if total < 16 {
+            view::STRIP
+        } else {
+            target.min(total.saturating_sub(2) as u16)
         }
     }
 
-    /// Moves the divider until the header has its height. Ghostty resizes in
-    /// screen units, so learn how many make a row from what each step did.
-    fn fit(&self, shell: Option<&File>) {
+    /// Moves the divider until the header reaches `target` (subject to window clamping).
+    /// Ghostty resizes in screen units, so learn how many make a row from each step.
+    fn fit_target(&self, target: u16, shell: Option<&File>) {
         let mut per = 20.0_f64;
         for _ in 0..6 {
             let have = size(0).0;
-            let want = Self::wanted(have, shell.map_or(u16::MAX / 2, |f| size(f.as_raw_fd()).0));
+            let want = Self::wanted(
+                target,
+                have,
+                shell.map_or(u16::MAX / 2, |f| size(f.as_raw_fd()).0),
+            );
             if have == want {
                 return;
             }
@@ -155,18 +190,11 @@ fn clock(now: i64) -> String {
         libc::strftime(
             out.as_mut_ptr().cast(),
             out.len(),
-            c"%l:%M:%S %p".as_ptr(),
+            c"%l:%M %p".as_ptr(),
             &parts,
         )
     };
     String::from_utf8_lossy(&out[..len]).trim_start().to_owned()
-}
-
-fn push(history: &mut VecDeque<f64>, value: f64) {
-    if history.len() == view::HISTORY {
-        history.pop_front();
-    }
-    history.push_back(value);
 }
 
 fn ema(prev: Option<f64>, raw: f64) -> f64 {
@@ -176,26 +204,25 @@ fn ema(prev: Option<f64>, raw: f64) -> f64 {
     }
 }
 
-/// The readings that are compared with the ones before, split across fast (Mach-only)
-/// and slow (process table / disk) cadences.
+/// Lightweight telemetry sampler split across fast (~500 ms network/RAM) and slow
+/// (5 s process count, 15 s disk/folder counts) cadences. Deep CPU/process monitoring
+/// belongs to `miru state`.
 struct Sampler {
     host: libc::host_t,
     mem_total: u64,
     page_size: u64,
-    timebase_scale: f64,
     home: CString,
+    downloads_dir: PathBuf,
+    desktop_dir: PathBuf,
     sessions: SessionCache,
+    local_sessions: Vec<AgentSession>,
     boot: i64,
     fast_at: Instant,
-    cores: Vec<sys::Ticks>,
-    smoothed_cores: Vec<f64>,
-    smoothed_cpu: Option<f64>,
     network: HashMap<String, (u32, u32)>,
     smoothed_down: Option<f64>,
     smoothed_up: Option<f64>,
     pids_buf: Vec<i32>,
-    times: HashMap<i32, u64>,
-    times_at: Instant,
+    procs_at: Instant,
     disk_at: Instant,
 }
 
@@ -204,61 +231,58 @@ impl Sampler {
         let host = sys::host();
         let mem_total = sys::memory_total();
         let page_size = sys::page_size();
-        let timebase_scale = sys::timebase_scale();
         let mut pids_buf = Vec::new();
         sys::fill_pids(&mut pids_buf);
-        let times = sys::process_times(&pids_buf, timebase_scale);
         let now_inst = Instant::now();
+        let home_path = PathBuf::from(home);
         Sampler {
             host,
             mem_total,
             page_size,
-            timebase_scale,
             home: CString::new(home).unwrap_or_default(),
-            sessions: SessionCache::new(PathBuf::from(home).join(".claude/sessions")),
+            downloads_dir: home_path.join("Downloads"),
+            desktop_dir: home_path.join("Desktop"),
+            sessions: SessionCache::new(home_path.join(".claude/sessions")),
+            local_sessions: Vec::new(),
             boot: sys::boot_time(),
             fast_at: now_inst,
-            cores: sys::cores(host),
-            smoothed_cores: Vec::new(),
-            smoothed_cpu: None,
             network: sys::network(),
             smoothed_down: None,
             smoothed_up: None,
             pids_buf,
-            times,
-            times_at: now_inst,
+            procs_at: now_inst,
             disk_at: now_inst,
         }
     }
 
     fn seed(&mut self, data: &mut view::Data) {
-        data.sessions = self.sessions.sessions(true, sys::alive);
+        self.local_sessions = self.sessions.sessions(true, sys::alive);
+        self.sync_sessions(data);
         data.memory = (sys::memory_used(self.host, self.page_size), self.mem_total);
         data.disk_free = sys::disk_free(&self.home);
+        data.downloads = sys::visible_count(&self.downloads_dir);
+        data.desktop = sys::visible_count(&self.desktop_dir);
+        self.refresh_cwd_counts(data);
         data.processes = self.pids_buf.len();
         data.uptime = now() - self.boot;
     }
 
-    /// Cheap Mach-only readings (~333 ms): CPU, per-core load, network, and RAM.
+    fn sync_sessions(&self, data: &mut view::Data) {
+        let miru_agents = data.miru.as_ref().and_then(|m| m.agents.as_ref());
+        data.sessions = agents::merge_sessions(miru_agents, &self.local_sessions);
+    }
+
+    fn refresh_cwd_counts(&self, data: &mut view::Data) {
+        data.cwd_counts = data
+            .workspace
+            .as_ref()
+            .and_then(|ws| sys::dir_counts(Path::new(&ws.cwd)));
+    }
+
+    /// Cheap ~500 ms readings: interface byte rates and RAM only.
     fn sample_fast(&mut self, data: &mut view::Data) {
         let seconds = self.fast_at.elapsed().as_secs_f64().max(0.05);
         self.fast_at = Instant::now();
-
-        let cores = sys::cores(self.host);
-        let raw_cores = sys::load(&self.cores, &cores);
-        self.cores = cores;
-        if self.smoothed_cores.len() != raw_cores.len() {
-            self.smoothed_cores = raw_cores;
-        } else {
-            for (s, raw) in self.smoothed_cores.iter_mut().zip(raw_cores) {
-                *s = ema(Some(*s), raw);
-            }
-        }
-        data.cores = self.smoothed_cores.clone();
-        let raw_cpu = data.cores.iter().sum::<f64>() / data.cores.len().max(1) as f64;
-        let cpu = ema(self.smoothed_cpu, raw_cpu);
-        self.smoothed_cpu = Some(cpu);
-        push(&mut data.cpu, cpu);
 
         let network = sys::network();
         let (down, up) = sys::traffic(&self.network, &network);
@@ -267,32 +291,32 @@ impl Sampler {
         let up_rate = ema(self.smoothed_up, up as f64 / seconds);
         self.smoothed_down = Some(down_rate);
         self.smoothed_up = Some(up_rate);
-        push(&mut data.down, down_rate);
-        push(&mut data.up, up_rate);
+        data.down_rate = down_rate;
+        data.up_rate = up_rate;
 
         data.memory = (sys::memory_used(self.host, self.page_size), self.mem_total);
     }
 
-    /// Slower readings: Claude sessions (1 s / event), top-CPU processes (3 s), disk free (15 s).
-    fn sample_slow(&mut self, data: &mut view::Data, force_claude_scan: bool) {
-        let since_times = self.times_at.elapsed();
-        if since_times >= BUSIEST_EVERY || (data.busiest.is_empty() && since_times >= SECOND) {
+    /// Slower readings: process count (5 s), disk/folder counts (15 s), and agent sessions (1 s / event).
+    fn sample_slow(&mut self, data: &mut view::Data, force_agent_scan: bool) {
+        if self.procs_at.elapsed() >= PROCS_EVERY {
             sys::fill_pids(&mut self.pids_buf);
             data.processes = self.pids_buf.len();
-            let times = sys::process_times(&self.pids_buf, self.timebase_scale);
-            data.busiest = sys::busiest(&self.times, &times, since_times.as_secs_f64(), 3);
-            self.times = times;
-            self.times_at = Instant::now();
+            self.procs_at = Instant::now();
         }
         if self.disk_at.elapsed() >= DISK_EVERY {
             data.disk_free = sys::disk_free(&self.home);
+            data.downloads = sys::visible_count(&self.downloads_dir);
+            data.desktop = sys::visible_count(&self.desktop_dir);
+            self.refresh_cwd_counts(data);
             self.disk_at = Instant::now();
         }
-        data.sessions = self.sessions.sessions(force_claude_scan, sys::alive);
+        self.refresh_agents(data, force_agent_scan);
     }
 
-    fn refresh_claude(&mut self, data: &mut view::Data, force_scan: bool) {
-        data.sessions = self.sessions.sessions(force_scan, sys::alive);
+    fn refresh_agents(&mut self, data: &mut view::Data, force_scan: bool) {
+        self.local_sessions = self.sessions.sessions(force_scan, sys::alive);
+        self.sync_sessions(data);
     }
 }
 
@@ -308,6 +332,14 @@ fn update_status(data: &mut view::Data, status: &mut Status) {
     data.vpn = status.value(Kind::Vpn);
     data.apps = status.value(Kind::Apps);
     data.power = status.value(Kind::Power);
+}
+
+fn refresh_workspace(workspace: &mut WorkspaceFile, sampler: &Sampler, data: &mut view::Data) {
+    let (ws, changed) = workspace.read();
+    if changed {
+        data.workspace = ws;
+        sampler.refresh_cwd_counts(data);
+    }
 }
 
 fn draw(screen: &mut view::Screen, data: &view::Data) {
@@ -354,7 +386,30 @@ fn main() {
     let kaika_home =
         var("KAIKA_HOME").map_or_else(|| PathBuf::from(&home).join(".kaika"), PathBuf::from);
     let sessions_dir = PathBuf::from(&home).join(".claude/sessions");
+    let (miru_dir, miru_path) = match var("MIRU_STATE").map(PathBuf::from) {
+        Some(p) if p.extension().is_some_and(|e| e == "json") => {
+            let dir = p.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+            (dir, p)
+        }
+        Some(dir) => {
+            let file = dir.join("status.json");
+            (dir, file)
+        }
+        None => {
+            let dir = PathBuf::from(&home).join(".local/state/miru");
+            let file = dir.join("status.json");
+            (dir, file)
+        }
+    };
+    let workspace_path = var("YZKR_WORKSPACE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cache.join(format!("ws-{shell_pid}.json")));
+    let mode_path = cache.join(format!("mode-{shell_pid}"));
     let mut kaika = KaikaFile::new(kaika_home.join("status.json"));
+    let mut workspace = WorkspaceFile::new(workspace_path);
+    let mut miru = MiruFile::new(miru_path);
+    let mut mode_file = ModeFile::new(mode_path);
+    let mut mode = HeaderMode::Default;
 
     // SAFETY: ttyname returns a string that is copied at once.
     let own_tty = unsafe {
@@ -377,7 +432,14 @@ fn main() {
         .open(shell_tty)
         .ok();
 
-    let mut events = match Events::new(shell_pid, true, kaika_home, sessions_dir, cache.clone()) {
+    let mut events = match Events::new(
+        shell_pid,
+        true,
+        kaika_home,
+        sessions_dir,
+        cache.clone(),
+        miru_dir,
+    ) {
         Ok(e) => e,
         Err(err) => {
             eprintln!("yzkr-header: kqueue setup failed: {err}");
@@ -396,6 +458,7 @@ fn main() {
     print!("\x1b[?1004h");
     let mut screen = view::Screen::default();
     let mut data = view::Data {
+        home: home.clone(),
         system: format!(
             "macOS {} · zsh · {}",
             sys::macos_version(),
@@ -409,10 +472,12 @@ fn main() {
     };
     let mut sampler = Sampler::new(&home);
     status.refresh();
+    refresh_workspace(&mut workspace, &sampler, &mut data);
+    data.kaika = kaika.read();
+    data.miru = miru.read();
     sampler.seed(&mut data);
     update_clock(&mut data, sampler.boot);
     update_status(&mut data, &mut status);
-    data.kaika = kaika.read();
     draw(&mut screen, &data);
 
     // session.zsh sizes the split; wait until it is done.
@@ -425,11 +490,10 @@ fn main() {
         }
         let _ = std::fs::remove_file(ready);
     }
-    ghostty.fit(shell.as_ref());
+    ghostty.fit_target(mode.rows(), shell.as_ref());
     draw(&mut screen, &data);
 
-    // First fast reading comes early so sparklines start moving right away.
-    let mut fast_tick = Instant::now() + Duration::from_millis(200);
+    let mut fast_tick = Instant::now() + Duration::from_millis(250);
     let mut sec_tick = next_second();
     let mut dir_retry = Instant::now() + DIR_RETRY_EVERY;
     let mut refit: Option<Instant> = None;
@@ -449,10 +513,17 @@ fn main() {
                 break;
             }
             update_clock(&mut data, sampler.boot);
+            data.kaika = kaika.read();
+            data.miru = miru.read();
             sampler.sample_slow(&mut data, false);
             status.refresh();
             update_status(&mut data, &mut status);
-            data.kaika = kaika.read();
+            refresh_workspace(&mut workspace, &sampler, &mut data);
+            if let Some(cmd) = mode_file.poll() {
+                mode = mode.apply(cmd);
+                refit = None;
+                ghostty.fit_target(mode.rows(), shell.as_ref());
+            }
             sec_tick = next_second();
             dirty = true;
         }
@@ -470,8 +541,8 @@ fn main() {
             let shell_rows = shell
                 .as_ref()
                 .map_or(u16::MAX / 2, |f| size(f.as_raw_fd()).0);
-            if have != Ghostty::wanted(have, shell_rows) {
-                ghostty.fit(shell.as_ref());
+            if have != Ghostty::wanted(mode.rows(), have, shell_rows) {
+                ghostty.fit_target(mode.rows(), shell.as_ref());
                 dirty = true;
             }
         }
@@ -505,12 +576,23 @@ fn main() {
             immediate_redraw = true;
         }
         if batch.claude_changed {
-            sampler.refresh_claude(&mut data, true);
+            sampler.refresh_agents(&mut data, true);
             immediate_redraw = true;
         }
         if batch.cache_changed {
+            if let Some(cmd) = mode_file.poll() {
+                mode = mode.apply(cmd);
+                refit = None;
+                ghostty.fit_target(mode.rows(), shell.as_ref());
+            }
+            refresh_workspace(&mut workspace, &sampler, &mut data);
             status.refresh();
             update_status(&mut data, &mut status);
+            immediate_redraw = true;
+        }
+        if batch.miru_changed {
+            data.miru = miru.read();
+            sampler.sync_sessions(&mut data);
             immediate_redraw = true;
         }
         if batch.worker_done {
@@ -529,4 +611,56 @@ fn main() {
     }
     // The shell is gone. Ghostty would keep this split open, so ask for it to close.
     let _ = ghostty.command("close", None).status();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_mode_transitions_and_rows() {
+        assert_eq!(HeaderMode::Strip.rows(), 2);
+        assert_eq!(HeaderMode::Default.rows(), 8);
+        assert_eq!(HeaderMode::Expanded.rows(), 15);
+
+        assert_eq!(
+            HeaderMode::Default.apply(ModeCommand::Toggle),
+            HeaderMode::Expanded
+        );
+        assert_eq!(
+            HeaderMode::Expanded.apply(ModeCommand::Toggle),
+            HeaderMode::Default
+        );
+        assert_eq!(
+            HeaderMode::Strip.apply(ModeCommand::Toggle),
+            HeaderMode::Default
+        );
+        assert_eq!(
+            HeaderMode::Default.apply(ModeCommand::Strip),
+            HeaderMode::Strip
+        );
+        assert_eq!(
+            HeaderMode::Strip.apply(ModeCommand::Expanded),
+            HeaderMode::Expanded
+        );
+    }
+
+    #[test]
+    fn ghostty_wanted_clamps_to_strip_only_below_16_rows() {
+        assert_eq!(Ghostty::wanted(view::DEFAULT, 8, 7), view::STRIP);
+        assert_eq!(Ghostty::wanted(view::DEFAULT, 8, 8), view::DEFAULT);
+        assert_eq!(Ghostty::wanted(view::EXPANDED, 8, 37), view::EXPANDED);
+        assert_eq!(Ghostty::wanted(view::STRIP, 8, 37), view::STRIP);
+    }
+
+    #[test]
+    fn clock_omits_seconds() {
+        let formatted = clock(1_700_000_000);
+        // "HH:MM AM/PM" contains exactly one colon and ends with AM or PM.
+        assert_eq!(formatted.matches(':').count(), 1, "{formatted:?}");
+        assert!(
+            formatted.ends_with("AM") || formatted.ends_with("PM"),
+            "{formatted:?}"
+        );
+    }
 }

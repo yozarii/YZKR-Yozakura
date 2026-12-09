@@ -1,8 +1,9 @@
 // Asks Ghostty to do something with the terminal surface on a given tty.
-//   open TTY COMMAND    split a header running COMMAND above it, size it, keep focus on TTY
-//   do TTY ACTION       perform a Ghostty action on it
-//   close TTY           close it
-//   closetab TTY        close its whole tab, without asking
+//   open TTY COMMAND      split a header running COMMAND above it, size it, keep focus on TTY
+//   newwindow COMMAND     open a new window in the running Ghostty running COMMAND
+//   do TTY ACTION         perform a Ghostty action on it
+//   close TTY             close it
+//   closetab TTY          close its whole tab, without asking
 const shell = Application.currentApplication();
 shell.includeStandardAdditions = true;
 
@@ -29,7 +30,7 @@ function open(app, tab, terminal, command) {
   app.performAction('goto_split:down', {on: header});
   let have = rows(tty);
   const total = have + rows(terminal.tty());
-  const wanted = total < 20 ? 2 : total < 28 ? 8 : 11;  // as in yzkr-header
+  const wanted = total < 16 ? 2 : 8; // as in yzkr-header
   let units = 17; // per row at the configured font; corrected from what each step does
   for (let i = 0; i < 5 && have !== wanted; i++) {
     app.performAction(`resize_split:${have > wanted ? 'up' : 'down'},${Math.round(Math.abs(have - wanted) * units)}`, {on: header});
@@ -45,6 +46,14 @@ function open(app, tab, terminal, command) {
 
 function run([verb, tty, value]) {
   const app = Application('Ghostty');
+  if (verb === 'newwindow') {
+    if (!app.running()) throw new Error('Ghostty is not running');
+    const cfg = app.newSurfaceConfiguration();
+    cfg.command = tty;
+    app.newWindow({withConfiguration: cfg});
+    app.activate();
+    return;
+  }
   // Asking a Ghostty that is quitting would start it again.
   if (!app.running()) return;
   for (const window of app.windows())

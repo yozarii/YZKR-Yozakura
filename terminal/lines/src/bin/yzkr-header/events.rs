@@ -1,7 +1,7 @@
 //! Event-driven macOS `kqueue` loop wiring together:
 //! - `EVFILT_PROC` (`NOTE_EXIT`) on the shell PID for instant shutdown
 //! - `EVFILT_READ` on stdin (focus/EOF), SIGWINCH pipe, and background-worker wake pipe
-//! - `EVFILT_VNODE` on `~/.kaika`, `~/.claude/sessions`, and the shared cache directory
+//! - `EVFILT_VNODE` on `~/.kaika`, `~/.claude/sessions`, `~/.local/state/miru`, and the shared cache directory
 //! - `notify_register_file_descriptor` on `com.apple.system.powersources.source`
 //! - `PF_ROUTE` raw routing socket for instant VPN/network route change detection
 
@@ -22,6 +22,7 @@ const TAG_ROUTE: usize = 6;
 const TAG_DIR_KAIKA: usize = 7;
 const TAG_DIR_CLAUDE: usize = 8;
 const TAG_DIR_CACHE: usize = 9;
+const TAG_DIR_MIRU: usize = 10;
 
 const DIR_FLAGS: u32 = libc::NOTE_WRITE
     | libc::NOTE_RENAME
@@ -202,6 +203,7 @@ pub struct Batch {
     pub kaika_changed: bool,
     pub claude_changed: bool,
     pub cache_changed: bool,
+    pub miru_changed: bool,
     pub power_changed: bool,
     pub route_changed: bool,
 }
@@ -218,6 +220,7 @@ pub struct Events {
     kaika_dir: DirWatch,
     claude_dir: DirWatch,
     cache_dir: DirWatch,
+    miru_dir: DirWatch,
 }
 
 impl Events {
@@ -227,6 +230,7 @@ impl Events {
         kaika_dir: PathBuf,
         claude_dir: PathBuf,
         cache_dir: PathBuf,
+        miru_dir: PathBuf,
     ) -> io::Result<Self> {
         // SAFETY: creates a kqueue descriptor.
         let kq = unsafe { libc::kqueue() };
@@ -251,6 +255,7 @@ impl Events {
             kaika_dir: DirWatch::new(kaika_dir, TAG_DIR_KAIKA),
             claude_dir: DirWatch::new(claude_dir, TAG_DIR_CLAUDE),
             cache_dir: DirWatch::new(cache_dir, TAG_DIR_CACHE),
+            miru_dir: DirWatch::new(miru_dir, TAG_DIR_MIRU),
         };
 
         register(
@@ -367,6 +372,7 @@ impl Events {
         self.kaika_dir.ensure(self.kq);
         self.claude_dir.ensure(self.kq);
         self.cache_dir.ensure(self.kq);
+        self.miru_dir.ensure(self.kq);
     }
 
     /// Blocks in `kevent` for up to `timeout` and returns all events that arrived.
@@ -475,6 +481,12 @@ impl Events {
                         self.cache_dir.reopen(self.kq);
                     }
                 }
+                TAG_DIR_MIRU => {
+                    batch.miru_changed = true;
+                    if (ev.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME)) != 0 {
+                        self.miru_dir.reopen(self.kq);
+                    }
+                }
                 _ => {}
             }
         }
@@ -518,11 +530,13 @@ mod tests {
         let kaika = base.join("kaika");
         let claude = base.join("claude");
         let cache = base.join("cache");
+        let miru = base.join("miru");
         fs::create_dir_all(&kaika).unwrap();
         fs::create_dir_all(&claude).unwrap();
         fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(&miru).unwrap();
 
-        let mut events = Events::new(0, false, kaika.clone(), claude, cache).unwrap();
+        let mut events = Events::new(0, false, kaika.clone(), claude, cache, miru.clone()).unwrap();
         assert!(events.has_power_events());
         // PF_ROUTE may be blocked in restricted sandboxes; Events falls back cleanly either way.
         let _ = events.has_route_events();
@@ -538,6 +552,11 @@ mod tests {
         let b = events.wait(Duration::from_millis(200));
         assert!(b.kaika_changed);
 
+        // Writing a file inside `~/.local/state/miru` triggers EVFILT_VNODE immediately.
+        fs::write(miru.join("status.json"), "{}").unwrap();
+        let b = events.wait(Duration::from_millis(200));
+        assert!(b.miru_changed);
+
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -549,7 +568,8 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id() as i32;
-        let mut events = Events::new(pid, false, base.clone(), base.clone(), base).unwrap();
+        let mut events =
+            Events::new(pid, false, base.clone(), base.clone(), base.clone(), base).unwrap();
         let b = events.wait(Duration::from_secs(2));
         let _ = child.wait();
         assert!(b.exit);

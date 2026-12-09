@@ -3,69 +3,10 @@
 
 use std::collections::HashMap;
 use std::ffi::CStr;
+use std::fs;
 use std::mem;
+use std::path::Path;
 use std::sync::OnceLock;
-
-/// Busy and total ticks of one core since boot.
-#[derive(Clone, Copy)]
-pub struct Ticks {
-    busy: u32,
-    total: u32,
-}
-
-/// The share of time each core was busy between two readings, 0 to 1.
-pub fn load(before: &[Ticks], after: &[Ticks]) -> Vec<f64> {
-    before
-        .iter()
-        .zip(after)
-        .map(|(a, b)| {
-            let total = b.total.wrapping_sub(a.total);
-            if total == 0 {
-                0.0
-            } else {
-                f64::from(b.busy.wrapping_sub(a.busy)) / f64::from(total)
-            }
-        })
-        .collect()
-}
-
-pub fn cores(host: libc::host_t) -> Vec<Ticks> {
-    let mut count: libc::natural_t = 0;
-    let mut info: libc::processor_info_array_t = std::ptr::null_mut();
-    let mut len: libc::mach_msg_type_number_t = 0;
-    // SAFETY: the kernel allocates `info` with `len` integers, four per core; it is freed below.
-    unsafe {
-        if libc::host_processor_info(
-            host,
-            libc::PROCESSOR_CPU_LOAD_INFO,
-            &mut count,
-            &mut info,
-            &mut len,
-        ) != 0
-        {
-            return Vec::new();
-        }
-        let ticks = std::slice::from_raw_parts(info.cast::<u32>(), len as usize)
-            .as_chunks::<{ libc::CPU_STATE_MAX as usize }>()
-            .0
-            .iter()
-            .map(|c| {
-                let idle = c[libc::CPU_STATE_IDLE as usize];
-                let total = c.iter().fold(0u32, |sum, n| sum.wrapping_add(*n));
-                Ticks {
-                    busy: total.wrapping_sub(idle),
-                    total,
-                }
-            })
-            .collect();
-        libc::vm_deallocate(
-            libc::mach_task_self(),
-            info as libc::vm_address_t,
-            len as usize * mem::size_of::<i32>(),
-        );
-        ticks
-    }
-}
 
 pub fn host() -> libc::host_t {
     // SAFETY: no arguments. The port is asked for once and kept.
@@ -109,16 +50,6 @@ pub fn page_size() -> u64 {
         // SAFETY: constant system query.
         let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         size.max(0) as u64
-    })
-}
-
-pub fn timebase_scale() -> f64 {
-    static SCALE: OnceLock<f64> = OnceLock::new();
-    *SCALE.get_or_init(|| {
-        let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
-        // SAFETY: fills the two integers.
-        unsafe { libc::mach_timebase_info(&mut base) };
-        f64::from(base.numer) / f64::from(base.denom.max(1))
     })
 }
 
@@ -212,53 +143,6 @@ pub fn pids() -> Vec<i32> {
     buf
 }
 
-/// Processor time each process of yours has used so far, in nanoseconds.
-pub fn process_times(pids: &[i32], scale: f64) -> HashMap<i32, u64> {
-    pids.iter()
-        .filter_map(|&pid| {
-            // SAFETY: V2 asks for exactly this structure. Others' processes fail.
-            unsafe {
-                let mut usage: libc::rusage_info_v2 = mem::zeroed();
-                let ok =
-                    libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut usage).cast()) == 0;
-                ok.then(|| {
-                    let units = usage.ri_user_time + usage.ri_system_time;
-                    (pid, (units as f64 * scale) as u64)
-                })
-            }
-        })
-        .collect()
-}
-
-pub fn process_name(pid: i32) -> String {
-    let mut name = [0u8; 128];
-    // SAFETY: the length passed is the length of the buffer.
-    let len = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
-    String::from_utf8_lossy(&name[..len.max(0) as usize]).into_owned()
-}
-
-/// The processes that used the most processor time, as (name, share of one core).
-pub fn busiest(
-    before: &HashMap<i32, u64>,
-    after: &HashMap<i32, u64>,
-    seconds: f64,
-    count: usize,
-) -> Vec<(String, f64)> {
-    let mut used: Vec<(i32, u64)> = after
-        .iter()
-        .filter_map(|(pid, now)| Some((*pid, now.checked_sub(*before.get(pid)?)?)))
-        .filter(|(_, nanos)| *nanos > 0)
-        .collect();
-    used.sort_by_key(|(_, nanos)| std::cmp::Reverse(*nanos));
-    used.into_iter()
-        .filter_map(|(pid, nanos)| {
-            let name = process_name(pid);
-            (!name.is_empty()).then_some((name, nanos as f64 / (seconds * 1e9)))
-        })
-        .take(count)
-        .collect()
-}
-
 /// Free bytes on the disk that holds `path`.
 pub fn disk_free(path: &CStr) -> u64 {
     // SAFETY: `path` is a C string and the structure is filled on success.
@@ -276,6 +160,42 @@ pub fn alive(pid: i32) -> bool {
     pid > 0 && unsafe { libc::kill(pid, 0) } == 0
 }
 
+/// Immediate child counts of a directory (non-recursive, skipping `.git`).
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
+pub struct DirCounts {
+    pub files: usize,
+    pub dirs: usize,
+}
+
+/// Counts immediate files and subdirectories in `path`, skipping `.git`.
+/// Uses `DirEntry::file_type()` so macOS `readdir` avoids per-entry `stat` calls.
+pub fn dir_counts(path: &Path) -> Option<DirCounts> {
+    let entries = fs::read_dir(path).ok()?;
+    let mut counts = DirCounts::default();
+    for entry in entries.flatten() {
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            counts.dirs += 1;
+        } else {
+            counts.files += 1;
+        }
+    }
+    Some(counts)
+}
+
+/// Counts visible (non-dotfile) immediate entries in `path`.
+pub fn visible_count(path: &Path) -> Option<usize> {
+    use std::os::unix::ffi::OsStrExt;
+    let entries = fs::read_dir(path).ok()?;
+    let count = entries
+        .flatten()
+        .filter(|entry| entry.file_name().as_bytes().first() != Some(&b'.'))
+        .count();
+    Some(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,7 +204,6 @@ mod tests {
     fn reads_this_mac() {
         let host = host();
         let ps = page_size();
-        assert!(!cores(host).is_empty());
         assert!(memory_used(host, ps) > 0 && memory_used(host, ps) < memory_total());
         assert!(boot_time() > 0);
         assert!(!macos_version().is_empty());
@@ -293,33 +212,30 @@ mod tests {
     }
 
     #[test]
-    fn process_time_is_in_nanoseconds() {
-        let me = [std::process::id() as i32];
-        let scale = timebase_scale();
-        let (before, start) = (process_times(&me, scale), std::time::Instant::now());
-        while start.elapsed().as_millis() < 200 {
-            std::hint::spin_loop();
-        }
-        let top = busiest(
-            &before,
-            &process_times(&me, scale),
-            start.elapsed().as_secs_f64(),
-            1,
-        );
-        assert!(top[0].1 > 0.5 && top[0].1 < 8.0, "{}", top[0].1);
-    }
-
-    #[test]
-    fn busiest_skips_exited_unnamed_pids() {
-        let before = HashMap::from([(999_999, 100)]);
-        let after = HashMap::from([(999_999, 1_000_000_100)]);
-        assert!(busiest(&before, &after, 1.0, 3).is_empty());
-    }
-
-    #[test]
     fn counters_may_wrap() {
         let before = HashMap::from([("en0".into(), (u32::MAX - 1, 5))]);
         let after = HashMap::from([("en0".into(), (3, 10)), ("en1".into(), (900, 900))]);
         assert_eq!(traffic(&before, &after), (5, 5));
+    }
+
+    #[test]
+    fn dir_and_visible_counts() {
+        let dir = std::env::temp_dir().join(format!("yzkr-sys-dir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join(".hidden_dir")).unwrap();
+        fs::write(dir.join("README.md"), "").unwrap();
+        fs::write(dir.join(".DS_Store"), "").unwrap();
+
+        assert_eq!(
+            dir_counts(&dir),
+            Some(DirCounts { files: 2, dirs: 2 }) // skips .git, counts src/.hidden_dir and README/.DS_Store
+        );
+        assert_eq!(visible_count(&dir), Some(2)); // src + README.md only
+        assert_eq!(dir_counts(&dir.join("missing")), None);
+        assert_eq!(visible_count(&dir.join("missing")), None);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,6 +1,6 @@
 # YZKR terminal home screen
 
-Ghostty with a pinned header split, a two-line prompt, and a closing line under each command.
+Ghostty with a pinned calm Home Base header split, a two-line prompt, and a closing line under each command.
 Design: [../docs/design/terminal-home.md](../docs/design/terminal-home.md).
 
 ## Install
@@ -20,12 +20,12 @@ Ghostty is running.
 
 | File | What it does |
 |---|---|
-| `ghostty.conf` | Window size and position (centered inside `fuda`'s `1251 × 938` pt Compact frame), transparency, blur, colors |
+| `ghostty.conf` | Window size and position (centered inside `fuda`'s `1251 × 938` pt Compact frame), transparency, blur, colors, and header height keybinds (`⌥⌘1`/`2`/`3`/`H`) |
 | `session.zsh` | Starts one window: asks for the header split, then becomes your shell |
 | `ghostty.js` | The few things asked of Ghostty through its scripting |
-| `lines/` | The Rust programs: `yzkr-lines` passes the shell through and counts its output; `yzkr-header` is the event-driven live header |
+| `lines/` | The Rust programs: `yzkr-lines` passes the shell through, counts output lines, and intercepts header shortcuts; `yzkr-header` is the event-driven live header |
 | `install`, `uninstall`, `setup.zsh` | Set this up as the everyday terminal, or undo it (including clearing the cache) |
-| `zsh/.zshrc` | Loads your `.zshrc`, emits OSC 7 / OSC 133 shell integration, and draws the prompt and closing line |
+| `zsh/.zshrc` | Loads your `.zshrc`, emits OSC 7 / OSC 133 shell integration, writes the per-tab workspace feed, provides the `header` command, and draws the prompt and closing line |
 
 ## Using it
 
@@ -35,32 +35,40 @@ Ghostty is running.
 - Ghostty stays running after the last window closes, so the next one opens faster. ⌘Q quits it.
 - ⌘W closes the tab with its header, and `exit` does the same. Nothing asks for confirmation, also not while a command runs.
 - ⌘↑ and ⌘↓ jump between prompts (via OSC 133 `A`/`B`/`C`/`D`).
+- Switch header height anytime via keyboard shortcuts (intercepted by `yzkr-lines` so they never reach the shell) or the `header` shell command:
+  - `⌥⌘1` / `header strip` / `header 2` — 2-row pulse strip (`STRIP`)
+  - `⌥⌘2` / `header default` / `header 8` — 8-row calm default (`DEFAULT`)
+  - `⌥⌘3` / `header expand` / `header 15` — 15-row detail drawer (`EXPANDED`)
+  - `⌥⌘H` / `header` / `header toggle` — toggle between `DEFAULT` and `EXPANDED` (or return from `STRIP` to `DEFAULT`)
 
-## Not done yet
+## The header (v3)
 
-- Background processes you start yourself and music (they come with `miru` and the player).
-- `miru`.
+`yzkr-header` is a calm, single-column **Home Base** dashboard driven by a single macOS `kqueue` event
+loop (monitoring shell exit via `EVFILT_PROC`, window resizes via `SIGWINCH`, directory changes via
+`EVFILT_VNODE`, power source changes via `notify_register_file_descriptor`, routing changes via `PF_ROUTE`,
+and background worker completion). Every frame is wrapped in DEC Synchronized Output and emits only lines
+that changed.
 
-## The header
+By Single Responsibility Principle (SRP), deep live CPU/core/process telemetry lives in `miru state` rather
+than the always-visible header; `yzkr-header` stays calm and lightweight with an `HH:MM` clock (no seconds),
+a restrained lavender/muted palette (cyan only for active/connected states, orange only for items needing
+attention), and three fixed heights: `DEFAULT` (8 rows), `EXPANDED` (15 rows), and `STRIP` (2 rows,
+automatic when a window is under 16 rows tall).
 
-`yzkr-header` runs on a single macOS `kqueue` event loop (monitoring shell exit via `EVFILT_PROC`,
-window resizes via `SIGWINCH`, directory changes via `EVFILT_VNODE`, power source changes via
-`notify_register_file_descriptor`, routing changes via `PF_ROUTE`, and background worker completion).
-Every frame is wrapped in DEC Synchronized Output and emits only lines that changed. It is 11 lines
-high, 8 in a lower window and 2 in a very low one, and adapts its column widths cleanly down to ~110 columns.
-
-| Line | Source | Looked up |
-|---|---|---|
-| `cpu`, `cores`, `memory`, `down`, `up` | read from macOS Mach / interface counters directly (smoothed) | every ~333 ms (3 Hz) |
-| time, uptime | system clock and boot time | every second |
-| `busiest`, process count | your own processes that used the most processor time | every 3 seconds |
-| `disk` (on `power` line) | free space on `$HOME` volume | every 15 seconds |
-| `claude` | state, title and folder of running Claude Code sessions, from `~/.claude/sessions` (mtime-cached) | on directory change (`EVFILT_VNODE`), active sessions checked every second |
-| `running` | apps in the Dock (`lsappinfo`), and process count | every 10 seconds (apps), every 3 seconds (processes) |
-| `power` | battery from `pmset -g batt`, then free disk space | on power-source notification (`notify_register_file_descriptor`), 60 s fallback |
-| `np` | `np whoami`, reduced to a state word; vault items are never read | on `np.poke` after each `np` command (`EVFILT_VNODE`), and every 2 minutes |
-| `kaika` | how many are outdated or wait to be adopted, which ones, and the installed apps, from `~/.kaika/status.json`, which `kaika schedule on` keeps current | on directory change (`EVFILT_VNODE`) |
-| `vpn` | whether the default route is a tunnel (any VPN counts) | on routing table change (`PF_ROUTE`), 60 s fallback (10 s if unavailable) |
+| Row | Mode | Source | Looked up |
+|---|---|---|---|
+| title + clock | all | `YZKR / / home base · おかえり` and local `HH:MM AM/PM` clock | minute change (1 s loop) |
+| `work` | default, expanded | active shell `cwd`, git branch/dirty/ahead-behind, last exit code (`ws-<pid>.json`), and immediate file/dir counts (skipping `.git`) | instant via `EVFILT_VNODE` on cache dir; folder counts refreshed every 15 s |
+| `kaika` | default, expanded | outdated/adopt health and installed inventory from `~/.kaika/status.json` (`kaika schedule on`) | on directory change (`EVFILT_VNODE`) |
+| `agents` | default, expanded | provider-agnostic active AI sessions (`working`, `needs you`, `idle`, subagent count): prefers `miru`'s unified `agents` feed, falling back to local `~/.claude/sessions` (mtime-cached) | on directory change (`EVFILT_VNODE`), active sessions checked every second |
+| `net` | default, expanded | smoothed Ethernet/Wi-Fi down/up rates and default-route VPN tunnel state | ~500 ms (counters) / `PF_ROUTE` (VPN) |
+| `files` | default, expanded | visible (non-dotfile) counts in `~/Downloads` and `~/Desktop`, plus free space on `$HOME` volume | every 15 seconds |
+| `system` | default, expanded | battery (`pmset -g batt`), memory used/total (Mach VM stats), and `np whoami` vault state (vault items are never read) | `notify_register_file_descriptor` / ~500 ms (RAM) / `np.poke` |
+| `sessions` | expanded | top 2 active AI agent sessions/threads with provider, subagents, and age | same as `agents` |
+| `updates` | expanded | exact `kaika` outdated and to-adopt package names | same as `kaika` |
+| `services` | expanded | supervised services and failed/attention jobs from `~/.local/state/miru/status.json` (`MIRU_STATE` override) | on directory change (`EVFILT_VNODE`) |
+| `apps` | expanded | open Dock app count (`lsappinfo`) and pointer to `miru state` | every 10 seconds |
+| `host` | expanded | macOS version, shell, architecture, uptime, and process count | 1 s (uptime) / 5 s (process count) |
 
 Values that need another program are looked up on background threads with atomic lock files and
 cached in `~/Library/Caches/yzkr-terminal`, shared across all windows so multiple windows never
@@ -69,8 +77,7 @@ duplicate subprocesses and all windows redraw immediately when any cache file up
 ## Known limits
 
 - The `np` state is matched from the wording of `np whoami`.
-- The `claude` line reads files in Claude Code's own format, which an update of it may change.
-- `busiest` cannot see other users' processes, so system ones are missing.
+- The local Claude fallback reads files in Claude Code's own format, which an update of it may change.
 - Line counts are printed lines, however often they wrap. Progress bars that redraw in place count as one.
 - Full-screen programs run below the header, not over it.
 - The header is found through Ghostty's scripting, which answers for one running Ghostty. If another

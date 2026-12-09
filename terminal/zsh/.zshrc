@@ -7,12 +7,34 @@ typeset -U path
 [[ -d /opt/homebrew/opt/rustup/bin ]] && path+=(/opt/homebrew/opt/rustup/bin)
 
 zmodload zsh/datetime
+zmodload -F zsh/files b:zf_mv 2>/dev/null
 setopt prompt_subst
 unsetopt prompt_sp
 
 # yzkr-lines counts the output between these two markers and answers on a pipe.
 # Programs started from here are not told about it.
 [[ -n $YZKR_LINES_FD ]] && typeset +x YZKR_LINES_FD
+
+# Per-session workspace and mode feeds read by yzkr-header via kqueue (zero polling).
+# Unexported so nested subshells do not overwrite or delete this tab's files.
+_yzkr_cache=${YZKR_CACHE:-$HOME/Library/Caches/yzkr-terminal}
+_yzkr_ws=
+_yzkr_mode=
+if [[ -n $YZKR_WORKSPACE ]]; then
+  _yzkr_ws=$YZKR_WORKSPACE
+  if [[ -n $YZKR_SHELL_PID ]]; then
+    _yzkr_mode="$_yzkr_cache/mode-${YZKR_SHELL_PID}"
+    typeset +x YZKR_SHELL_PID
+  elif [[ ${_yzkr_ws:t} == ws-*.json ]]; then
+    _yzkr_mode="${_yzkr_ws:h}/mode-${${${_yzkr_ws:t}#ws-}%.json}"
+  fi
+  typeset +x YZKR_WORKSPACE
+elif [[ -n $YZKR_SHELL_PID ]]; then
+  _yzkr_ws="$_yzkr_cache/ws-${YZKR_SHELL_PID}.json"
+  _yzkr_mode="$_yzkr_cache/mode-${YZKR_SHELL_PID}"
+  typeset +x YZKR_SHELL_PID
+fi
+_yzkr_exit=0
 
 # Tells Ghostty the current directory (OSC 7) so ⌘T and ⌘N inherit it even with
 # shell-integration = none. Pure zsh (no forks), percent-encoding unsafe bytes.
@@ -79,17 +101,125 @@ _yzkr_close() {
   print -P " %F{#b58cff}─%F{$color}❯ $word%F{#9c85b8}$note · $took%f"
 }
 
+_yzkr_json_str() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  REPLY="\"$s\""
+}
+
+_yzkr_ws_write() {
+  [[ -n $_yzkr_ws ]] || return
+  local dir=${_yzkr_ws:h}
+  [[ -d $dir ]] || mkdir -p -- "$dir" 2>/dev/null || return
+  local tmp="${_yzkr_ws}.tmp.$$"
+  local cwd_j branch_j dirty_j ab_j
+  _yzkr_json_str "$PWD"; cwd_j=$REPLY
+  _yzkr_json_str "$_yzkr_git_branch"; branch_j=$REPLY
+  _yzkr_json_str "$_yzkr_git_dirty"; dirty_j=$REPLY
+  _yzkr_json_str "$_yzkr_git_ab"; ab_j=$REPLY
+  local code=${_yzkr_exit:-0}
+  print -r -- "{\"cwd\":${cwd_j},\"git_branch\":${branch_j},\"git_dirty\":${dirty_j},\"git_ahead_behind\":${ab_j},\"last_exit\":${code}}" >| "$tmp" 2>/dev/null || return
+  if (( $+builtins[zf_mv] )); then
+    zf_mv -f -- "$tmp" "$_yzkr_ws" 2>/dev/null
+  else
+    command mv -f -- "$tmp" "$_yzkr_ws" 2>/dev/null
+  fi
+}
+
+_yzkr_ws_cleanup() {
+  [[ -n $_yzkr_ws ]] && rm -f -- "$_yzkr_ws" "${_yzkr_ws}.tmp.$$" 2>/dev/null
+  [[ -n $_yzkr_mode ]] && rm -f -- "$_yzkr_mode" "${_yzkr_mode}.tmp.$$" 2>/dev/null
+}
+
+# Controls this tab's header height (toggle | strip | default | expanded | 2 | 8 | 15).
+header() {
+  local mode
+  case ${1:-toggle} in
+    (toggle) mode=toggle ;;
+    (strip|2) mode=strip ;;
+    (default|8) mode=default ;;
+    (expand|expanded|15) mode=expanded ;;
+    (-h|--help)
+      print "usage: header [toggle | strip | default | expanded | 2 | 8 | 15]"
+      return 0
+      ;;
+    (*)
+      print -ru2 -- "header: unknown mode '$1' (expected: toggle, strip, default, expanded, 2, 8, 15)"
+      return 2
+      ;;
+  esac
+  [[ -n $_yzkr_mode ]] || { print -ru2 -- "header: no active YZKR header for this shell"; return 1 }
+  local dir=${_yzkr_mode:h}
+  [[ -d $dir ]] || mkdir -p -- "$dir" 2>/dev/null || return 1
+  local tmp="${_yzkr_mode}.tmp.$$"
+  print -r -- "$mode $EPOCHREALTIME" >| "$tmp" 2>/dev/null || return 1
+  if (( $+builtins[zf_mv] )); then
+    zf_mv -f -- "$tmp" "$_yzkr_mode" 2>/dev/null
+  else
+    command mv -f -- "$tmp" "$_yzkr_mode" 2>/dev/null
+  fi
+}
+
 _yzkr_git() {
   _yzkr_branch=
+  _yzkr_git_branch=
+  _yzkr_git_dirty=
+  _yzkr_git_ab=
   local -a st
   st=(${(f)"$(command git --no-optional-locks status --porcelain --branch 2>/dev/null)"})
   (( $#st )) || return
-  local b=${st[1]#\#\# }
-  b=${b#No commits yet on }
+  local hdr=${st[1]#\#\# }
+  local b=${hdr#No commits yet on }
   b=${b%%...*}
   [[ $b == 'HEAD (no branch)' ]] && b=$(command git rev-parse --short HEAD 2>/dev/null)
+  _yzkr_git_branch=$b
   _yzkr_branch=" on ${b//\%/%%}"
   (( $#st > 1 )) && _yzkr_branch+=" !$(( $#st - 1 ))"
+
+  # Parse ahead/behind from the branch header without extra forks.
+  if [[ $hdr == *'['*']' ]]; then
+    local bracket=${${hdr##*\[}%\]}
+    local ab= rest=
+    if [[ $bracket == *'ahead '* ]]; then
+      rest=${bracket#*ahead }
+      ab+="↑${rest%%[^0-9]*}"
+    fi
+    if [[ $bracket == *'behind '* ]]; then
+      rest=${bracket#*behind }
+      [[ -n $ab ]] && ab+=' '
+      ab+="↓${rest%%[^0-9]*}"
+    fi
+    _yzkr_git_ab=$ab
+  fi
+
+  # Count modified/staged vs untracked entries from the same porcelain output.
+  if (( $#st > 1 )); then
+    local line
+    local -i mod=0 unt=0
+    for line in "${st[@]:1}"; do
+      if [[ $line == '?? '* ]]; then
+        (( unt++ ))
+      else
+        (( mod++ ))
+      fi
+    done
+    local -a parts=()
+    (( mod > 0 )) && parts+=("${mod}M")
+    (( unt > 0 )) && parts+=("${unt}?")
+    _yzkr_git_dirty=${(j: :)parts}
+  else
+    _yzkr_git_dirty=clean
+  fi
+}
+
+_yzkr_chpwd() {
+  _yzkr_osc7
+  _yzkr_git
+  _yzkr_ws_write
 }
 
 _yzkr_status() { _yzkr_exit=$? }
@@ -101,12 +231,12 @@ _yzkr_precmd() {
     _yzkr_start=
     # np may have signed in, locked or unlocked: have the header look again.
     if (( _yzkr_np )); then
-      local cache=${YZKR_CACHE:-$HOME/Library/Caches/yzkr-terminal}
-      [[ -d $cache ]] && : >| $cache/np.poke
+      [[ -d $_yzkr_cache ]] && : >| $_yzkr_cache/np.poke
     fi
   fi
   _yzkr_osc7
   _yzkr_git
+  _yzkr_ws_write
   # The path with ~ for home, ending in a slash.
   _yzkr_dir=${(%):-%~}
   _yzkr_dir=${_yzkr_dir%/}/
@@ -119,4 +249,5 @@ _yzkr_precmd() {
 
 precmd_functions=(_yzkr_status $precmd_functions _yzkr_precmd)
 preexec_functions+=(_yzkr_preexec)
-chpwd_functions+=(_yzkr_osc7)
+chpwd_functions+=(_yzkr_chpwd)
+zshexit_functions+=(_yzkr_ws_cleanup)
