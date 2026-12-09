@@ -22,7 +22,7 @@ struct Settings: Equatable {
     var shortcuts: [Action: Shortcut] = Settings.defaultShortcuts
     var replaceCmdTab = true
     var swipeEnabled = true
-    var swipeUpReverse = false
+    var swipeUpReverse = true
     var edgeBlock = true
     var edgeWidth = 4.0
 

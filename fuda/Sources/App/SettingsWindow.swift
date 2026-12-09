@@ -270,7 +270,7 @@ final class SettingsWindowController: NSWindowController {
         var views: [NSView] = []
         views.append(checkbox("⌘Tab swaps the last two windows (with or without ⇧)", s.replaceCmdTab) { v in change { $0.replaceCmdTab = v } })
         views.append(checkbox("Three-finger swipe down flips the deck", s.swipeEnabled) { v in change { $0.swipeEnabled = v } })
-        views.append(checkbox("Three-finger swipe up flips backward", s.swipeUpReverse) { v in change { $0.swipeUpReverse = v } })
+        views.append(checkbox("Three-finger swipe up flips backward (reverse-flip)", s.swipeUpReverse) { v in change { $0.swipeUpReverse = v } })
         views.append(checkbox("Block the left screen edge (keeps the Stage Manager strip away)", s.edgeBlock) { v in change { $0.edgeBlock = v } })
         let w = NSTextField(string: "\(Int(s.edgeWidth))"); w.widthAnchor.constraint(equalToConstant: 48).isActive = true
         let step = NSStepper(); step.minValue = 1; step.maxValue = 20; step.doubleValue = s.edgeWidth
