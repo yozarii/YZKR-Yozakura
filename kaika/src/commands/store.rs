@@ -46,11 +46,19 @@ fn pick(ctx: &Ctx, wanted: &[&'static str]) -> KResult<&'static str> {
                 .collect::<Vec<_>>()
                 .join(" or ")
         ))),
-        several => Err(KErr::fail(format!(
-            "several browsers are installed ({}); say which one, as in `kaika install {}:name`; nothing changed",
-            several.join(", "),
-            several[0]
-        ))),
+        several => {
+            if let Some(pref) = ctx.cfg.default_browser.as_deref()
+                && let Some(&chosen) = several.iter().find(|&&b| b == pref)
+            {
+                return Ok(chosen);
+            }
+            Err(KErr::fail(format!(
+                "several browsers are installed ({}); say which one, as in `kaika install {}:name`, or set `kaika config set default_browser {}`; nothing changed",
+                several.join(", "),
+                several[0],
+                several[0]
+            )))
+        }
     }
 }
 

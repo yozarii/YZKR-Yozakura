@@ -7,6 +7,7 @@ use super::saved::{self, Update};
 use super::{Ctx, KResult, say, step};
 use crate::backend::editor;
 use crate::browser;
+use crate::manifest::Manifest;
 use crate::net;
 use crate::rules::{Rules, covers};
 use serde_json::{Value, json};
@@ -31,12 +32,28 @@ struct View<'a> {
     pinned: Vec<&'a Row>,
     blocked: Vec<&'a Row>,
     new: Vec<String>,
+    no_update_source: Vec<String>,
 }
 
 fn view<'a>(ctx: &Ctx, rows: &'a [Row], rules: &Rules) -> View<'a> {
     let hidden = |r: &Row| covers(&rules.hidden, &r.source, &r.name);
     let shown = || rows.iter().filter(|r| !hidden(r));
     let blocked = |r: &Row| covers(&rules.blocked, &r.source, &r.name);
+    let mut no_update_source: Vec<String> = Manifest::load(&ctx.dirs)
+        .map(|m| {
+            m.packages
+                .into_iter()
+                .filter(|e| {
+                    e.source == "direct"
+                        && e.path.ends_with(".app")
+                        && e.update_source.is_empty()
+                        && !covers(&rules.hidden, "direct", &e.name)
+                })
+                .map(|e| format!("direct:{}", e.name))
+                .collect()
+        })
+        .unwrap_or_default();
+    no_update_source.sort();
     View {
         waiting: shown().filter(|r| r.waiting && !blocked(r)).collect(),
         hidden: rows.iter().filter(|r| hidden(r)).count(),
@@ -45,6 +62,7 @@ fn view<'a>(ctx: &Ctx, rows: &'a [Row], rules: &Rules) -> View<'a> {
             .collect(),
         blocked: shown().filter(|r| blocked(r)).collect(),
         new: news::recent(ctx, rows, rules),
+        no_update_source,
     }
 }
 
@@ -72,6 +90,7 @@ fn report(
         "installed": { "total": rows.len(), "apps": apps, "tools": tools, "addons": addons },
         "updates": offered,
         "needs_adopting": ids(&view.waiting),
+        "no_update_source": view.no_update_source,
         "checked_at": updates.and_then(|u| u.1),
         "new": view.new,
         "hidden": view.hidden,
@@ -111,7 +130,7 @@ pub(super) fn status(
             Some(u) => Ok((u.still(rows), u.warnings.clone(), Some(u.at))),
             None => Err("being checked in the background; ask again in a moment"),
         }
-    } else if net::online(ctx.r) {
+    } else if net::online_with_check(ctx.r, ctx.cfg.offline_check_enabled()) {
         let (items, warnings) = current_updates(ctx, rows)?;
         if fresh {
             saved::keep_updates(ctx, &items, &warnings);
@@ -169,6 +188,19 @@ pub(super) fn status(
         say(
             ctx,
             "    `kaika adopt <name>` or `kaika adopt --all` takes them in.",
+        );
+    }
+    if !view.no_update_source.is_empty() {
+        step(
+            ctx,
+            &format!("No update source ({})", view.no_update_source.len()),
+        );
+        for id in &view.no_update_source {
+            say(ctx, &format!("    {id}"));
+        }
+        say(
+            ctx,
+            "    reinstall via `kaika install <url>` or add a recipe in ~/.kaika/recipes/ to enable updates.",
         );
     }
     if !view.new.is_empty() {

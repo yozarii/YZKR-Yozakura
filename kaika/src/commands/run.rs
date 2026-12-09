@@ -351,7 +351,10 @@ fn perform(
             let name = record_backend_install(ctx, m, source, name, reference, resolved_by)?;
             done.push(Done::Installed { name, undo: true });
         }
-        Action::Adopt { entry, .. } => {
+        Action::Adopt { entry, recipe, .. } => {
+            if let Some(rec) = recipe {
+                recipe::save_learned(&ctx.dirs, rec)?;
+            }
             m.upsert((**entry).clone());
             *dirty_adopt = true;
             done.push(Done::Adopted(entry.name.clone()));

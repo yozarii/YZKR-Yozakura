@@ -29,6 +29,7 @@ pub(super) fn uninstall(
         warnings: vec![],
         keep_going: false,
     };
+    let effective_zap = zap || ctx.cfg.zap_by_default_enabled();
     let mut addons_found = vec![];
     let mut by_hand = vec![];
     for n in names {
@@ -72,12 +73,18 @@ pub(super) fn uninstall(
                         name: entry.name,
                     });
                 } else {
-                    plan.actions.push(Action::RemoveDirect { entry, zap });
+                    plan.actions.push(Action::RemoveDirect {
+                        entry,
+                        zap: effective_zap,
+                    });
                 }
             }
             src => {
                 let b = backend::by_id(src).ok_or_else(|| KErr::fail("unknown backend"))?;
-                let argv = backend::pip::adapt_argv(ctx.r, b.uninstall_argv(&row.reference, zap));
+                let argv = backend::pip::adapt_argv(
+                    ctx.r,
+                    b.uninstall_argv(&row.reference, effective_zap),
+                );
                 plan.actions.push(Action::Cmd {
                     argv,
                     admin: b.needs_admin(),

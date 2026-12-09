@@ -1,7 +1,7 @@
 //! Integration tests for new features, security fixes, JSON consistency, and CLI ergonomics.
 mod support;
 use predicates::prelude::*;
-use support::{Match, Sandbox, app_at, fixture_recipe, sandbox, stdout_of};
+use support::{Match, Sandbox, app_at, fixture_recipe, sandbox, stdout_of, zen_profile};
 
 // ---------- export & sync ----------
 
@@ -542,4 +542,405 @@ fn offline_check_uses_fallback_probe_and_supports_disable_env() {
         .args(["search", "jq"])
         .assert()
         .success();
+}
+
+// ---------- Task 1: adopt upgrades ----------
+
+#[test]
+fn adopt_handles_electron_github_and_generic_app_update_yml() {
+    let s = sandbox();
+    let gh = app_at(&s, "Notes", "com.acme.notes", "1.0");
+    std::fs::create_dir_all(gh.join("Contents/Resources")).unwrap();
+    std::fs::write(
+        gh.join("Contents/Resources/app-update.yml"),
+        "provider: github\nowner: acme\nrepo: notes-desktop\n",
+    )
+    .unwrap();
+
+    let generic_app = app_at(&s, "Studio", "com.acme.studio", "2.0");
+    std::fs::create_dir_all(generic_app.join("Contents/Resources")).unwrap();
+    std::fs::write(
+        generic_app.join("Contents/Resources/app-update.yml"),
+        "provider: generic\nurl: https://dl.acme.test/mac/\n",
+    )
+    .unwrap();
+
+    let plain = app_at(&s, "Mystery", "com.acme.mystery", "1.0");
+    let _ = plain;
+
+    // Dry run shows update sources and writes no learned recipe to disk.
+    s.cmd()
+        .args(["adopt", "--all", "-n"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("adopt Notes (updates from its recipe)")
+                .and(predicate::str::contains(
+                    "adopt Studio (updates from its own feed)",
+                ))
+                .and(predicate::str::contains(
+                    "adopt Mystery (no update source known)",
+                )),
+        );
+    assert!(!s.kaika_home().join("recipes/Notes.toml").exists());
+
+    // Actual adopt persists manifest + GitHub learned recipe and prints clear summary.
+    s.cmd()
+        .args(["adopt", "--all", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains(
+                "2 with update sources, 1 with no update source known (Mystery)",
+            )
+            .and(predicate::str::contains("~/.kaika/recipes/")),
+        );
+
+    let m = s.manifest();
+    assert!(m.contains("update_source = \"recipe:Notes\""), "{m}");
+    assert!(
+        m.contains("update_source = \"electron:https://dl.acme.test/mac/\""),
+        "{m}"
+    );
+
+    let rec = std::fs::read_to_string(s.kaika_home().join("recipes/Notes.toml")).unwrap();
+    assert!(
+        rec.contains("github = \"acme/notes-desktop\"")
+            && rec.contains("app = \"Notes.app\"")
+            && rec.contains("team_id = \"ABCDE12345\""),
+        "{rec}"
+    );
+
+    // Status reports Mystery under `no_update_source` (both human and additive JSON).
+    let status_out = stdout_of(&s, &["status"]);
+    assert!(
+        status_out.contains("==> No update source (1)") && status_out.contains("direct:Mystery"),
+        "{status_out}"
+    );
+    let status_json: serde_json::Value =
+        serde_json::from_str(&stdout_of(&s, &["status", "--json"])).unwrap();
+    assert_eq!(status_json["no_update_source"][0], "direct:Mystery");
+}
+
+#[test]
+fn adopt_matches_pkg_casks_and_renamed_app_casks() {
+    let s = sandbox();
+    app_at(&s, "Zoom", "us.zoom.xos", "6.0");
+    app_at(&s, "Renamed", "com.example.renamed", "1.0");
+    s.reply(
+        "brew info --cask --json=v2 zoom",
+        r#"{"casks":[{"token":"zoom","name":["Zoom Workplace","Zoom"],"artifacts":[{"pkg":["ZoomInstallerIT.pkg"]},{"uninstall":[{"pkgutil":"us.zoom.pkg.videomeeting","quit":"us.zoom.xos"}]}]}]}"#,
+    )
+    .reply(
+        "brew info --cask --json=v2 renamed",
+        r#"{"casks":[{"token":"renamed","artifacts":[{"app":[["Original.app",{"target":"Renamed.app"}]]}]}]}"#,
+    );
+
+    s.cmd()
+        .args(["adopt", "--all", "-y"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("updates through Homebrew's cask zoom").and(
+                predicate::str::contains("updates through Homebrew's cask renamed"),
+            ),
+        );
+    let m = s.manifest();
+    assert!(m.contains("update_source = \"cask:zoom\""), "{m}");
+    assert!(m.contains("update_source = \"cask:renamed\""), "{m}");
+}
+
+#[test]
+fn adopt_detects_user_symlinked_tools_and_skips_package_manager_symlinks() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let s = sandbox();
+    let local_bin = s.home.join(".local/bin");
+    std::fs::create_dir_all(&local_bin).unwrap();
+
+    // Standalone tool symlinked from user scripts dir -> should be detected & adopted.
+    let scripts = s.home.join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    let user_target = scripts.join("mycli");
+    std::fs::write(&user_target, "#!/bin/sh\necho hi\n").unwrap();
+    std::fs::set_permissions(&user_target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&user_target, local_bin.join("mycli")).unwrap();
+
+    // Symlink pointing into Homebrew Cellar -> must be skipped.
+    let cellar_bin = s.root.path().join("brew/Cellar/jq/1.7/bin");
+    std::fs::create_dir_all(&cellar_bin).unwrap();
+    let brew_target = cellar_bin.join("jq");
+    std::fs::write(&brew_target, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&brew_target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&brew_target, local_bin.join("jq")).unwrap();
+
+    let status = stdout_of(&s, &["status"]);
+    assert!(status.contains("tool:mycli"), "{status}");
+    assert!(!status.contains("tool:jq"), "{status}");
+
+    s.cmd().args(["adopt", "mycli", "-y"]).assert().success();
+    assert!(
+        s.manifest().contains("name = \"mycli\""),
+        "{}",
+        s.manifest()
+    );
+}
+
+#[test]
+fn preexisting_browser_extensions_wait_for_adoption_and_adopt_into_manifest() {
+    let s = sandbox();
+    zen_profile(&s);
+
+    let status_before: serde_json::Value =
+        serde_json::from_str(&stdout_of(&s, &["status", "--json"])).unwrap();
+    let waiting = status_before["needs_adopting"].as_array().unwrap();
+    assert!(
+        waiting.iter().any(|v| v == "zen:uBO Lite") && waiting.iter().any(|v| v == "sine:Nebula"),
+        "{status_before}"
+    );
+
+    s.cmd().args(["adopt", "--all", "-y"]).assert().success();
+    let m = s.manifest();
+    assert!(
+        m.contains("source = \"zen\"")
+            && m.contains("name = \"uBO Lite\"")
+            && m.contains("reference = \"ub@x\"")
+            && m.contains("source = \"sine\"")
+            && m.contains("name = \"Nebula\""),
+        "{m}"
+    );
+
+    let status_after: serde_json::Value =
+        serde_json::from_str(&stdout_of(&s, &["status", "--json"])).unwrap();
+    assert!(
+        status_after["needs_adopting"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{status_after}"
+    );
+}
+
+// ---------- Task 2: config overhaul ----------
+
+#[test]
+fn config_subcommands_display_unset_reset_and_edit() {
+    let s = sandbox();
+
+    // Self-documenting table output.
+    let table = stdout_of(&s, &["config"]);
+    for want in [
+        "KEY",
+        "VALUE",
+        "DESCRIPTION",
+        "group_with_ai",
+        "default_browser",
+        "default_editor",
+        "zap_by_default",
+        "offline_check",
+        "extra_app_dirs",
+        "extra_bin_dirs",
+        "(default)",
+    ] {
+        assert!(table.contains(want), "missing {want} in:\n{table}");
+    }
+
+    // Backwards-compatible + structured --json output.
+    let cfg_json: serde_json::Value =
+        serde_json::from_str(&stdout_of(&s, &["config", "--json"])).unwrap();
+    assert!(cfg_json["order"].is_string());
+    let keys = cfg_json["keys"].as_array().unwrap();
+    assert!(
+        keys.iter()
+            .any(|k| k["key"] == "zap_by_default" && k["is_default"] == true),
+        "{cfg_json}"
+    );
+
+    // set + unset single key.
+    s.cmd()
+        .args(["config", "set", "default_browser", "zen"])
+        .assert()
+        .success();
+    assert_eq!(
+        stdout_of(&s, &["config", "get", "default_browser"]),
+        "zen\n"
+    );
+    s.cmd()
+        .args(["config", "unset", "default_browser"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("reset default_browser to default"));
+    assert_eq!(stdout_of(&s, &["config", "get", "default_browser"]), "\n");
+
+    // set several keys then reset all.
+    s.cmd()
+        .args(["config", "set", "zap_by_default", "on"])
+        .assert()
+        .success();
+    s.cmd()
+        .args(["config", "set", "offline_check", "off"])
+        .assert()
+        .success();
+    s.cmd().args(["config", "reset"]).assert().success().stdout(
+        predicate::str::contains("zap_by_default").and(predicate::str::contains("offline_check")),
+    );
+    assert_eq!(stdout_of(&s, &["config", "get", "zap_by_default"]), "off\n");
+    assert_eq!(stdout_of(&s, &["config", "get", "offline_check"]), "on\n");
+
+    // `config edit` creates commented template if missing, runs $EDITOR, and validates TOML.
+    let _ = std::fs::remove_file(s.kaika_home().join("kaika.toml"));
+    s.custom_stub("fakeedit", "printf '\nzap_by_default = \"on\"\n' >> \"$1\"");
+    s.cmd()
+        .env("EDITOR", "fakeedit")
+        .args(["config", "edit"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("saved valid configuration"));
+    let written = std::fs::read_to_string(s.kaika_home().join("kaika.toml")).unwrap();
+    assert!(
+        written.contains("# kaika configuration") && written.contains("zap_by_default = \"on\""),
+        "{written}"
+    );
+    assert_eq!(stdout_of(&s, &["config", "get", "zap_by_default"]), "on\n");
+
+    // If editor leaves broken TOML, `config edit` fails with a clear message, and `config reset` recovers.
+    s.custom_stub("badedit", "printf 'broken = [[[\n' > \"$1\"");
+    s.cmd()
+        .env("EDITOR", "badedit")
+        .args(["config", "edit"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("invalid after editing"));
+    s.cmd().args(["config", "reset"]).assert().success();
+    assert_eq!(stdout_of(&s, &["config", "get", "zap_by_default"]), "off\n");
+}
+
+#[test]
+fn config_keys_control_default_browser_default_editor_zap_offline_ai_groups_and_extra_dirs() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = sandbox();
+
+    // 1. zap_by_default = on passes --zap to cask uninstall without CLI --zap.
+    s.reply("brew list --cask --versions", "zen 1.0\n");
+    s.cmd()
+        .args(["config", "set", "zap_by_default", "on"])
+        .assert()
+        .success();
+    s.cmd().args(["uninstall", "zen", "-y"]).assert().success();
+    assert!(
+        s.calls().contains("brew uninstall --cask --zap zen"),
+        "{}",
+        s.calls()
+    );
+
+    // 2. offline_check = off skips connectivity probe.
+    s.reply("brew search --formula jq", "jq\n");
+    s.stub("curl", 7, Match::Exact); // probes fail if called
+    s.cmd()
+        .args(["config", "set", "offline_check", "off"])
+        .assert()
+        .success();
+    s.cmd().args(["search", "jq"]).assert().success();
+
+    // 3. default_browser resolves multi-browser ambiguity.
+    std::fs::create_dir_all(s.apps.join("Zen.app")).unwrap();
+    std::fs::create_dir_all(s.apps.join("Google Chrome.app")).unwrap();
+    let zen = s.home.join("Library/Application Support/zen");
+    let profile = zen.join("Profiles/p.main");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(
+        zen.join("installs.ini"),
+        "[ABC]\nDefault=Profiles/p.main\nLocked=1\n",
+    )
+    .unwrap();
+    let amo = serde_json::json!({"results":[{
+        "guid":"ubol@x","slug":"ubol","name":{"en-US":"uBO Lite"},"average_daily_users":30000,
+        "promoted":[{"category":"recommended"}],
+        "current_version":{"version":"2.0","file":{"url":"https://addons.mozilla.org/ubol.xpi","hash":"sha256:00"}}
+    }]});
+    std::fs::write(s.resp.join("amo.json"), amo.to_string()).unwrap();
+    s.custom_stub(
+        "curl",
+        r#"case "$*" in *addons.mozilla.org/api*) cat "$KAIKA_STUB_DIR/amo.json" ;; esac"#,
+    );
+    s.cmd()
+        .args(["config", "set", "default_browser", "zen"])
+        .assert()
+        .success();
+    s.cmd()
+        .args(["install", "ubo lite browser ext", "-n"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("p.main/extensions/ubol@x.xpi"));
+
+    // 4. default_editor resolves multi-editor ambiguity.
+    s.stub("code", 0, Match::Exact);
+    s.stub("cursor", 0, Match::Exact);
+    let ovsx = r#"{"extensions":[{"namespace":"esbenp","name":"prettier-vscode","displayName":"Prettier","downloadCount":5000000,"verified":true}]}"#;
+    std::fs::write(s.resp.join("ovsx.json"), ovsx).unwrap();
+    s.custom_stub(
+        "curl",
+        r#"case "$*" in *open-vsx.org*) cat "$KAIKA_STUB_DIR/ovsx.json" ;; esac"#,
+    );
+    s.cmd()
+        .args(["config", "set", "default_editor", "cursor"])
+        .assert()
+        .success();
+    s.cmd()
+        .args(["install", "prettier extension", "-n"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "cursor --install-extension esbenp.prettier-vscode",
+        ));
+
+    // 5. group_with_ai = off skips Gemini grouping even with models on + key set.
+    s.reply("brew leaves", "ripgrep\n")
+        .reply("brew list --formula --versions", "ripgrep 14\n");
+    s.cmd()
+        .args(["config", "set", "group_with_ai", "off"])
+        .assert()
+        .success();
+    let list_out = s
+        .cmd()
+        .env("COLUMNS", "80")
+        .env("KAIKA_MODELS", "on")
+        .env("GEMINI_API_KEY", "k")
+        .arg("list")
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_text = String::from_utf8_lossy(&list_out.stdout);
+    assert!(
+        list_text.contains("==> Developer tools (1)") && !list_text.contains("in the background"),
+        "{list_text}"
+    );
+
+    // 6. extra_app_dirs and extra_bin_dirs discover apps and tools outside default folders.
+    let custom_apps = s.home.join("MyApps");
+    let custom_app = custom_apps.join("CustomTool.app");
+    std::fs::create_dir_all(custom_app.join("Contents")).unwrap();
+    std::fs::write(
+        custom_app.join("Contents/Info.plist"),
+        "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.me.custom</string><key>CFBundleShortVersionString</key><string>1.0</string></dict></plist>",
+    )
+    .unwrap();
+    let custom_bins = s.home.join("MyBins");
+    std::fs::create_dir_all(&custom_bins).unwrap();
+    let bin_file = custom_bins.join("extra-cli");
+    std::fs::write(&bin_file, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&bin_file, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    s.cmd()
+        .args(["config", "set", "extra_app_dirs", "~/MyApps"])
+        .assert()
+        .success();
+    s.cmd()
+        .args(["config", "set", "extra_bin_dirs", "~/MyBins"])
+        .assert()
+        .success();
+    let status = stdout_of(&s, &["status"]);
+    assert!(
+        status.contains("app:CustomTool") && status.contains("tool:extra-cli"),
+        "{status}"
+    );
 }

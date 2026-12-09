@@ -132,19 +132,27 @@ does not try again unless you name it. When `upgrade --all` upgrades running GUI
 
 ## Apps installed without kaika
 
-They are listed, and `kaika status` shows them as waiting to be adopted: apps, also in folders inside the applications
-folders, packages that `brew`, `npm`, `uv`, `mas`, `pip`, `cargo` or an editor already has, and programs copied into
-`/usr/local/bin`, `~/.local/bin` or `~/bin`. `kaika adopt <name>` or `kaika adopt --all` takes them in, after showing
-the plan (`-n` only shows it). `kaika unadopt <name>` removes entries from `manifest.toml` without uninstalling them.
-`kaika config set adopt on` makes every command adopt automatically.
+They are listed, and `kaika status` shows them as waiting to be adopted: apps (including in folders inside the applications
+folders and any `extra_app_dirs`), packages that `brew`, `npm`, `uv`, `mas`, `pip`, `cargo` or an editor already has,
+pre-existing browser extensions and Sine mods not yet in `manifest.toml`, and standalone executables (including user
+symlinks, while skipping symlinks into Homebrew/Cargo/uv/node_modules trees) in `/usr/local/bin`, `~/.local/bin`, `~/bin`,
+or `extra_bin_dirs`. `kaika adopt <name>` or `kaika adopt --all` takes them in, after showing the plan (`-n` only shows it).
+`kaika unadopt <name>` removes entries from `manifest.toml` without uninstalling them. `kaika config set adopt on` makes
+every command adopt automatically.
 
-Adopting changes only kaika's records. Each thing gets the best update source found: the recipe of that name, the cask
-that installs exactly that bundle (handed to Homebrew at its first `upgrade`, shown in the plan), or the app's own
-Sparkle feed. An app with none can still be uninstalled (to the Trash). Apple's apps and other programs' helpers are
-recorded as part of macOS and are not removed.
+Adopting changes only kaika's records. Each app gets the best update source found: the recipe of that name, the Homebrew
+cask that installs that bundle (including renamed `.app` targets and `.pkg`-based casks matched via `name[]`, `pkgutil`,
+`quit`, or `zap`, handed to Homebrew at its first `upgrade`), the app's Sparkle feed (`SUFeedURL`), or its Electron
+`Contents/Resources/app-update.yml` (GitHub providers save a learned recipe so both `outdated` and `upgrade` work natively;
+generic HTTPS feeds are recorded as `electron:<url>`). When `kaika adopt` finishes, it summarizes how many items gained
+update sources vs which apps have no known update source (also surfaced in `kaika status`), and hints how to add a recipe
+or reinstall via URL. An app with no update source can still be uninstalled (to the Trash). Apple's apps and other programs'
+helpers are recorded as part of macOS and are not removed.
 
-Browser extensions and Sine mods are listed without adopting. `uninstall` moves a Firefox or Zen extension, or a Sine
-mod, to the Trash; an open browser is quit first and opened again, as the plan says. For Chrome, Brave, and Edge extensions installed outside External Extensions, kaika opens the extension's page so you can click Remove.
+Pre-existing browser extensions and Sine mods can be adopted into `manifest.toml` or removed directly. `uninstall` moves a
+Firefox or Zen extension, or a Sine mod, to the Trash; an open browser is quit first and opened again, as the plan says.
+For Chrome, Brave, and Edge extensions installed outside External Extensions, kaika opens the extension's page so you can
+click Remove.
 
 ## Status, and answers without waiting
 
@@ -205,10 +213,39 @@ package, and `--json` is unchanged.
 
 With a Gemini key the groups are chosen by `gemini-3.8-flash` from `source:name` pairs, once per item, remembered in
 `~/.kaika/groups.toml`. That sends the names of your installed software to Google. Browser and editor extensions are
-never sent. Without a key, or with models off, the grouping goes by source.
+never sent. Without a key, with `models` off, or with `kaika config set group_with_ai off`, the grouping goes by source.
 
 Gemini can take half a minute, so `list` never waits for it: new items are shown under a group chosen by source while
 kaika asks in the background, and move into place the next time.
+
+## Configuration
+
+`kaika config` manages `~/.kaika/kaika.toml`:
+
+```bash
+kaika config                         # show all settings, current values, defaults, and descriptions
+kaika config get <key>               # print the bare value (for scripting)
+kaika config set <key> <value>       # validate and save a setting
+kaika config unset <key>             # reset one setting back to its default
+kaika config reset                   # reset all settings back to defaults (also recovers corrupt files)
+kaika config path                    # print the path to ~/.kaika/kaika.toml
+kaika config edit                    # open ~/.kaika/kaika.toml in $VISUAL/$EDITOR/vi (creates a commented template if missing) and validate on save
+```
+
+| Key | Default | Values | Purpose |
+|---|---|---|---|
+| `order` | `brew,cask,uv,npm,mas,direct` | comma-separated backend ids | Backend priority order when a package exists in several sources |
+| `models` | `on` | `on \| off` | Allow Gemini AI disambiguation and web discovery |
+| `group_with_ai` | `on` | `on \| off` | Allow sending installed package names to Gemini Flash to organize `kaika list` groups |
+| `key_command` | *(empty)* | shell command | Command that prints the Gemini API key on stdout (e.g. from a password manager) |
+| `key_store` | *(empty)* | `keychain \| none` | Where `kaika setup` stores the Gemini API key |
+| `adopt` | `off` | `on \| off` | Auto-adopt unmanaged apps, tools, and packages on commands |
+| `default_browser` | *(empty)* | `zen \| firefox \| chrome \| brave \| edge \| none` | Preferred browser for extension installs when several browsers are installed |
+| `default_editor` | *(empty)* | `vscode \| cursor \| windsurf \| none` | Preferred editor for extension installs when several editors are installed |
+| `zap_by_default` | `off` | `on \| off` | Always remove app support files, caches, and preferences on `kaika uninstall` |
+| `offline_check` | `on` | `on \| off` | Run the quick online connectivity check before network commands |
+| `extra_app_dirs` | *(empty)* | comma-separated paths | Extra folders to scan for `.app` bundles (supports `~`) |
+| `extra_bin_dirs` | *(empty)* | comma-separated paths | Extra folders to scan for standalone CLI binaries (supports `~`) |
 
 ## Missing tools
 

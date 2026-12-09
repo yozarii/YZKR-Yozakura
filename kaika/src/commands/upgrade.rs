@@ -486,6 +486,13 @@ fn plan_one(
                             e.name
                         ),
                     ),
+                    Handover::NoCask if e.update_source.starts_with("electron:") => say(
+                        ctx,
+                        &format!(
+                            "{} updates itself from its own feed; kaika can still uninstall it",
+                            e.name
+                        ),
+                    ),
                     Handover::NoCask => say(
                         ctx,
                         &format!(

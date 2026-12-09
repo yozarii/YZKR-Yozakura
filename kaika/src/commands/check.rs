@@ -34,6 +34,37 @@ struct Cask {
     apps: Vec<String>,
 }
 
+/// Extract installed `.app` bundle filenames from a Homebrew `--json=v2` cask object.
+/// Handles both plain strings (`"Foo.app"`) and renamed pairs (`["Foo.app", { "target": "Bar.app" }]`).
+pub(super) fn cask_app_names(cask: &Value) -> Vec<String> {
+    let base = |s: &str| {
+        Path::new(s)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(s)
+            .to_string()
+    };
+    cask["artifacts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x["app"].as_array())
+        .flatten()
+        .filter_map(|item| {
+            if let Some(s) = item.as_str() {
+                Some(base(s))
+            } else if let Some(pair) = item.as_array() {
+                pair.get(1)
+                    .and_then(|opts| opts["target"].as_str())
+                    .or_else(|| pair.first().and_then(|v| v.as_str()))
+                    .map(base)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn casks(ctx: &Ctx, tokens: &[String]) -> BTreeMap<String, Cask> {
     if tokens.is_empty() || !ctx.r.exists("brew") {
         return BTreeMap::new();
@@ -55,14 +86,7 @@ fn casks(ctx: &Ctx, tokens: &[String]) -> BTreeMap<String, Cask> {
                     version: text("version").split(',').next().unwrap_or_default().into(),
                     url: text("url"),
                     auto_updates: c["auto_updates"] == true,
-                    apps: c["artifacts"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|x| x["app"].as_array())
-                        .flatten()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect(),
+                    apps: cask_app_names(c),
                 },
             ))
         })
@@ -259,31 +283,64 @@ fn from_appcast(r: &dyn Runner, plist: &InfoPlist, feed: &str) -> Declared {
     }
 }
 
+/// Parsed `Contents/Resources/app-update.yml` from an electron-updater app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ElectronUpdate {
+    GitHub { owner: String, repo: String },
+    Generic { url: String, channel: String },
+}
+
+/// Read a single top-level `key: value` scalar from a simple YAML file like `app-update.yml` or `latest-mac.yml`.
+pub(super) fn yaml_field(text: &str, name: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        l.trim_start()
+            .strip_prefix(name)?
+            .strip_prefix(':')
+            .map(|v| v.trim().trim_matches(['\'', '"']).to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
+/// Parse an electron-updater `app-update.yml` payload.
+pub(super) fn parse_electron_yml(yml: &str) -> Option<ElectronUpdate> {
+    match yaml_field(yml, "provider").as_deref() {
+        Some("github") => {
+            let owner = yaml_field(yml, "owner")?;
+            let repo = yaml_field(yml, "repo")?;
+            let valid = |s: &str| {
+                !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+            };
+            (valid(&owner) && valid(&repo)).then_some(ElectronUpdate::GitHub { owner, repo })
+        }
+        Some("generic") => {
+            let url = yaml_field(yml, "url").filter(|u| u.starts_with("https://"))?;
+            let channel = yaml_field(yml, "channel").unwrap_or_else(|| "latest".into());
+            Some(ElectronUpdate::Generic { url, channel })
+        }
+        _ => None,
+    }
+}
+
+/// Read and parse `Contents/Resources/app-update.yml` inside an `.app` bundle, if present and supported.
+pub(super) fn electron_update(app_path: &Path) -> Option<ElectronUpdate> {
+    let yml = std::fs::read_to_string(app_path.join("Contents/Resources/app-update.yml")).ok()?;
+    parse_electron_yml(&yml)
+}
+
 /// electron-updater leaves `app-update.yml` in the app: a download folder, or a GitHub project.
-fn from_electron(r: &dyn Runner, plist: &InfoPlist, yml: &str) -> Declared {
-    let field = |text: &str, name: &str| {
-        text.lines().find_map(|l| {
-            l.strip_prefix(name)?
-                .strip_prefix(':')
-                .map(|v| v.trim().trim_matches(['\'', '"']).to_string())
-        })
-    };
-    let latest = match field(yml, "provider").as_deref() {
-        Some("generic") => field(yml, "url")
-            .filter(|url| url.starts_with("https://"))
-            .and_then(|url| {
-                let channel = field(yml, "channel").unwrap_or_else(|| "latest".into());
-                let url = url.trim_end_matches('/');
-                // Apple silicon builds are announced beside the Intel ones, or in the only file there is.
-                let arm = cfg!(target_arch = "aarch64").then(|| format!("{channel}-arm64-mac.yml"));
-                arm.into_iter()
-                    .chain([format!("{channel}-mac.yml")])
-                    .find_map(|f| field(&get_text(r, &format!("{url}/{f}")), "version"))
-            }),
-        Some("github") => field(yml, "owner")
-            .zip(field(yml, "repo"))
-            .and_then(|(owner, repo)| github_release(r, &owner, &repo)),
-        _ => return Declared::Nothing,
+fn from_electron(r: &dyn Runner, plist: &InfoPlist, update: ElectronUpdate) -> Declared {
+    let latest = match update {
+        ElectronUpdate::Generic { url, channel } => {
+            let url = url.trim_end_matches('/');
+            // Apple silicon builds are announced beside the Intel ones, or in the only file there is.
+            let arm = cfg!(target_arch = "aarch64").then(|| format!("{channel}-arm64-mac.yml"));
+            arm.into_iter()
+                .chain([format!("{channel}-mac.yml")])
+                .find_map(|f| yaml_field(&get_text(r, &format!("{url}/{f}")), "version"))
+        }
+        ElectronUpdate::GitHub { owner, repo } => github_release(r, &owner, &repo),
     };
     found(on_disk(plist), latest, false)
 }
@@ -301,9 +358,9 @@ fn declared(r: &dyn Runner, path: &Path, plist: &InfoPlist, cc: &str) -> Declare
     if feed.starts_with("https://") {
         return from_appcast(r, plist, feed);
     }
-    match std::fs::read_to_string(path.join("Contents/Resources/app-update.yml")) {
-        Ok(yml) => from_electron(r, plist, &yml),
-        Err(_) => Declared::Nothing,
+    match electron_update(path) {
+        Some(update) => from_electron(r, plist, update),
+        None => Declared::Nothing,
     }
 }
 
@@ -765,5 +822,39 @@ mod tests {
         assert!(part_of_app_in(&ids, "x.drive.shortcuts.sheets"));
         assert!(!part_of_app_in(&ids, "x.drive"));
         assert!(!part_of_app_in(&ids, "com.other.app.helper"));
+    }
+
+    #[test]
+    fn electron_yml_parses_github_and_generic_and_rejects_plain_http() {
+        assert_eq!(
+            super::parse_electron_yml("provider: github\nowner: acme\nrepo: desktop\n"),
+            Some(super::ElectronUpdate::GitHub {
+                owner: "acme".into(),
+                repo: "desktop".into(),
+            })
+        );
+        assert_eq!(
+            super::parse_electron_yml(
+                "provider: generic\nurl: 'https://dl.acme.test/mac/'\nchannel: stable\n"
+            ),
+            Some(super::ElectronUpdate::Generic {
+                url: "https://dl.acme.test/mac/".into(),
+                channel: "stable".into(),
+            })
+        );
+        assert_eq!(
+            super::parse_electron_yml("provider: generic\nurl: http://insecure.test/mac/\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn cask_app_names_extracts_plain_and_renamed_targets() {
+        let v = serde_json::json!({
+            "artifacts": [
+                {"app": ["Plain.app", ["Source.app", {"target": "/Applications/Renamed.app"}]]}
+            ]
+        });
+        assert_eq!(super::cask_app_names(&v), vec!["Plain.app", "Renamed.app"]);
     }
 }

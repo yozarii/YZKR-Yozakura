@@ -3,6 +3,7 @@
 use crate::browser::{self, Place};
 use crate::direct::Job;
 use crate::manifest::Entry;
+use crate::recipe::Recipe;
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -28,6 +29,8 @@ pub enum Action {
     Adopt {
         entry: Box<Entry>,
         how: String,
+        /// Learned recipe (e.g. from a Sparkle feed or Electron `app-update.yml`) saved when the adoption executes.
+        recipe: Option<Box<Recipe>>,
     },
     /// Quit these running apps and open them again.
     Restart {
@@ -93,7 +96,7 @@ impl Action {
             Action::Record { source, name, .. } => {
                 format!("record {source}:{name} in the manifest")
             }
-            Action::Adopt { entry, how } => format!("adopt {} ({how})", entry.name),
+            Action::Adopt { entry, how, .. } => format!("adopt {} ({how})", entry.name),
             Action::Unrecord { source, name } => {
                 format!("remove {source}:{name} from the manifest")
             }

@@ -405,13 +405,20 @@ fn pick_editor(ctx: &Ctx, named: Option<&str>) -> KResult<&'static str> {
         .collect();
     let id = match (named, here.as_slice()) {
         (Some(n), _) => n,
-        (None, []) => "vscode",
+        (None, []) => ctx.cfg.default_editor.as_deref().unwrap_or("vscode"),
         (None, [one]) => one,
         (None, several) => {
-            return Err(KErr::fail(format!(
-                "several editors are installed ({}); say which one in the query; nothing changed",
-                several.join(", ")
-            )));
+            if let Some(pref) = ctx.cfg.default_editor.as_deref()
+                && let Some(&chosen) = several.iter().find(|&&e| e == pref)
+            {
+                chosen
+            } else {
+                return Err(KErr::fail(format!(
+                    "several editors are installed ({}); say which one in the query or set `kaika config set default_editor {}`; nothing changed",
+                    several.join(", "),
+                    several[0]
+                )));
+            }
         }
     };
     let editor = crate::backend::editor::by_id(id).ok_or_else(|| KErr::fail("unknown editor"))?;

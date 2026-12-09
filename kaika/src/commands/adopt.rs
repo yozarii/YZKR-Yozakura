@@ -3,16 +3,20 @@
 //!
 //! Only kaika's own records change. Nothing about the app, and nothing in Homebrew, is touched: each outside app gets
 //! a `direct` manifest entry (so `uninstall` works) with the best update source found for it, in this order: the
-//! recipe of that name, the cask that installs exactly this bundle (handed to Homebrew at the first `upgrade`, in a
-//! plan like any other), the app's own Sparkle feed. Packages a backend already manages are only written down, as are
-//! programs copied into a `bin` folder. Apple's own apps are recorded as part of macOS; folders without a bundle
-//! identifier are left alone. Adopted things that are gone are forgotten.
+//! recipe of that name, the cask that installs this bundle (handed to Homebrew at the first `upgrade`, in a plan like
+//! any other), the app's Sparkle feed, or its Electron `app-update.yml`. Packages a backend already manages and browser
+//! extensions are only written down, as are standalone programs in a `bin` folder. Apple's own apps are recorded as
+//! part of macOS; folders without a bundle identifier are left alone. Adopted things that are gone are forgotten.
 
-use super::check::{all_bundle_ids, part_of_app_in};
+use super::check::{
+    ElectronUpdate, all_bundle_ids, cask_app_names, electron_update, part_of_app_in,
+};
 use super::rows::{Row, Scan, rows_from, scan};
 use super::run::run_plan;
 use super::{Ctx, KErr, KResult, say, step};
+use crate::asset::glob_match;
 use crate::backend;
+use crate::browser;
 use crate::cli::Act;
 use crate::manifest::{Entry, Manifest, now};
 use crate::paths::InfoPlist;
@@ -22,12 +26,22 @@ use crate::rules::{Rules, covers};
 use crate::runner::argv;
 use crate::select;
 use crate::verify::parse_team_id;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// `resolved_by` of an entry kaika did not install.
 pub(super) const ADOPTED: &str = "adopted";
+
+/// A manifest entry ready to be adopted, plus an optional learned recipe to persist when adoption runs.
+struct Adopted {
+    entry: Entry,
+    recipe: Option<Recipe>,
+}
+
+fn is_backend_or_browser(source: &str) -> bool {
+    backend::by_id(source).is_some() || browser::is_source(source)
+}
 
 /// Forget adopted things that are gone and, if the user asked for that (`config set adopt on`), record everything
 /// kaika has not recorded yet. Returns the scan of the package managers it made, for a command that goes on to list
@@ -37,7 +51,7 @@ pub(super) fn adopt(ctx: &Ctx) -> KResult<Scan> {
     let mut dirty = follow_disk(ctx, &mut m);
     let scanned = scan(ctx);
     let rows = rows_from(ctx, &scanned)?;
-    // Adopted things that are gone: a file that was deleted, or a package its backend no longer reports.
+    // Adopted things that are gone: a file that was deleted, or a package/add-on its backend/browser no longer reports.
     let gone: Vec<(String, String)> = m
         .packages
         .iter()
@@ -45,6 +59,12 @@ pub(super) fn adopt(ctx: &Ctx) -> KResult<Scan> {
         .filter(|e| {
             if !e.path.is_empty() {
                 !Path::new(&e.path).exists()
+            } else if browser::is_source(&e.source) {
+                !rows.iter().any(|r| {
+                    r.source == e.source
+                        && (r.name == e.name
+                            || (!e.reference.is_empty() && r.reference == e.reference))
+                })
             } else {
                 backend::by_id(&e.source).is_some_and(|b| ctx.r.exists(b.tool()))
                     && !rows
@@ -63,7 +83,7 @@ pub(super) fn adopt(ctx: &Ctx) -> KResult<Scan> {
         let mut packages = 0;
         let mut loose_other = vec![];
         for row in loose {
-            if backend::by_id(&row.source).is_some() {
+            if is_backend_or_browser(&row.source) {
                 m.upsert(package(row));
                 packages += 1;
                 dirty = true;
@@ -80,15 +100,21 @@ pub(super) fn adopt(ctx: &Ctx) -> KResult<Scan> {
             let mut cask_cache = HashMap::new();
             for row in loose_other {
                 // A cask's app under another name needs no record of its own.
-                let Some(entry) =
+                let Some(adopted) =
                     entry_for(ctx, row, &rows, &bundle_ids, &recipes, &mut cask_cache)
                 else {
                     continue;
                 };
-                if entry.source != "system" {
-                    step(ctx, &format!("Adopted {} ({})", entry.name, how(&entry)));
+                if let Some(rec) = &adopted.recipe {
+                    let _ = recipe::save_learned(&ctx.dirs, rec);
                 }
-                m.upsert(entry);
+                if adopted.entry.source != "system" {
+                    step(
+                        ctx,
+                        &format!("Adopted {} ({})", adopted.entry.name, how(&adopted.entry)),
+                    );
+                }
+                m.upsert(adopted.entry);
                 dirty = true;
             }
         }
@@ -180,7 +206,7 @@ pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
         return Ok(());
     }
     let m = Manifest::load(&ctx.dirs)?;
-    let needs_app_scan = wanted.iter().any(|r| backend::by_id(&r.source).is_none());
+    let needs_app_scan = wanted.iter().any(|r| !is_backend_or_browser(&r.source));
     let bundle_ids = if needs_app_scan {
         all_bundle_ids(ctx)
     } else {
@@ -192,31 +218,52 @@ pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
         vec![]
     };
     let mut cask_cache = HashMap::new();
-    let actions = wanted
+    let mut with_updates = 0usize;
+    let mut no_update_source: Vec<String> = vec![];
+    let actions: Vec<Action> = wanted
         .into_iter()
         .map(|row| {
             // Already recorded: what is left is for Homebrew to take it over.
             if row.managed
                 && let Some(token) = m.get("direct", &row.name).and_then(Entry::cask_token)
             {
+                with_updates += 1;
                 return Action::HandOver {
                     name: row.name.clone(),
                     token: token.into(),
                 };
             }
-            let entry = if backend::by_id(&row.source).is_some() {
-                package(row)
+            let adopted = if is_backend_or_browser(&row.source) {
+                Adopted {
+                    entry: package(row),
+                    recipe: None,
+                }
             } else {
                 // Asked for by name, a cask's app under another name is recorded as part of that.
-                entry_for(ctx, row, &rows, &bundle_ids, &recipes, &mut cask_cache)
-                    .unwrap_or_else(|| part_of_another(ctx, row))
+                entry_for(ctx, row, &rows, &bundle_ids, &recipes, &mut cask_cache).unwrap_or_else(
+                    || Adopted {
+                        entry: part_of_another(ctx, row),
+                        recipe: None,
+                    },
+                )
             };
+            if adopted.entry.source == "direct" && adopted.entry.path.ends_with(".app") {
+                if adopted.entry.update_source.is_empty() {
+                    no_update_source.push(adopted.entry.name.clone());
+                } else {
+                    with_updates += 1;
+                }
+            } else if adopted.entry.source != "system" && adopted.entry.source != "direct" {
+                with_updates += 1;
+            }
             Action::Adopt {
-                how: how(&entry),
-                entry: Box::new(entry),
+                how: how(&adopted.entry),
+                entry: Box::new(adopted.entry),
+                recipe: adopted.recipe.map(Box::new),
             }
         })
         .collect();
+    let total = actions.len();
     let plan = Plan {
         title: if all {
             "adopt everything".into()
@@ -227,8 +274,40 @@ pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
         warnings: vec![],
         keep_going: false,
     };
-    run_plan(ctx, plan, act)?;
+    let ran = run_plan(ctx, plan, act)?;
+    if ran && !ctx.json {
+        report_adoption_summary(ctx, total, with_updates, &mut no_update_source);
+    }
     Ok(())
+}
+
+fn report_adoption_summary(
+    ctx: &Ctx,
+    total: usize,
+    with_updates: usize,
+    no_update_source: &mut [String],
+) {
+    let plural = if total == 1 { "" } else { "s" };
+    if !no_update_source.is_empty() {
+        no_update_source.sort();
+        say(
+            ctx,
+            &format!(
+                "Adopted {total} item{plural}: {with_updates} with update sources, {} with no update source known ({}).",
+                no_update_source.len(),
+                no_update_source.join(", "),
+            ),
+        );
+        say(
+            ctx,
+            "Hint: reinstall via `kaika install <url>` or add a recipe in ~/.kaika/recipes/ to enable updates.",
+        );
+    } else if with_updates > 0 {
+        say(
+            ctx,
+            &format!("Adopted {total} item{plural} ({with_updates} with update sources)."),
+        );
+    }
 }
 
 /// `kaika unadopt <names...>`: remove entries from `manifest.toml` without uninstalling them.
@@ -279,7 +358,7 @@ pub(super) fn unadopt(ctx: &Ctx, names: &[String]) -> KResult {
     Ok(())
 }
 
-/// A package its backend already manages: only to be written down.
+/// A package or browser add-on its backend/browser already manages: only to be written down.
 fn package(row: &Row) -> Entry {
     Entry {
         name: row.name.clone(),
@@ -299,16 +378,19 @@ fn entry_for(
     rows: &[Row],
     bundle_ids: &HashSet<String>,
     recipes: &[Recipe],
-    cask_cache: &mut HashMap<String, Option<serde_json::Value>>,
-) -> Option<Entry> {
+    cask_cache: &mut HashMap<String, Option<Value>>,
+) -> Option<Adopted> {
     if row.source == "tool" {
-        return Some(Entry {
-            name: row.name.clone(),
-            source: "direct".into(),
-            path: row.reference.clone(),
-            resolved_by: ADOPTED.into(),
-            installed_at: now(),
-            ..Default::default()
+        return Some(Adopted {
+            entry: Entry {
+                name: row.name.clone(),
+                source: "direct".into(),
+                path: row.reference.clone(),
+                resolved_by: ADOPTED.into(),
+                installed_at: now(),
+                ..Default::default()
+            },
+            recipe: None,
         });
     }
     adoptable(ctx, row, rows, bundle_ids, recipes, cask_cache)
@@ -332,6 +414,13 @@ fn how(entry: &Entry) -> String {
     if entry.source == "system" {
         return "part of macOS or of another app".into();
     }
+    if browser::is_source(&entry.source) {
+        return if entry.source == "sine" {
+            "a Sine mod".into()
+        } else {
+            format!("a {} browser extension", entry.source)
+        };
+    }
     if entry.source != "direct" {
         return format!("a {} package", entry.source);
     }
@@ -339,8 +428,8 @@ fn how(entry: &Entry) -> String {
         return "a program copied in by hand".into();
     }
     match entry.update_source.split_once(':') {
-        Some(("cask", token)) => format!("updates through Homebrew's cask {token}"),
-        Some(("appcast", _)) => "updates from its own feed".into(),
+        Some(("cask" | "kept", token)) => format!("updates through Homebrew's cask {token}"),
+        Some(("appcast" | "electron", _)) => "updates from its own feed".into(),
         Some(_) => "updates from its recipe".into(),
         None => "no update source known".into(),
     }
@@ -353,8 +442,8 @@ fn adoptable(
     rows: &[Row],
     bundle_ids: &HashSet<String>,
     recipes: &[Recipe],
-    cask_cache: &mut HashMap<String, Option<serde_json::Value>>,
-) -> Option<Entry> {
+    cask_cache: &mut HashMap<String, Option<Value>>,
+) -> Option<Adopted> {
     let path = row.reference.as_str();
     let plist = InfoPlist::read(ctx.r, Path::new(path));
     let bundle_id = plist.get("CFBundleIdentifier");
@@ -368,14 +457,17 @@ fn adoptable(
         || bundle_id.contains("url-handler")
         || part_of_app_in(bundle_ids, bundle_id)
     {
-        return Some(Entry {
-            name: row.name.clone(),
-            source: "system".into(),
-            version,
-            path: path.into(),
-            resolved_by: ADOPTED.into(),
-            installed_at: now(),
-            ..Default::default()
+        return Some(Adopted {
+            entry: Entry {
+                name: row.name.clone(),
+                source: "system".into(),
+                version,
+                path: path.into(),
+                resolved_by: ADOPTED.into(),
+                installed_at: now(),
+                ..Default::default()
+            },
+            recipe: None,
         });
     }
     let team_id = ctx
@@ -384,94 +476,243 @@ fn adoptable(
         .ok()
         .and_then(|o| parse_team_id(&format!("{}\n{}", o.stdout, o.stderr)))
         .unwrap_or_default();
-    let update_source = if recipes
+    let (update_source, learned_recipe) = if recipes
         .iter()
         .any(|r| r.name.eq_ignore_ascii_case(&row.name))
     {
-        "recipe:".to_string() + &row.name
+        ("recipe:".to_string() + &row.name, None)
     } else if let Some(token) = cask_for_cached(ctx, &row.name, bundle_id, cask_cache) {
         if rows.iter().any(|r| r.source == "cask" && r.name == token) {
             return None; // its cask is installed under a name that differs from the app's
         }
-        format!("cask:{token}")
+        (format!("cask:{token}"), None)
     } else {
-        feed_recipe(ctx, row, &plist, &team_id).unwrap_or_default()
+        feed_recipe(row, &plist, &team_id)
+            .or_else(|| electron_recipe(row, Path::new(path), &team_id))
+            .unwrap_or_default()
     };
-    Some(Entry {
-        name: row.name.clone(),
-        source: "direct".into(),
-        version,
-        path: path.into(),
-        reference: String::new(),
-        team_id,
-        update_source,
-        resolved_by: ADOPTED.into(),
-        installed_at: now(),
+    Some(Adopted {
+        entry: Entry {
+            name: row.name.clone(),
+            source: "direct".into(),
+            version,
+            path: path.into(),
+            reference: String::new(),
+            team_id,
+            update_source,
+            resolved_by: ADOPTED.into(),
+            installed_at: now(),
+        },
+        recipe: learned_recipe,
     })
 }
 
+fn slugify(s: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in s.to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            last_dash = false;
+        } else if (ch.is_whitespace() || ch == '-' || ch == '_') && !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+fn push_unique(tokens: &mut Vec<String>, token: String) {
+    if !token.is_empty() && !token.starts_with('-') && !tokens.contains(&token) {
+        tokens.push(token);
+    }
+}
+
 fn candidate_cask_tokens(name: &str, bundle_id: &str) -> Vec<String> {
-    let slug: String = name
-        .to_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join("-")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .collect();
-    if slug.is_empty() || slug.starts_with('-') {
+    let slug = slugify(name);
+    if slug.is_empty() {
         return vec![];
     }
-    let mut tokens = vec![slug.clone()];
-    if let Some(vendor) = bundle_id.split('.').nth(1).map(str::to_lowercase)
-        && !slug.starts_with(&vendor)
-        && vendor.chars().all(|c| c.is_ascii_alphanumeric())
+    let mut tokens = vec![];
+    push_unique(&mut tokens, slug.clone());
+
+    let lower = name.trim().to_lowercase();
+    let stripped = [" app", " browser", " desktop", " client"]
+        .iter()
+        .find_map(|sfx| lower.strip_suffix(sfx))
+        .map(slugify)
+        .filter(|s| !s.is_empty() && s != &slug);
+    if let Some(s) = &stripped {
+        push_unique(&mut tokens, s.clone());
+    }
+
+    let parts: Vec<&str> = bundle_id.split('.').collect();
+    let vendor = parts.get(1).map(|p| slugify(p)).filter(|v| !v.is_empty());
+    if let Some(v) = &vendor {
+        if v != &slug && v.contains(&slug) {
+            push_unique(&mut tokens, v.clone());
+        }
+        if !slug.starts_with(v) {
+            push_unique(&mut tokens, format!("{v}-{slug}"));
+        }
+        if let Some(s) = &stripped
+            && !s.starts_with(v)
+        {
+            push_unique(&mut tokens, format!("{v}-{s}"));
+        }
+    }
+
+    const GENERIC_SEGMENTS: &[&str] =
+        &["app", "mac", "macos", "desktop", "client", "helper", "main"];
+    if parts.len() >= 3
+        && let Some(last) = parts.last().map(|p| slugify(p))
+        && !last.is_empty()
+        && !GENERIC_SEGMENTS.contains(&last.as_str())
     {
-        tokens.push(format!("{vendor}-{slug}"));
+        push_unique(&mut tokens, last.clone());
+        if let Some(v) = &vendor
+            && !last.starts_with(v)
+        {
+            push_unique(&mut tokens, format!("{v}-{last}"));
+        }
     }
     tokens
 }
 
-fn cask_matches_bundle(v: &serde_json::Value, bundle: &str) -> bool {
-    v["casks"][0]["artifacts"].as_array().is_some_and(|a| {
-        a.iter()
-            .filter_map(|x| x["app"].as_array())
-            .flatten()
-            .any(|x| x.as_str() == Some(bundle))
-    })
+fn json_strings(v: &Value) -> Vec<&str> {
+    if let Some(s) = v.as_str() {
+        vec![s]
+    } else if let Some(arr) = v.as_array() {
+        arr.iter().filter_map(Value::as_str).collect()
+    } else {
+        vec![]
+    }
 }
 
-fn fetch_cask_json(ctx: &Ctx, token: &str) -> Option<serde_json::Value> {
+fn pkgutil_matches(pattern: &str, bundle_id: &str) -> bool {
+    if bundle_id.is_empty() || pattern.is_empty() {
+        return false;
+    }
+    let pat = pattern.to_lowercase();
+    let id = bundle_id.to_lowercase();
+    if pat == id {
+        return true;
+    }
+    // Only allow wildcard patterns that anchor at least one dot-separated prefix (e.g. `com.vendor.*`).
+    pat.contains('*')
+        && pat
+            .split('*')
+            .next()
+            .is_some_and(|prefix| prefix.contains('.'))
+        && glob_match(&pat, &id)
+}
+
+fn trash_matches_bundle_id(trash_path: &str, bundle_id: &str) -> bool {
+    if bundle_id.is_empty() || !bundle_id.contains('.') {
+        return false;
+    }
+    let Some(file) = Path::new(trash_path).file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let stem = file
+        .strip_suffix(".plist")
+        .or_else(|| file.strip_suffix(".savedState"))
+        .unwrap_or(file);
+    stem.eq_ignore_ascii_case(bundle_id)
+}
+
+fn cask_matches_bundle(v: &Value, name: &str, bundle_id: &str) -> bool {
+    let cask = &v["casks"][0];
+    let bundle = format!("{name}.app");
+    let app_names = cask_app_names(cask);
+    if !app_names.is_empty() {
+        return app_names.iter().any(|a| a.eq_ignore_ascii_case(&bundle));
+    }
+    let Some(artifacts) = cask["artifacts"].as_array() else {
+        return false;
+    };
+    let has_pkg = artifacts.iter().any(|x| x.get("pkg").is_some());
+    if !has_pkg {
+        return false;
+    }
+    // Check official cask display names (`name[]`) for exact case-insensitive match.
+    if cask["name"].as_array().is_some_and(|arr| {
+        arr.iter()
+            .any(|n| n.as_str().is_some_and(|s| s.eq_ignore_ascii_case(name)))
+    }) {
+        return true;
+    }
+    if bundle_id.is_empty() {
+        return false;
+    }
+    // Check `uninstall` (`pkgutil`, `quit`) and `zap` (`pkgutil`, `trash`) against `bundle_id`.
+    for art in artifacts {
+        for entry in art["uninstall"].as_array().into_iter().flatten() {
+            if json_strings(&entry["pkgutil"])
+                .into_iter()
+                .any(|p| pkgutil_matches(p, bundle_id))
+            {
+                return true;
+            }
+            if json_strings(&entry["quit"])
+                .into_iter()
+                .any(|q| q.eq_ignore_ascii_case(bundle_id))
+            {
+                return true;
+            }
+        }
+        for entry in art["zap"].as_array().into_iter().flatten() {
+            if json_strings(&entry["pkgutil"])
+                .into_iter()
+                .any(|p| pkgutil_matches(p, bundle_id))
+            {
+                return true;
+            }
+            if json_strings(&entry["trash"])
+                .into_iter()
+                .any(|t| trash_matches_bundle_id(t, bundle_id))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn fetch_cask_json(ctx: &Ctx, token: &str) -> Option<Value> {
     let o = ctx
         .r
         .run(&argv(&["brew", "info", "--cask", "--json=v2", token]))
         .ok()?;
-    serde_json::from_str::<serde_json::Value>(&o.stdout).ok()
+    serde_json::from_str::<Value>(&o.stdout).ok()
 }
 
 fn cask_for_cached(
     ctx: &Ctx,
     name: &str,
     bundle_id: &str,
-    cache: &mut HashMap<String, Option<serde_json::Value>>,
+    cache: &mut HashMap<String, Option<Value>>,
 ) -> Option<String> {
     if !ctx.r.exists("brew") {
         return None;
     }
     let tokens = candidate_cask_tokens(name, bundle_id);
-    let bundle = format!("{name}.app");
     tokens.into_iter().find(|token| {
         let entry = cache
             .entry(token.clone())
             .or_insert_with(|| fetch_cask_json(ctx, token));
         entry
             .as_ref()
-            .is_some_and(|v| cask_matches_bundle(v, &bundle))
+            .is_some_and(|v| cask_matches_bundle(v, name, bundle_id))
     })
 }
 
-/// The cask that installs exactly this bundle. Guessed names are only accepted when the cask itself lists the app's
-/// file name, so a namesake (`gemini` is another company's disk cleaner) never matches.
+/// The cask that installs this bundle. Guessed names are only accepted when the cask itself lists the app's
+/// file name (or, for `.pkg` casks, matches its `name[]` / `pkgutil` / `quit` / `zap`), so a namesake (`gemini` is
+/// another company's disk cleaner) never matches.
 pub(super) fn cask_for(ctx: &Ctx, name: &str, bundle_id: &str) -> Option<String> {
     let mut cache = HashMap::new();
     cask_for_cached(ctx, name, bundle_id, &mut cache)
@@ -483,7 +724,7 @@ pub(super) fn cask_updates_itself(ctx: &Ctx, token: &str) -> bool {
 }
 
 /// An app with a Sparkle feed gets a recipe for it, so `outdated` and `upgrade` work like for any vendor download.
-fn feed_recipe(ctx: &Ctx, row: &Row, plist: &InfoPlist, team_id: &str) -> Option<String> {
+fn feed_recipe(row: &Row, plist: &InfoPlist, team_id: &str) -> Option<(String, Option<Recipe>)> {
     let feed = plist.get("SUFeedURL");
     if !feed.starts_with("https://") {
         return None;
@@ -495,6 +736,116 @@ fn feed_recipe(ctx: &Ctx, row: &Row, plist: &InfoPlist, team_id: &str) -> Option
         team_id: (!team_id.is_empty()).then(|| team_id.to_string()),
         ..Default::default()
     };
-    recipe::save_learned(&ctx.dirs, &rec).ok()?;
-    Some(format!("appcast:{feed}"))
+    Some((format!("appcast:{feed}"), Some(rec)))
+}
+
+/// An Electron app with `Contents/Resources/app-update.yml`: GitHub provider becomes a learned recipe so both
+/// `outdated` and `upgrade` work natively; generic HTTPS provider records its feed URL.
+fn electron_recipe(row: &Row, app_path: &Path, team_id: &str) -> Option<(String, Option<Recipe>)> {
+    match electron_update(app_path)? {
+        ElectronUpdate::GitHub { owner, repo } => {
+            let rec = Recipe {
+                name: row.name.clone(),
+                github: Some(format!("{owner}/{repo}")),
+                app: Some(format!("{}.app", row.name)),
+                team_id: (!team_id.is_empty()).then(|| team_id.to_string()),
+                ..Default::default()
+            };
+            Some((format!("recipe:{}", row.name), Some(rec)))
+        }
+        ElectronUpdate::Generic { url, .. } => Some((format!("electron:{url}"), None)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_cask_tokens_covers_normalized_variants_and_bundle_id_segments() {
+        let zen = candidate_cask_tokens("Zen", "app.zen-browser.zen");
+        assert!(zen.contains(&"zen".to_string()), "{zen:?}");
+        assert!(zen.contains(&"zen-browser".to_string()), "{zen:?}");
+
+        let desk = candidate_cask_tokens("Docker Desktop", "com.docker.docker");
+        assert_eq!(desk[0], "docker-desktop");
+        assert!(desk.contains(&"docker".to_string()), "{desk:?}");
+
+        let claude = candidate_cask_tokens("Claude", "com.anthropic.claude");
+        assert_eq!(claude[0], "claude");
+        assert!(
+            claude.contains(&"anthropic-claude".to_string()),
+            "{claude:?}"
+        );
+    }
+
+    #[test]
+    fn cask_matches_plain_renamed_and_pkg_casks_without_false_positives() {
+        // Plain .app artifact
+        let plain = json!({"casks": [{"token": "claude", "artifacts": [{"app": ["Claude.app"]}]}]});
+        assert!(cask_matches_bundle(
+            &plain,
+            "Claude",
+            "com.anthropic.claude"
+        ));
+        assert!(!cask_matches_bundle(&plain, "Other", "com.other.app"));
+
+        // Renamed .app artifact: ["Source.app", { "target": "Target.app" }]
+        let renamed = json!({"casks": [{"token": "my-app", "artifacts": [{"app": [["Source.app", {"target": "Target.app"}]]}]}]});
+        assert!(cask_matches_bundle(
+            &renamed,
+            "Target",
+            "com.example.target"
+        ));
+        assert!(!cask_matches_bundle(
+            &renamed,
+            "Source",
+            "com.example.source"
+        ));
+
+        // .pkg cask matched via pkgutil / quit / name[]
+        let pkg_zoom = json!({"casks": [{
+            "token": "zoom",
+            "name": ["Zoom Workplace", "Zoom"],
+            "artifacts": [
+                {"pkg": ["ZoomInstallerIT.pkg"]},
+                {"uninstall": [{"pkgutil": "us.zoom.pkg.videomeeting", "quit": "us.zoom.xos"}]}
+            ]
+        }]});
+        assert!(cask_matches_bundle(&pkg_zoom, "zoom.us", "us.zoom.xos"));
+        assert!(cask_matches_bundle(&pkg_zoom, "Zoom", "com.unknown.id"));
+        assert!(!cask_matches_bundle(
+            &pkg_zoom,
+            "Gemini",
+            "com.google.GeminiMacOS"
+        ));
+
+        // .pkg cask with wildcard pkgutil
+        let pkg_ms = json!({"casks": [{
+            "token": "microsoft-teams",
+            "name": ["Microsoft Teams"],
+            "artifacts": [
+                {"pkg": ["MSTeams.pkg"]},
+                {"uninstall": [{"pkgutil": "com.microsoft.teams*"}]}
+            ]
+        }]});
+        assert!(cask_matches_bundle(
+            &pkg_ms,
+            "Teams",
+            "com.microsoft.teams2"
+        ));
+        assert!(!cask_matches_bundle(
+            &pkg_ms,
+            "Slack",
+            "com.tinyspeck.slackmacgap"
+        ));
+
+        // Namesake .app cask must never match wrong bundle even if name[] differs
+        let namesake = json!({"casks": [{"token": "gemini", "name": ["Gemini"], "artifacts": [{"app": ["Gemini 2.app"]}]}]});
+        assert!(!cask_matches_bundle(
+            &namesake,
+            "Gemini",
+            "com.google.GeminiMacOS"
+        ));
+    }
 }

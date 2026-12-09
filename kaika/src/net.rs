@@ -30,15 +30,20 @@ fn probe_one(r: &dyn Runner, url: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// `KAIKA_OFFLINE=1` forces offline; `KAIKA_OFFLINE_CHECK=off` skips the check.
-pub fn online(r: &dyn Runner) -> bool {
+/// `KAIKA_OFFLINE=1` forces offline; `check_enabled = false` or `KAIKA_OFFLINE_CHECK=off` skips the probe.
+pub fn online_with_check(r: &dyn Runner, check_enabled: bool) -> bool {
     if std::env::var("KAIKA_OFFLINE").as_deref() == Ok("1") {
         return false;
     }
-    if std::env::var("KAIKA_OFFLINE_CHECK").as_deref() == Ok("off") {
+    if !check_enabled || std::env::var("KAIKA_OFFLINE_CHECK").as_deref() == Ok("off") {
         return true;
     }
     probe_one(r, PROBE) || probe_one(r, PROBE_FALLBACK)
+}
+
+/// `KAIKA_OFFLINE=1` forces offline; `KAIKA_OFFLINE_CHECK=off` skips the check.
+pub fn online(r: &dyn Runner) -> bool {
+    online_with_check(r, true)
 }
 
 /// How kaika identifies itself to every site it reads.

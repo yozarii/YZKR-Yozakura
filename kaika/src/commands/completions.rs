@@ -1,6 +1,7 @@
 //! `kaika completions <zsh|bash|fish>`: print shell completion scripts with zero extra dependencies.
 
 use super::{Ctx, KErr, KResult};
+use crate::config;
 
 const COMMANDS: &[(&str, &str)] = &[
     ("install", "Install packages (name, source:name, or URL)"),
@@ -55,6 +56,7 @@ fn zsh() -> String {
     for (name, desc) in COMMANDS {
         cmds.push_str(&format!("        '{name}:{desc}'\n"));
     }
+    let cfg_keys = config::key_names().join(" ");
     format!(
         r#"#compdef kaika
 
@@ -110,7 +112,7 @@ _kaika() {{
                     _arguments '(-o --output)'{{-o,--output}}'[Write to file]:file:_files'
                     ;;
                 config)
-                    _arguments '1:action:(get set path)' '2:key:(order models key_command key_store adopt)'
+                    _arguments '1:action:(get set unset reset path edit)' '2:key:({cfg_keys})'
                     ;;
                 completions)
                     _arguments '1:shell:(zsh bash fish)'
@@ -128,6 +130,7 @@ _kaika "$@"
 fn bash() -> String {
     let names: Vec<&str> = COMMANDS.iter().map(|(n, _)| *n).collect();
     let list = names.join(" ");
+    let cfg_keys = config::key_names().join(" ");
     format!(
         r#"_kaika_completions() {{
     local cur prev cmd
@@ -149,9 +152,9 @@ fn bash() -> String {
             ;;
         config)
             if [[ $COMP_CWORD -eq 2 ]]; then
-                COMPREPLY=( $(compgen -W "get set path" -- "$cur") )
+                COMPREPLY=( $(compgen -W "get set unset reset path edit" -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "order models key_command key_store adopt" -- "$cur") )
+                COMPREPLY=( $(compgen -W "{cfg_keys}" -- "$cur") )
             fi
             ;;
         completions)
@@ -208,7 +211,13 @@ fn fish() -> String {
         "complete -c kaika -n '__fish_seen_subcommand_from schedule' -a 'on off status'\n",
     );
     out.push_str("complete -c kaika -n '__fish_seen_subcommand_from recipe' -a 'list show rm'\n");
-    out.push_str("complete -c kaika -n '__fish_seen_subcommand_from config' -a 'get set path'\n");
+    out.push_str(
+        "complete -c kaika -n '__fish_seen_subcommand_from config' -a 'get set unset reset path edit'\n",
+    );
+    let cfg_keys = config::key_names().join(" ");
+    out.push_str(&format!(
+        "complete -c kaika -n '__fish_seen_subcommand_from config; and __fish_seen_subcommand_from get set unset' -a '{cfg_keys}'\n"
+    ));
     out.push_str(
         "complete -c kaika -n '__fish_seen_subcommand_from completions' -a 'zsh bash fish'\n",
     );

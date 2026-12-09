@@ -129,13 +129,18 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
     }
     rows.extend(loose_tools(ctx, &m));
     for a in browser::addons(&ctx.dirs.home) {
+        let is_managed = m.get(a.source, &a.name).is_some()
+            || (!a.id.is_empty()
+                && m.packages
+                    .iter()
+                    .any(|e| e.source == a.source && e.reference == a.id));
         rows.push(Row {
             source: a.source.into(),
             name: a.name,
             version: a.version,
             reference: a.id,
-            managed: true,
-            waiting: false,
+            managed: is_managed,
+            waiting: !is_managed,
             app: false,
         });
     }
@@ -163,48 +168,118 @@ fn unowned_apps(dir: &Path, owned: &HashSet<String>) -> Vec<String> {
     v
 }
 
-/// Programs someone copied into a `bin` folder and kaika has not adopted: plain executables, not links into a package
-/// manager.
-fn loose_tools(ctx: &Ctx, m: &Manifest) -> Vec<Row> {
-    use std::os::unix::fs::PermissionsExt;
-    bin_folders(ctx)
-        .iter()
-        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten())
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            std::fs::symlink_metadata(p)
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-        .filter_map(|p| {
-            let name = p.file_name()?.to_str()?.to_string();
-            m.get("direct", &name).is_none().then(|| Row {
-                source: "tool".into(),
-                name,
-                version: String::new(),
-                reference: p.to_string_lossy().into_owned(),
-                managed: false,
-                waiting: true,
-                app: false,
-            })
-        })
-        .collect()
+/// Path fragments indicating a symlink target lives inside a managed package-manager tree.
+const MANAGED_TOOL_MARKERS: &[&str] = &[
+    "/opt/homebrew/Cellar/",
+    "/opt/homebrew/Caskroom/",
+    "/opt/homebrew/opt/",
+    "/usr/local/Cellar/",
+    "/usr/local/Caskroom/",
+    "/usr/local/opt/",
+    "/.cargo/bin/",
+    "/.local/share/uv/",
+    "/node_modules/",
+];
+
+fn is_managed_tool_target(target: &Path, dirs: &crate::paths::Dirs, brew: &Path) -> bool {
+    let text = target.to_string_lossy();
+    if MANAGED_TOOL_MARKERS.iter().any(|m| text.contains(m)) {
+        return true;
+    }
+    for sub in ["Cellar", "Caskroom", "opt"] {
+        let dir = brew.join(sub);
+        if target.starts_with(&dir) {
+            return true;
+        }
+        if let Ok(canon) = std::fs::canonicalize(&dir)
+            && target.starts_with(&canon)
+        {
+            return true;
+        }
+    }
+    if target.starts_with(&dirs.packages) {
+        return true;
+    }
+    if let Ok(canon) = std::fs::canonicalize(&dirs.packages)
+        && target.starts_with(&canon)
+    {
+        return true;
+    }
+    false
 }
 
-/// Where programs get copied by hand.
-pub(super) fn bin_folders(ctx: &Ctx) -> [PathBuf; 3] {
+/// Programs someone copied or symlinked into a `bin` folder that kaika has not adopted: standalone executables,
+/// excluding symlinks pointing into a managed package-manager tree.
+fn loose_tools(ctx: &Ctx, m: &Manifest) -> Vec<Row> {
+    use std::os::unix::fs::PermissionsExt;
+    let brew = crate::paths::brew_prefix();
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for dir in bin_folders(ctx) {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.filter_map(|e| e.ok()) {
+            let p = entry.path();
+            let Ok(meta) = std::fs::metadata(&p) else {
+                continue;
+            };
+            if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+                continue;
+            }
+            if std::fs::symlink_metadata(&p).is_ok_and(|sm| sm.file_type().is_symlink()) {
+                let Ok(target) = std::fs::canonicalize(&p) else {
+                    continue;
+                };
+                if is_managed_tool_target(&target, &ctx.dirs, &brew) {
+                    continue;
+                }
+            }
+            let Some(name) = p.file_name().and_then(|n| n.to_str()).map(String::from) else {
+                continue;
+            };
+            if m.get("direct", &name).is_none() && seen.insert(name.clone()) {
+                out.push(Row {
+                    source: "tool".into(),
+                    name,
+                    version: String::new(),
+                    reference: p.to_string_lossy().into_owned(),
+                    managed: false,
+                    waiting: true,
+                    app: false,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Where standalone command-line tools live, including any `extra_bin_dirs` from config.
+pub(super) fn bin_folders(ctx: &Ctx) -> Vec<PathBuf> {
     let home = &ctx.dirs.home;
-    [
+    let mut v = vec![
         ctx.dirs.local_bin.clone(),
         home.join(".local/bin"),
         home.join("bin"),
-    ]
+    ];
+    for extra in ctx.cfg.extra_bin_dirs(home) {
+        if !v.contains(&extra) {
+            v.push(extra);
+        }
+    }
+    v
 }
 
-/// The applications folders and the folders directly inside them, where people sort their apps.
+/// The applications folders (plus any `extra_app_dirs` from config) and the folders directly inside them.
 pub(super) fn app_folders(ctx: &Ctx) -> Vec<PathBuf> {
+    let mut tops = vec![ctx.dirs.apps.clone(), ctx.dirs.home.join("Applications")];
+    for extra in ctx.cfg.extra_app_dirs(&ctx.dirs.home) {
+        if !tops.contains(&extra) {
+            tops.push(extra);
+        }
+    }
     let mut v = vec![];
-    for top in [ctx.dirs.apps.clone(), ctx.dirs.home.join("Applications")] {
+    for top in tops {
         let mut inside: Vec<PathBuf> = std::fs::read_dir(&top)
             .into_iter()
             .flatten()
@@ -336,7 +411,7 @@ fn lines(rows: &[&Row], name: usize, version: usize) {
 fn grouped(ctx: &Ctx, known: &Known, wanted: &str, all: bool, width: usize) -> KResult {
     let rows = &known.rows;
     let items = items(rows);
-    let decider = ctx.cfg.models_enabled().then_some(ctx.decider);
+    let decider = ctx.cfg.group_with_ai_enabled().then_some(ctx.decider);
     let assigned = groups::assign(&ctx.dirs, decider, &items);
     let of = assigned.groups;
     // A saved answer has a refresh on its way already, and that groups too.
@@ -491,5 +566,34 @@ mod tests {
     #[test]
     fn missing_directory_is_empty() {
         assert!(unowned_apps(Path::new("/definitely/not/here"), &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn managed_tool_target_distinguishes_package_managers_from_standalone_tools() {
+        let dirs = crate::paths::Dirs::from_lookup(|k| match k {
+            "HOME" => Some("/Users/me".into()),
+            _ => None,
+        });
+        let brew = Path::new("/opt/homebrew");
+        for managed in [
+            "/opt/homebrew/Cellar/ripgrep/14/bin/rg",
+            "/opt/homebrew/Caskroom/foo/1.0/foo",
+            "/opt/homebrew/opt/python/bin/python3",
+            "/usr/local/Cellar/jq/1.7/bin/jq",
+            "/Users/me/.cargo/bin/bat",
+            "/Users/me/.local/share/uv/tools/ruff/bin/ruff",
+            "/opt/homebrew/lib/node_modules/typescript/bin/tsc",
+            "/Users/me/.kaika/packages/sine/1.0/sine",
+        ] {
+            assert!(
+                is_managed_tool_target(Path::new(managed), &dirs, brew),
+                "expected managed: {managed}"
+            );
+        }
+        assert!(!is_managed_tool_target(
+            Path::new("/Users/me/scripts/mytool"),
+            &dirs,
+            brew
+        ));
     }
 }

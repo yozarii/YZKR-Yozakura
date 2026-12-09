@@ -24,13 +24,16 @@ pub(super) fn refresh(ctx: &Ctx) -> KResult {
     let Some(_alone) = lock::background(ctx)? else {
         return Ok(());
     };
-    if ctx.cfg.models_enabled() {
+    if ctx.cfg.group_with_ai_enabled() {
         let items = items(&rows);
         if groups::assign(&ctx.dirs, Some(ctx.decider), &items).pending > 0 {
             groups::learn(&ctx.dirs, ctx.decider, &items);
         }
     }
-    if saved::watching(ctx) && saved::updates(ctx).is_none_or(|u| u.due()) && net::online(ctx.r) {
+    if saved::watching(ctx)
+        && saved::updates(ctx).is_none_or(|u| u.due())
+        && net::online_with_check(ctx.r, ctx.cfg.offline_check_enabled())
+    {
         let (updates, warnings) = current_updates(ctx, &rows)?;
         saved::keep_updates(ctx, &updates, &warnings);
         status::keep(ctx, &rows)?;

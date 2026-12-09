@@ -3,8 +3,9 @@
 use super::schedule::{self, LABEL, WATCH_LABEL, agent_path, watch_path};
 use super::{Ctx, KErr, KResult, saved, say};
 use crate::backend;
-use crate::config::KEYS;
+use crate::config::{self, Config, KEY_SPECS};
 use crate::manifest::Manifest;
+use crate::paths::write_atomic;
 use crate::recipe;
 use crate::render;
 use crate::rules::Rules;
@@ -379,43 +380,46 @@ pub(super) fn cleanup(ctx: &Ctx, dry_run: bool) -> KResult {
     Ok(())
 }
 
-/// `config`, `config get KEY`, `config set KEY VALUE`, `config path`.
+/// `config`, `config get KEY`, `config set KEY VALUE`, `config unset KEY`, `config reset`, `config path`, `config edit`.
 pub(super) fn config(ctx: &Ctx, args: &[String]) -> KResult {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    if a.as_slice() == ["path"] {
-        let p = ctx.dirs.root.join("kaika.toml");
-        if ctx.json {
-            println!("{}", json!({ "path": p.display().to_string() }));
-        } else {
-            println!("{}", p.display());
+    let cfg_path = ctx.dirs.root.join("kaika.toml");
+    // Recovery-safe subcommands work even when kaika.toml is malformed.
+    match a.as_slice() {
+        ["path"] => {
+            if ctx.json {
+                println!("{}", json!({ "path": cfg_path.display().to_string() }));
+            } else {
+                println!("{}", cfg_path.display());
+            }
+            return Ok(());
         }
-        return Ok(());
+        ["edit"] => return config_edit(ctx, &cfg_path),
+        ["reset"] => return config_reset(ctx),
+        _ => {}
     }
     if let Some(err) = &ctx.cfg_err {
         return Err(KErr::fail(format!(
-            "config file is invalid ({err}); fix or remove {}",
-            ctx.dirs.root.join("kaika.toml").display()
+            "config file is invalid ({err}); fix with `kaika config edit`, reset with `kaika config reset`, or remove {}",
+            cfg_path.display()
         )));
     }
     match a.as_slice() {
-        [] => {
-            if ctx.json {
-                let mut map = Map::new();
-                for k in KEYS {
-                    map.insert(k.into(), json!(ctx.cfg.get(k)?));
-                }
-                println!("{}", Value::Object(map));
-            } else if !ctx.quiet {
-                for k in KEYS {
-                    println!("{k} = {}", ctx.cfg.get(k)?);
-                }
-            }
-            Ok(())
-        }
+        [] => config_show(ctx),
         ["get", k] => {
             let val = ctx.cfg.get(k)?;
+            let is_default = ctx.cfg.is_default(k)?;
+            let default = config::spec(k).map(|s| s.default).unwrap_or("");
             if ctx.json {
-                println!("{}", json!({ "key": k, "value": val }));
+                println!(
+                    "{}",
+                    json!({
+                        "key": k,
+                        "value": val,
+                        "default": default,
+                        "is_default": is_default,
+                    })
+                );
             } else {
                 println!("{val}");
             }
@@ -430,8 +434,141 @@ pub(super) fn config(ctx: &Ctx, args: &[String]) -> KResult {
             }
             Ok(())
         }
+        ["unset", k] => {
+            let mut c = ctx.cfg.clone();
+            c.unset(k)?;
+            c.save(&ctx.dirs)?;
+            let val = c.get(k)?;
+            if ctx.json {
+                println!("{}", json!({ "key": k, "value": val, "is_default": true }));
+            } else {
+                let shown = if val.is_empty() {
+                    "empty"
+                } else {
+                    val.as_str()
+                };
+                say(ctx, &format!("reset {k} to default ({shown})"));
+            }
+            Ok(())
+        }
         _ => Err(KErr::usage(
-            "usage: kaika config [get KEY | set KEY VALUE | path]",
+            "usage: kaika config [get KEY | set KEY VALUE | unset KEY | reset | path | edit]",
         )),
     }
+}
+
+fn config_show(ctx: &Ctx) -> KResult {
+    if ctx.json {
+        let mut map = Map::new();
+        let mut entries = Vec::with_capacity(KEY_SPECS.len());
+        for s in KEY_SPECS {
+            let val = ctx.cfg.get(s.name)?;
+            let is_default = ctx.cfg.is_default(s.name)?;
+            map.insert(s.name.into(), json!(val));
+            entries.push(json!({
+                "key": s.name,
+                "value": val,
+                "default": s.default,
+                "is_default": is_default,
+                "values": s.values,
+                "description": s.description,
+            }));
+        }
+        map.insert("keys".into(), Value::Array(entries));
+        println!("{}", Value::Object(map));
+        return Ok(());
+    }
+    if ctx.quiet {
+        return Ok(());
+    }
+    let key_w = KEY_SPECS.iter().map(|s| s.name.len()).max().unwrap_or(10) + 2;
+    let val_w = 24usize;
+    println!("{:<key_w$}{:<val_w$}DESCRIPTION", "KEY", "VALUE");
+    for s in KEY_SPECS {
+        let val = ctx.cfg.get(s.name)?;
+        let is_default = ctx.cfg.is_default(s.name)?;
+        let shown = match (val.is_empty(), is_default) {
+            (true, true) => "(default)".to_string(),
+            (true, false) => "(empty)".to_string(),
+            (false, true) => format!("{val} (default)"),
+            (false, false) => val,
+        };
+        if shown.chars().count() + 2 <= val_w {
+            println!("{:<key_w$}{:<val_w$}{}", s.name, shown, s.description);
+        } else {
+            println!("{:<key_w$}{}", s.name, shown);
+            println!("{:<indent$}{}", "", s.description, indent = key_w + val_w);
+        }
+    }
+    Ok(())
+}
+
+fn config_reset(ctx: &Ctx) -> KResult {
+    let reset_keys: Vec<String> = if ctx.cfg_err.is_some() {
+        KEY_SPECS.iter().map(|s| s.name.to_string()).collect()
+    } else {
+        ctx.cfg
+            .non_default_keys()
+            .into_iter()
+            .map(String::from)
+            .collect()
+    };
+    Config::default().save(&ctx.dirs)?;
+    if ctx.json {
+        println!("{}", json!({ "reset": reset_keys, "ok": true }));
+    } else if ctx.cfg_err.is_some() {
+        say(ctx, "reset invalid kaika.toml to defaults");
+    } else if reset_keys.is_empty() {
+        say(ctx, "configuration is already at defaults");
+    } else {
+        say(
+            ctx,
+            &format!("reset to defaults: {}", reset_keys.join(", ")),
+        );
+    }
+    Ok(())
+}
+
+fn config_edit(ctx: &Ctx, path: &Path) -> KResult {
+    if !path.exists() {
+        write_atomic(path, config::template().as_bytes()).map_err(anyhow::Error::from)?;
+    }
+    let editor = std::env::var("VISUAL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("EDITOR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| "vi".into());
+    let mut cmd: Vec<String> = editor.split_whitespace().map(String::from).collect();
+    if cmd.is_empty() {
+        cmd.push("vi".into());
+    }
+    cmd.push(path.display().to_string());
+    let code = ctx.r.run_live(&cmd)?;
+    if code != 0 {
+        return Err(KErr::fail(format!(
+            "`{}` exited with status {code}",
+            cmd.join(" ")
+        )));
+    }
+    Config::load(&ctx.dirs).map_err(|e| {
+        KErr::fail(format!(
+            "kaika.toml is invalid after editing ({e:#}); run `kaika config edit` to fix it"
+        ))
+    })?;
+    if ctx.json {
+        println!(
+            "{}",
+            json!({ "path": path.display().to_string(), "ok": true })
+        );
+    } else {
+        say(
+            ctx,
+            &format!("saved valid configuration at {}", path.display()),
+        );
+    }
+    Ok(())
 }

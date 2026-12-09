@@ -168,7 +168,10 @@ pub fn dispatch(ctx: &Ctx, cmd: Cmd) -> KResult {
         }
     ) && from_saved
         && saved_updates.is_some();
-    if needs_network(&cmd) && !offline_is_fine && !net::online(ctx.r) {
+    if needs_network(&cmd)
+        && !offline_is_fine
+        && !net::online_with_check(ctx.r, ctx.cfg.offline_check_enabled())
+    {
         return Err(KErr {
             code: EX_UNAVAILABLE,
             msg: format!(

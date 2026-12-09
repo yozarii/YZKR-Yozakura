@@ -214,7 +214,7 @@ pub enum Cmd {
         #[command(flatten)]
         act: Act,
     },
-    /// Show or change configuration: `config`, `config get KEY`, `config set KEY VALUE`, `config path`
+    /// Show or change configuration: `config`, `config get|set|unset KEY`, `config reset`, `config path`, `config edit`
     Config { args: Vec<String> },
     /// Print shell completions for zsh, bash, or fish
     Completions {
