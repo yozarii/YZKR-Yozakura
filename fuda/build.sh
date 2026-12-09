@@ -1,0 +1,78 @@
+#!/bin/bash
+# fuda build: ./build.sh test | (default: build) | install | signing
+set -euo pipefail
+cd "$(dirname "$0")"
+
+NAME=fuda
+ID=local.yzkr.fuda
+CERT="fuda signing"
+BUILD=build
+APP="$BUILD/$NAME.app"
+FLAGS=(-swift-version 5 -O)
+
+core=(Sources/Core/*.swift)
+app=(Sources/App/*.swift)
+
+cmd="${1:-build}"
+
+sign() {
+  if security find-identity -p codesigning -v 2>/dev/null | grep -q "\"$CERT\""; then
+    codesign --force --deep --sign "$CERT" \
+      --requirements "=designated => identifier \"$ID\" and certificate leaf[subject.CN] = \"$CERT\"" "$1"
+  else
+    echo "warning: no \"$CERT\" certificate; signing ad-hoc. Accessibility permission will reset on every rebuild." >&2
+    echo "         create it once with: ./fuda/build.sh signing" >&2
+    codesign --force --deep --sign - "$1"
+  fi
+}
+
+case "$cmd" in
+  test)
+    mkdir -p "$BUILD"
+    swiftc "${FLAGS[@]}" "${core[@]}" Tests/main.swift -o "$BUILD/fuda-tests"
+    "$BUILD/fuda-tests"
+    ;;
+  build)
+    mkdir -p "$APP/Contents/MacOS"
+    swiftc "${FLAGS[@]}" "${core[@]}" "${app[@]}" -o "$APP/Contents/MacOS/$NAME"
+    cp Info.plist "$APP/Contents/Info.plist"
+    sign "$APP"
+    echo "built $APP"
+    ;;
+  install)
+    "$0" build
+    mkdir -p "$HOME/Applications"
+    dest="$HOME/Applications/$NAME.app"
+    pkill -x "$NAME" 2>/dev/null || true
+    rm -rf "$dest"
+    cp -R "$APP" "$dest"
+    echo "installed $dest"
+    open "$dest"
+    ;;
+  signing)
+    # One-time: self-signed code-signing certificate in the login keychain.
+    if security find-identity -p codesigning 2>/dev/null | grep -q "\"$CERT\""; then
+      echo "\"$CERT\" already exists"; exit 0
+    fi
+    tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+    cat > "$tmp/cert.conf" <<CONF
+[req]
+distinguished_name=dn
+x509_extensions=ext
+prompt=no
+[dn]
+CN=$CERT
+[ext]
+keyUsage=critical,digitalSignature
+extendedKeyUsage=critical,codeSigning
+CONF
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$tmp/cert.conf" \
+      -keyout "$tmp/key.pem" -out "$tmp/cert.pem" 2>/dev/null
+    pass="$(openssl rand -hex 12)"
+    openssl pkcs12 -export -inkey "$tmp/key.pem" -in "$tmp/cert.pem" -out "$tmp/id.p12" -passout "pass:$pass" -legacy 2>/dev/null \
+      || openssl pkcs12 -export -inkey "$tmp/key.pem" -in "$tmp/cert.pem" -out "$tmp/id.p12" -passout "pass:$pass"
+    security import "$tmp/id.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P "$pass" -T /usr/bin/codesign
+    echo "created \"$CERT\". If codesign reports it untrusted, open Keychain Access and set it to Always Trust for Code Signing."
+    ;;
+  *) echo "usage: build.sh [test|build|install|signing]" >&2; exit 2 ;;
+esac

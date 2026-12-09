@@ -10,3 +10,4 @@ data/
 .env.*
 !.env.example
 .zsh_history
+fuda/build/

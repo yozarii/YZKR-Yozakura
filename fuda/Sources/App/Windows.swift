@@ -1,0 +1,159 @@
+import AppKit
+import ApplicationServices
+
+// Accessibility window access. Window rectangles use top-left origin screen coordinates.
+// Logs may record bundle IDs, app names and window IDs, never window titles.
+
+@_silgen_name("_AXUIElementGetWindow")
+private func _AXUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
+
+let axTimeout: Float = 0.25
+
+struct Window: Equatable {
+    let element: AXUIElement
+    let windowID: CGWindowID?
+    let pid: pid_t
+    let bundleID: String
+    let app: String
+
+    static func == (a: Window, b: Window) -> Bool {
+        if let x = a.windowID, let y = b.windowID { return x == y }
+        return CFEqual(a.element, b.element)
+    }
+}
+
+// MARK: attribute helpers
+
+func axValue<T>(_ el: AXUIElement, _ attr: String) -> T? {
+    var ref: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, attr as CFString, &ref) == .success, let v = ref else { return nil }
+    return v as? T
+}
+
+func axBool(_ el: AXUIElement, _ attr: String) -> Bool? {
+    guard let n: NSNumber = axValue(el, attr) else { return nil }
+    return n.boolValue
+}
+
+func axFrame(_ el: AXUIElement) -> CGRect? {
+    guard let p: AXValue = axValue(el, kAXPositionAttribute),
+          let s: AXValue = axValue(el, kAXSizeAttribute) else { return nil }
+    var pt = CGPoint.zero, sz = CGSize.zero
+    guard AXValueGetValue(p, .cgPoint, &pt), AXValueGetValue(s, .cgSize, &sz) else { return nil }
+    return CGRect(origin: pt, size: sz)
+}
+
+func axWindowID(_ el: AXUIElement) -> CGWindowID? {
+    var id: CGWindowID = 0
+    return _AXUIElementGetWindow(el, &id) == .success && id != 0 ? id : nil
+}
+
+// MARK: enumeration
+
+/// A standard, visible, non-minimized window with a real size.
+private func standardWindow(_ el: AXUIElement, of app: NSRunningApplication) -> Window? {
+    guard let role: String = axValue(el, kAXRoleAttribute), role == kAXWindowRole,
+          let sub: String = axValue(el, kAXSubroleAttribute), sub == kAXStandardWindowSubrole,
+          axBool(el, kAXMinimizedAttribute) != true,
+          let f = axFrame(el), f.width > 0, f.height > 0 else { return nil }
+    return Window(element: el, windowID: axWindowID(el), pid: app.processIdentifier,
+                  bundleID: app.bundleIdentifier ?? "", app: app.localizedName ?? "")
+}
+
+func windows(of app: NSRunningApplication) -> [Window] {
+    let el = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(el, axTimeout)
+    guard let list: [AXUIElement] = axValue(el, kAXWindowsAttribute) else { return [] }
+    return list.compactMap { standardWindow($0, of: app) }
+}
+
+/// Front-to-back order of on-screen windows, used only to seed the deck.
+private func zOrder() -> [CGWindowID] {
+    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    return info.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
+}
+
+/// Standard windows of the current desktop, front to back. Windows of hidden apps are excluded.
+func currentWindows() -> [Window] {
+    let apps = NSWorkspace.shared.runningApplications.filter {
+        $0.activationPolicy == .regular && !$0.isHidden && !$0.isTerminated
+    }
+    let all = apps.flatMap { windows(of: $0) }
+    let z = zOrder()
+    return all.enumerated().sorted { a, b in
+        let ia = a.element.windowID.flatMap { z.firstIndex(of: $0) } ?? Int.max
+        let ib = b.element.windowID.flatMap { z.firstIndex(of: $0) } ?? Int.max
+        return ia != ib ? ia < ib : a.offset < b.offset
+    }.map { $0.element }
+}
+
+func focusedWindow() -> Window? {
+    guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+    let el = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(el, axTimeout)
+    guard let w: AXUIElement = axValue(el, kAXFocusedWindowAttribute) else { return nil }
+    return standardWindow(w, of: app)
+}
+
+func isFullScreen(_ w: Window) -> Bool {
+    axBool(w.element, "AXFullScreen") == true
+}
+
+func bringForward(_ w: Window) {
+    let app = NSRunningApplication(processIdentifier: w.pid)
+    app?.activate()
+    AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
+    AXUIElementSetAttributeValue(w.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+    AXUIElementSetAttributeValue(w.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+}
+
+// MARK: observers (main run loop, no polling)
+
+/// One AXObserver per app, attached and torn down from NSWorkspace launch/terminate notifications.
+final class AppWatcher {
+    /// (notification, element, pid) — called on the main thread.
+    var onEvent: (String, AXUIElement, pid_t) -> Void = { _, _, _ in }
+    private var observers: [pid_t: AXObserver] = [:]
+    private let notifications = [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification]
+    private var tokens: [NSObjectProtocol] = []
+
+    func start() {
+        let nc = NSWorkspace.shared.notificationCenter
+        tokens.append(nc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.attach(a) }
+        })
+        tokens.append(nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.detach(a.processIdentifier) }
+        })
+        NSWorkspace.shared.runningApplications.forEach(attach)
+    }
+
+    func stop() {
+        tokens.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        tokens = []
+        observers.keys.forEach(detach)
+    }
+
+    private func attach(_ app: NSRunningApplication) {
+        let pid = app.processIdentifier
+        guard app.activationPolicy == .regular, observers[pid] == nil, pid != getpid() else { return }
+        var obs: AXObserver?
+        let cb: AXObserverCallback = { _, element, note, refcon in
+            guard let refcon = refcon else { return }
+            var pid: pid_t = 0
+            AXUIElementGetPid(element, &pid)
+            Unmanaged<AppWatcher>.fromOpaque(refcon).takeUnretainedValue().onEvent(note as String, element, pid)
+        }
+        guard AXObserverCreate(pid, cb, &obs) == .success, let o = obs else { return }
+        let el = AXUIElementCreateApplication(pid)
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        for n in notifications { AXObserverAddNotification(o, el, n as CFString, me) }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
+        observers[pid] = o
+    }
+
+    private func detach(_ pid: pid_t) {
+        guard let o = observers.removeValue(forKey: pid) else { return }
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
+    }
+}
