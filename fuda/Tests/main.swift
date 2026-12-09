@@ -109,5 +109,29 @@ check("right half", halfFrame(.rightHalf, area: A, gap: 12) == CGRect(x: 861, y:
 check("not a half", halfFrame(.swap, area: A, gap: 12) == nil)
 check("halves stay inside area", halfFrame(.rightHalf, area: A, gap: 12)!.maxX == A.maxX)
 
+// MARK: swipe
+func three(_ y: CGFloat, x: CGFloat = 0.5) -> [CGPoint] { [CGPoint(x: x - 0.1, y: y), CGPoint(x: x, y: y), CGPoint(x: x + 0.1, y: y)] }
+var sw = SwipeRecognizer()
+check("swipe start is quiet", sw.feed(three(0.7)) == nil)
+check("swipe down fires", sw.feed(three(0.5)) == .down)
+check("swipe does not refire", sw.feed(three(0.3)) == nil && sw.feed(three(0.1)) == nil)
+check("lifting one finger does not rearm", sw.feed(Array(three(0.1).prefix(2))) == nil && sw.feed(three(0.7)) == nil && sw.feed(three(0.4)) == nil)
+_ = sw.feed([])
+check("rearms after lift", sw.feed(three(0.7)) == nil && sw.feed(three(0.5)) == .down)
+_ = sw.feed([])
+check("swipe up fires", sw.feed(three(0.3)) == nil && sw.feed(three(0.5)) == .up)
+_ = sw.feed([])
+check("sideways ignored", sw.feed(three(0.5, x: 0.2)) == nil && sw.feed(three(0.5, x: 0.7)) == nil)
+_ = sw.feed([])
+check("small move ignored", sw.feed(three(0.7)) == nil && sw.feed(three(0.6)) == nil)
+_ = sw.feed([])
+let two = { (y: CGFloat) in [CGPoint(x: 0.4, y: y), CGPoint(x: 0.6, y: y)] }
+check("two fingers ignored", sw.feed(two(0.7)) == nil && sw.feed(two(0.4)) == nil)
+_ = sw.feed([])
+let four = { (y: CGFloat) in three(y) + [CGPoint(x: 0.8, y: y)] }
+check("four fingers ignored", sw.feed(four(0.7)) == nil && sw.feed(four(0.4)) == nil)
+_ = sw.feed([])
+check("fourth finger spoils a three-finger swipe", sw.feed(three(0.7)) == nil && sw.feed(four(0.7)) == nil && sw.feed(three(0.4)) == nil)
+
 if failures > 0 { print("\(failures) failed"); exit(1) }
 print("all passed")

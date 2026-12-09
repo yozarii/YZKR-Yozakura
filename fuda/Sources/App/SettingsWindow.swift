@@ -159,6 +159,7 @@ final class SettingsWindowController: NSWindowController {
             if !c.ok { views.append(label(c.advice, secondary: true, wrap: true)) }
         }
         views.append(label("Stage Manager › Show windows from an application: choose “One at a Time” (not checked automatically).", secondary: true, wrap: true))
+        views.append(label(Trackpad.currentStatus, secondary: true, wrap: true))
         views.append(button("Re-check") { self.rebuild() })
         let s = SettingsStore.shared.value
         views.append(label("Panic reset: \(s.shortcuts[.panicReset].map(describe) ?? "not set") pauses fuda at once.", secondary: true))

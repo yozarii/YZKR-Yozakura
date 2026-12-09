@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let controller = Controller()
     private lazy var input = Input(controller: controller)
     private let watcher = AppWatcher()
+    private lazy var trackpad = Trackpad(controller: controller)
     private var status: NSStatusItem!
     private var pauseItem: NSMenuItem!
     private var accessItem: NSMenuItem!
@@ -52,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.prime()
         watcher.start()
         input.start()
+        trackpad.begin()
         controller.focusChanged()
     }
 
