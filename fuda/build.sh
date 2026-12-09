@@ -1,7 +1,8 @@
 #!/bin/bash
 # fuda build: ./build.sh test | (default: build) | install | signing
 set -euo pipefail
-cd "$(dirname "$0")"
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+cd "$(dirname "$SELF")"
 
 NAME=fuda
 ID=local.yzkr.fuda
@@ -40,7 +41,7 @@ case "$cmd" in
     echo "built $APP"
     ;;
   install)
-    "$0" build
+    "$SELF" build
     mkdir -p "$HOME/Applications"
     dest="$HOME/Applications/$NAME.app"
     pkill -x "$NAME" 2>/dev/null || true
