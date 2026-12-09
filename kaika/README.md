@@ -18,6 +18,7 @@ kaika uninstall zen --zap              # also remove support files, caches, cont
 kaika export -o packages.toml          # snapshot managed packages and rules; restore with `kaika sync`
 kaika recipe [list|show|rm]            # inspect or remove learned recipes in ~/.kaika/recipes/
 kaika unadopt <name>                   # stop managing a package without uninstalling it
+kaika rename <old> <new>               # give a vendor-installed app another name in kaika
 kaika completions zsh|bash|fish        # print shell completion script
 kaika list | status | search | info | update | outdated | doctor [--fix] | cleanup | config
 kaika --version                        # doctor prints the version too
@@ -316,7 +317,7 @@ src/
   main.rs  lib.rs  cli.rs            the binary, module map, flags and commands
   commands/                          one handler per command; mod.rs has Ctx, KErr and dispatch
     install.rs  uninstall.rs  upgrade.rs (upgrade, reinstall)  query.rs (search, info)
-    outdated.rs (and --notify)  status.rs  adopt.rs (adopt, unadopt)  holds.rs (hide, pin, block)
+    outdated.rs (and --notify)  status.rs  adopt.rs (adopt, unadopt)  holds.rs (hide, pin, block)  rename.rs
     sync.rs (export, sync)  recipes.rs (recipe list/show/rm)  completions.rs  restart.rs
     schedule.rs (launchd)  housekeeping.rs (doctor [--fix], cleanup, config)  setup.rs
     rows.rs  run.rs  saved.rs  refresh.rs  check.rs  additions.rs  addons.rs  store.rs

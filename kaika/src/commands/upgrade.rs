@@ -2,6 +2,7 @@
 //! through their backend or, for vendor downloads, through the recipe's release feed.
 
 use super::adopt::{ADOPTED, cask_for, cask_updates_itself};
+use super::check::{ElectronUpdate, electron_update};
 use super::rows::{Row, Scan, find_in_rows, live_rows, rows_from};
 use super::run::run_plan_around;
 use super::{Ctx, KErr, KResult, not_adopted, restart, say};
@@ -10,12 +11,14 @@ use crate::backend::{self, Pkg};
 use crate::cli::Act;
 use crate::direct::Job;
 use crate::manifest::{Entry, Manifest};
+use crate::paths::InfoPlist;
 use crate::plan::{Action, Plan};
 use crate::recipe::{self, Asset, Recipe};
 use crate::rules::{Rules, covers};
 use crate::runner::argv;
 use crate::select::norm;
 use std::collections::HashMap;
+use std::path::Path;
 
 /// Refresh Homebrew's indexes (the only backend with a separate index).
 pub(super) fn update(ctx: &Ctx) -> KResult {
@@ -47,6 +50,12 @@ pub(super) fn direct_upgrade_job_with(
             e.name
         )));
     };
+    // A recipe that is only a fixed download link cannot learn of a newer build; the app's own declared feed can.
+    let declared = rec
+        .is_fixed_url()
+        .then(|| declared_recipe(ctx, e, rec))
+        .flatten();
+    let rec = declared.as_ref().unwrap_or(rec);
     let asset = recipe::latest(ctx.r, rec)?;
     let same = if asset.version.is_empty() {
         asset.url == e.reference
@@ -58,6 +67,33 @@ pub(super) fn direct_upgrade_job_with(
     }
     let team = (!e.team_id.is_empty()).then(|| e.team_id.clone());
     Ok(Some(Job::from_asset(rec, asset, force, true, team)))
+}
+
+/// The recipe the installed app itself declares: its Sparkle appcast, or its electron-updater feed. Carries over the
+/// name, bundle name and signer pinned by `base`.
+fn declared_recipe(ctx: &Ctx, e: &Entry, base: &Recipe) -> Option<Recipe> {
+    let path = Path::new(&e.path);
+    let plist = InfoPlist::read(ctx.r, path);
+    let mut rec = Recipe {
+        name: base.name.clone(),
+        app: base.app.clone(),
+        team_id: base.team_id.clone(),
+        asset_pattern: base.asset_pattern.clone(),
+        ..Default::default()
+    };
+    let feed = plist.get("SUFeedURL");
+    if feed.starts_with("https://") {
+        rec.appcast = Some(feed.to_string());
+        return Some(rec);
+    }
+    match electron_update(path)? {
+        ElectronUpdate::GitHub { owner, repo } => rec.github = Some(format!("{owner}/{repo}")),
+        ElectronUpdate::Generic { url, channel } => {
+            rec.electron = Some(url);
+            rec.channel = Some(channel);
+        }
+    }
+    Some(rec)
 }
 
 /// An upgrade must be signed by the vendor that signed the install. When no Team ID was recorded (the install was

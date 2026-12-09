@@ -70,6 +70,20 @@ fn norm_key_name(k: &str) -> String {
     norm(k.split_once(':').map_or(k, |(_, n)| n))
 }
 
+/// An app renamed by the user is the same app: carry over what is written down about it.
+pub(super) fn rename(ctx: &Ctx, source: &str, old: &str, new: &str) {
+    let Some(mut ledger) = std::fs::read_to_string(path(ctx))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Ledger>(&t).ok())
+    else {
+        return;
+    };
+    if let Some(seen) = ledger.remove(&format!("{source}:{old}")) {
+        ledger.insert(format!("{source}:{new}"), seen);
+        save(ctx, &ledger);
+    }
+}
+
 /// Write down what is there now, and return the ledger.
 fn record(ctx: &Ctx, present: &[String]) -> Ledger {
     let old: Option<Ledger> = std::fs::read_to_string(path(ctx))
