@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         buildMenu()
+        NotificationCenter.default.addObserver(forName: .fudaPaused, object: nil, queue: .main) { [weak self] _ in self?.syncPauseUI() }
         Guards.shared.refreshDisplays()
         observeContext()
         if AXIsProcessTrusted() { startServices() }
@@ -63,6 +64,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePause() {
         Guards.shared.paused.toggle()
+        syncPauseUI()
+    }
+
+    private func syncPauseUI() {
         let p = Guards.shared.paused
         pauseItem.title = p ? "Resume fuda" : "Pause fuda"
         status.button?.title = p ? "札 ⏸" : "札"

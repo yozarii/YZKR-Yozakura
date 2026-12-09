@@ -11,3 +11,11 @@ func clampLeftEdge(_ p: CGPoint, displays: [CGRect], width: CGFloat) -> CGPoint?
     if displays.contains(where: { $0 != d && $0.contains(probe) }) { return nil }
     return CGPoint(x: d.minX + width, y: p.y)
 }
+
+/// Base margins in points below the menu bar. Scaled by `Settings.marginScale`.
+struct Margins: Codable, Equatable {
+    var left: Double = 58
+    var right: Double = 58
+    var top: Double = 68
+    var bottom: Double = 68
+}

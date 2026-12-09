@@ -28,6 +28,29 @@ final class Guards {
     }
 }
 
+/// Current settings, readable from any thread. Changes save atomically right away.
+final class SettingsStore {
+    static let shared = SettingsStore()
+    private var lock = os_unfair_lock()
+    private var _value = Settings.load(from: Settings.defaultURL)
+
+    var value: Settings {
+        get { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return _value }
+    }
+
+    func update(_ change: (inout Settings) -> Void) {
+        os_unfair_lock_lock(&lock)
+        change(&_value)
+        let v = _value
+        os_unfair_lock_unlock(&lock)
+        try? v.save(to: Settings.defaultURL)
+    }
+}
+
+extension Notification.Name {
+    static let fudaPaused = Notification.Name("local.yzkr.fuda.paused")
+}
+
 /// Event taps live on their own thread. Callbacks only rewrite or swallow events and
 /// hand all other work to the controller queue.
 final class Input {
@@ -35,7 +58,6 @@ final class Input {
     private var keyTap: CFMachPort?
     private var mouseTap: CFMachPort?
     private var thread: Thread?
-    private let edgeWidth: CGFloat = 4
 
     init(controller: Controller) { self.controller = controller }
 
@@ -82,7 +104,9 @@ final class Input {
     private func mouse(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if reenable(type) { return Unmanaged.passUnretained(event) }
         let g = Guards.shared
-        guard g.canAct, let p = clampLeftEdge(event.location, displays: g.displays, width: edgeWidth) else {
+        let cfg = SettingsStore.shared.value
+        guard cfg.edgeBlock, g.canAct,
+              let p = clampLeftEdge(event.location, displays: g.displays, width: CGFloat(cfg.edgeWidth)) else {
             return Unmanaged.passUnretained(event)
         }
         event.location = p
@@ -91,33 +115,33 @@ final class Input {
 
     // MARK: keys
 
-    private enum Hit { case swap, flip, reverseFlip }
-
-    private func hit(_ event: CGEvent) -> Hit? {
+    private func shortcut(_ event: CGEvent) -> Shortcut {
         let f = event.flags
-        let cmd = f.contains(.maskCommand), ctrl = f.contains(.maskControl)
-        let opt = f.contains(.maskAlternate), shift = f.contains(.maskShift)
-        switch Int(event.getIntegerValueField(.keyboardEventKeycode)) {
-        case kVK_Tab where cmd && !ctrl && !opt: return .swap          // ⌘Tab, ⇧⌘Tab
-        case kVK_DownArrow where cmd && ctrl && !opt && !shift: return .flip
-        case kVK_UpArrow where cmd && ctrl && !opt && !shift: return .reverseFlip
-        default: return nil
-        }
+        return Shortcut(keyCode: Int(event.getIntegerValueField(.keyboardEventKeycode)),
+                        command: f.contains(.maskCommand), control: f.contains(.maskControl),
+                        option: f.contains(.maskAlternate), shift: f.contains(.maskShift))
     }
 
     private func key(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if reenable(type) { return Unmanaged.passUnretained(event) }
         let g = Guards.shared
         // Password fields, Keychain and sudo prompts: never intercept.
-        guard g.canAct, !IsSecureEventInputEnabled(), let h = hit(event) else {
-            return Unmanaged.passUnretained(event)
-        }
-        if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-            switch h {
-            case .swap: controller.swap()
-            case .flip: controller.flip()
-            case .reverseFlip: controller.reverseFlip()
+        guard g.tapsActive, !IsSecureEventInputEnabled() else { return Unmanaged.passUnretained(event) }
+        let settings = SettingsStore.shared.value
+        guard let action = action(for: shortcut(event), in: settings) else { return Unmanaged.passUnretained(event) }
+
+        // The panic chord always works, even in fullscreen.
+        if action == .panicReset {
+            if type == .keyDown {
+                g.paused = true
+                DispatchQueue.main.async { NotificationCenter.default.post(name: .fudaPaused, object: nil) }
             }
+            return nil
+        }
+        guard g.canAct else { return Unmanaged.passUnretained(event) }
+        guard controller.handles(action) else { return Unmanaged.passUnretained(event) }
+        if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            controller.perform(action)
         }
         return nil  // swallow key down, repeats and key up
     }

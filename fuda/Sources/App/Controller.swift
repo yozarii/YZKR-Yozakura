@@ -8,6 +8,23 @@ final class Controller {
 
     // MARK: actions (safe to call from any thread)
 
+    /// Actions this build implements; others pass through to macOS untouched.
+    func handles(_ a: Action) -> Bool {
+        switch a {
+        case .swap, .flip, .reverseFlip: return true
+        default: return false
+        }
+    }
+
+    func perform(_ a: Action) {
+        switch a {
+        case .swap: swap()
+        case .flip: flip()
+        case .reverseFlip: reverseFlip()
+        default: break
+        }
+    }
+
     func swap() { run(swapped) }
     func flip() { run(flipped) }
     func reverseFlip() { run(reverseFlipped) }
