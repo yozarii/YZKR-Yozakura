@@ -13,13 +13,13 @@ Operating docs: [CURRENT.md](CURRENT.md) (cold-resume snapshot) · [handoff/READ
 Spec: [design/fuda.md](design/fuda.md) · Task breakdown: [design/fuda-plan.md](design/fuda-plan.md)
 
 ### v1 — Core Deck & Layout
-- [ ] **Task 1:** Skeleton, persistent `fuda signing` designated-requirement codesign, install to `~/Applications/fuda.app`, `SMAppService.mainApp` registration, deck (`⌘Tab` swap, `⌃⌘↓` flip, `⌃⌘↑` reverse-flip), and left-edge block.
-- [ ] **Task 2:** Atomic `settings.json` persistence, field-by-field fallback, shortcut dispatch, and `⌃⌥⌘⌫` panic chord.
-- [ ] **Task 3:** Margin area (`400 × 300` floor), clamped `shapeFrame` (`wide` / `compact`), `Position → Size → Position` + `AXEnhancedUserInterface` workaround, and main-runloop `AXObserver` new-window placement.
-- [ ] **Task 4:** Window actions (`⌃⌥ ←/→` halves inside margin, `⌃⌥ Return` reshape, `⌃⌥ S` toggle shape).
-- [ ] **Task 5:** Pure AppKit multi-tab Settings window, v1 status item, and read-only system checks.
-- [ ] **Task 6:** Off-thread `MultitouchSupport` three-finger swipe with wake + Bluetooth Magic Trackpad hotplug.
-- [ ] **Task 7:** `fuda/README.md`, full v1 verification checklist, and retire Rectangle from login items.
+- [x] **Task 1:** Skeleton, persistent `fuda signing` designated-requirement codesign, install to `~/Applications/fuda.app`, `SMAppService.mainApp` registration, deck (`⌘Tab` swap, `⌃⌘↓` flip, `⌃⌘↑` reverse-flip), and left-edge block.
+- [x] **Task 2:** Atomic `settings.json` persistence, field-by-field fallback, shortcut dispatch, and `⌃⌥⌘⌫` panic chord.
+- [x] **Task 3:** Margin area (`400 × 300` floor), clamped `shapeFrame` (`wide` / `compact`), `Position → Size → Position` + `AXEnhancedUserInterface` workaround, and main-runloop `AXObserver` new-window placement.
+- [x] **Task 4:** Window actions (`⌃⌥ ←/→` halves inside margin, `⌃⌥ Return` reshape, `⌃⌥ S` toggle shape).
+- [x] **Task 5:** Pure AppKit multi-tab Settings window, v1 status item, and read-only system checks.
+- [x] **Task 6:** Off-thread `MultitouchSupport` three-finger swipe with wake + Bluetooth Magic Trackpad hotplug.
+- [ ] **Task 7:** (README done; hand verification pending) `fuda/README.md`, full v1 verification checklist, and retire Rectangle from login items.
 
 ### v2 — `YZKR` Menu Bar, Popover, Chrome & Overlay Sidebar
 - [ ] **Task 8 (v2.1):** Left-side `YZKR` menu bar `NSPanel` next to `Help` (with automatic notch fallback to right-side `NSStatusItem`), Zen-style frosted-glass popover (Terminal Header `Strip 2 / Default 8 / Expanded 15 / Toggle` strip, Pause/Settings, Dock/Desktop/Profile toggles, 3-section hidden-icon grid + fuzzy search + smart auto-reveal + resilient fallback), **YouTube Music Mini-Player** (`MediaBridge` adapter + click-to-open in Little Zen), and flip `terminal/ghostty.conf` from `macos-titlebar-style = transparent` to `hidden`.

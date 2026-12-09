@@ -8,13 +8,14 @@ Status: **living snapshot** · Updated: 2026-12-07
 
 | Field | State |
 |---|---|
-| **Current Wave** | **Wave 3 complete** → next fresh session starts **Wave 4: `fuda` v1** |
+| **Current Wave** | **Wave 4: `fuda` v1** — Tasks 1–6 code complete (branch `feature/fuda-build`), Task 7 hand verification pending |
 | **Branch** | `main` |
 | **Built: `kaika`** | **v0.1** (Rust, 423 tests passing) — 5 `adopt` fixes, self-documenting 12-key `config`, retired local model, security/perf fixes, split tests ([design/kaika.md](design/kaika.md)) |
 | **Built: `terminal/`** | **v3** (Rust + Ghostty, 45 tests passing) — calm single-column `8 / 15 / 2`-row `yzkr-header`, `kqueue` + `DEC ?2026`, `HH:MM` clock (no seconds), single-line `net`, generic `agents`, `yzkr-lines` zero-leak `⌥⌘1/2/3/H` keybind interceptor + `header` shell helper ([design/terminal-home.md](design/terminal-home.md)) |
-| **Designed (Next)** | `fuda` ([design/fuda.md](design/fuda.md) · [design/fuda-plan.md](design/fuda-plan.md)), `miru` ([design/miru.md](design/miru.md)), `kura` ([design/kura.md](design/kura.md)), `AI OS` ([design/ai-os.md](design/ai-os.md)) |
+| **Built: `fuda/`** | **v1 (unverified by hand)** — Swift/AppKit menu bar app, Core unit checks via `./fuda/build.sh test`, deck, margins and shapes, window actions, Settings window, swipe ([README](../fuda/README.md) · [design/fuda.md](design/fuda.md)) |
+| **Designed (Next)** | `miru` ([design/miru.md](design/miru.md)), `kura` ([design/kura.md](design/kura.md)), `AI OS` ([design/ai-os.md](design/ai-os.md)) |
 | **Open / Deferred** | 1. `terminal/ghostty.conf` keeps `macos-titlebar-style = transparent` until `fuda` v2.1 ships the `YZKR` menu bar item, then switches to `hidden`.<br>2. `kaika restart` stays in `kaika` until `miru` v0 ships (Wave 5).<br>3. SketchyBar is dropped — macOS native menu bar + `fuda`'s `YZKR` `NSPanel` is the chosen path. |
-| **Next Pickup Step** | Start a fresh session on **Wave 4 — `fuda` Task 1** (skeleton, `fuda signing` designated-requirement codesign, `~/Applications/fuda.app` install + `SMAppService`, deck swap/flip/reverse-flip, left-edge block) per [design/fuda-plan.md](design/fuda-plan.md). |
+| **Next Pickup Step** | Finish **`fuda` Task 7**: create the `fuda signing` certificate, install, grant Accessibility, walk the "Done means (v1)" checklist in [design/fuda.md](design/fuda.md), then start v2 (Task 8) per [design/fuda-plan.md](design/fuda-plan.md). |
 
 Operating docs: [PLAN.md](PLAN.md) (forward-looking roadmap) · [handoff/README.md](handoff/README.md) (multi-agent mailbox) · [design/README.md](design/README.md) (specs).
 
