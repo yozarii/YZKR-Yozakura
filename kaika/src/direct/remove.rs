@@ -71,7 +71,7 @@ fn remove_package(dirs: &Dirs, path: &Path) -> Result<Vec<String>> {
 
 /// The app's `CFBundleIdentifier`, which names its caches and preferences.
 fn bundle_identifier(r: &dyn Runner, app: &Path) -> Option<String> {
-    if !app.extension().is_some_and(|x| x == "app") {
+    if app.extension().is_none_or(|x| x != "app") {
         return None;
     }
     let plist = InfoPlist::read(r, app);

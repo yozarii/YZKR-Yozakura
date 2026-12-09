@@ -164,7 +164,7 @@ pub struct Judged {
 pub fn decide(decider: &dyn Decider, task: Task, query: &str, cands: Vec<Cand>) -> Judged {
     // Dropped before anything is scored or asked: text that talks to the chooser, and (for sites) download-farm addresses.
     let (mut kept, dropped): (Vec<Cand>, Vec<Cand>) = cands.into_iter().partition(|c| {
-        !quarantine::is_hostile(&c.text) && !(task == Task::Site && quarantine::is_farm_host(&c.id))
+        !(quarantine::is_hostile(&c.text) || task == Task::Site && quarantine::is_farm_host(&c.id))
     });
     let dropped: Vec<String> = dropped.into_iter().map(|c| c.id).collect();
     kept.truncate(MAX_CANDIDATES);

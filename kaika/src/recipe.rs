@@ -37,6 +37,12 @@ pub struct Recipe {
     /// Sparkle appcast feed URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appcast: Option<String>,
+    /// An electron-updater `generic` feed folder (the `url` of `app-update.yml`), which holds `<channel>-mac.yml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub electron: Option<String>,
+    /// The electron-updater channel, `latest` unless set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// A page whose links include the download.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
@@ -48,6 +54,17 @@ pub struct Recipe {
     pub asset_pattern: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+}
+
+impl Recipe {
+    /// Whether the only place releases are named is one fixed download link.
+    pub fn is_fixed_url(&self) -> bool {
+        self.url.is_some()
+            && self.github.is_none()
+            && self.appcast.is_none()
+            && self.electron.is_none()
+            && self.page.is_none()
+    }
 }
 
 /// A download a recipe resolved to: the newest build of the app.
@@ -255,6 +272,9 @@ pub fn latest(r: &dyn Runner, rec: &Recipe) -> Result<Asset> {
     if let Some(feed) = &rec.appcast {
         return latest_in_appcast(r, rec, feed);
     }
+    if let Some(base) = &rec.electron {
+        return latest_in_electron_feed(r, rec, base);
+    }
     if let Some(page) = &rec.page {
         return latest_on_page(r, rec, page);
     }
@@ -307,6 +327,52 @@ fn latest_on_github(r: &dyn Runner, rec: &Recipe, repo: &str) -> Result<Asset> {
     })
 }
 
+/// The newest build an electron-updater `generic` feed announces: `<channel>-arm64-mac.yml` on Apple silicon, else
+/// `<channel>-mac.yml`, whose `version` and `url` entries name the download.
+fn latest_in_electron_feed(r: &dyn Runner, rec: &Recipe, base: &str) -> Result<Asset> {
+    let base = base.trim_end_matches('/');
+    let channel = rec.channel.as_deref().unwrap_or("latest");
+    let arm = cfg!(target_arch = "aarch64").then(|| format!("{channel}-arm64-mac.yml"));
+    let yml = arm
+        .into_iter()
+        .chain([format!("{channel}-mac.yml")])
+        .find_map(|f| {
+            fetch(r, &format!("{base}/{f}"))
+                .ok()
+                .filter(|t| t.contains("version:"))
+        })
+        .ok_or_else(|| anyhow!("feed {base} announces no macOS build"))?;
+    parse_electron_feed(&yml, base, rec.asset_pattern.as_deref())
+        .ok_or_else(|| anyhow!("feed {base} lists no macOS download"))
+}
+
+/// The version and download of an electron-updater `latest-mac.yml`. A relative file name is read against `base`.
+pub(crate) fn parse_electron_feed(yml: &str, base: &str, pattern: Option<&str>) -> Option<Asset> {
+    let field = |key: &str, line: &str| {
+        line.trim_start()
+            .trim_start_matches("- ")
+            .strip_prefix(key)?
+            .strip_prefix(':')
+            .map(|v| v.trim().trim_matches(['\'', '"']).to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let version = yml.lines().find_map(|l| field("version", l))?;
+    let urls: Vec<String> = yml.lines().filter_map(|l| field("url", l)).collect();
+    let names: Vec<String> = urls.iter().map(|u| file_name(u)).collect();
+    let i = pick_asset(&names, pattern)?;
+    let url = if urls[i].contains("://") {
+        urls[i].clone()
+    } else {
+        format!("{}/{}", base.trim_end_matches('/'), urls[i])
+    };
+    Some(Asset {
+        name: names[i].clone(),
+        url,
+        version: norm_version(&version),
+        sha256: None,
+    })
+}
+
 fn latest_in_appcast(r: &dyn Runner, rec: &Recipe, feed: &str) -> Result<Asset> {
     let items = parse_appcast(&fetch(r, feed)?);
     let names: Vec<String> = items.iter().map(|(u, _)| file_name(u)).collect();
@@ -347,6 +413,31 @@ fn latest_on_page(r: &dyn Runner, rec: &Recipe, page: &str) -> Result<Asset> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_electron_feed_names_its_version_and_download() {
+        let yml = "version: 2.39.0\nfiles:\n  - url: https://h.example/2.39.0-1/darwin-arm/App.zip\n    sha512: x\n    size: 1\npath: App.zip\n";
+        let a = parse_electron_feed(yml, "https://feed.example/m/", None).unwrap();
+        assert_eq!(a.version, "2.39.0");
+        assert_eq!(a.url, "https://h.example/2.39.0-1/darwin-arm/App.zip");
+        let rel = "version: 1.0.0\nfiles:\n  - url: App-1.0.0-arm64.dmg\n";
+        let a = parse_electron_feed(rel, "https://feed.example/m/", None).unwrap();
+        assert_eq!(a.url, "https://feed.example/m/App-1.0.0-arm64.dmg");
+    }
+
+    #[test]
+    fn only_a_recipe_with_nothing_but_a_link_is_a_fixed_url() {
+        let fixed = Recipe {
+            url: Some("https://x/y.dmg".into()),
+            ..Default::default()
+        };
+        assert!(fixed.is_fixed_url());
+        let fed = Recipe {
+            github: Some("o/r".into()),
+            ..fixed
+        };
+        assert!(!fed.is_fixed_url());
+    }
+
     use super::*;
     use crate::net::USER_AGENT;
     use crate::runner::Fake;

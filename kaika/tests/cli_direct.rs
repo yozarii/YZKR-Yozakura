@@ -1420,3 +1420,48 @@ fn a_bare_program_without_a_checksum_is_refused() {
         .code(3);
     assert!(!s.kaika_home().join("bin/tool").exists());
 }
+
+// ---------- renaming ----------
+
+#[test]
+fn rename_moves_an_app_its_recipe_and_its_rules_to_the_new_name() {
+    let s = sandbox();
+    let zip = s.fixture_zip("Fixture-arm64.zip");
+    s.recipe(
+        "fixture.toml",
+        "name = \"fixture\"\ngithub = \"o/fixture\"\napp = \"Fixture.app\"\n",
+    );
+    let api = github_release(&s, "v1.0", &zip);
+    let run = |args: &[&str]| {
+        s.cmd()
+            .env("KAIKA_GITHUB_API", Sandbox::url(&api))
+            .args(args.to_vec())
+            .assert()
+    };
+    run(&["install", "direct:fixture", "-y"]).success();
+    run(&["hide", "direct:fixture"]).success();
+
+    run(&["rename", "fixture", "renamed"]).success();
+    let manifest = s.manifest();
+    assert!(manifest.contains("name = \"renamed\"") && !manifest.contains("name = \"fixture\""));
+    assert!(s.kaika_home().join("recipes/renamed.toml").exists());
+    assert!(!s.kaika_home().join("recipes/fixture.toml").exists());
+    let rules = std::fs::read_to_string(s.kaika_home().join("rules.toml")).unwrap();
+    assert!(rules.contains("direct:renamed") && !rules.contains("direct:fixture"));
+
+    // The renamed app still upgrades through its recipe, and the old name is gone.
+    github_release(&s, "v2.0", &zip);
+    run(&["upgrade", "renamed", "-y"]).success();
+    assert!(s.manifest().contains("version = \"2.0\""));
+    run(&["rename", "fixture", "other"]).code(1);
+}
+
+#[test]
+fn rename_refuses_what_it_cannot_carry_over() {
+    let s = sandbox();
+    s.cmd().args(["rename", "nothing", "x"]).assert().code(1);
+    s.cmd()
+        .args(["rename", "nothing", "a/b"])
+        .assert()
+        .failure();
+}
