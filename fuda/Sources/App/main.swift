@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var status: NSStatusItem!
     private var pauseItem: NSMenuItem!
     private var accessItem: NSMenuItem!
+    private lazy var settingsWindow = SettingsWindowController()
     private var started = false
     private var retry: Timer?
 
@@ -58,6 +59,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.title = "札"
         let menu = NSMenu()
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
         accessItem = NSMenuItem(title: "Grant Accessibility…", action: #selector(openAccessibility), keyEquivalent: "")
         accessItem.target = self
         menu.addItem(accessItem)
@@ -79,6 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pauseItem.title = p ? "Resume fuda" : "Pause fuda"
         status.button?.title = p ? "札 ⏸" : "札"
     }
+
+    @objc private func openSettings() { settingsWindow.show() }
 
     @objc private func openAccessibility() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)

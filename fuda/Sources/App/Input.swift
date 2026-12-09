@@ -5,7 +5,7 @@ import Carbon.HIToolbox
 final class Guards {
     static let shared = Guards()
     private var lock = os_unfair_lock()
-    private var _paused = false, _locked = false, _fullscreen = false
+    private var _paused = false, _locked = false, _fullscreen = false, _recording = false
     private var _displays: [CGRect] = []
 
     private func with<T>(_ f: () -> T) -> T { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return f() }
@@ -13,12 +13,14 @@ final class Guards {
     var paused: Bool { get { with { _paused } } set { with { _paused = newValue } } }
     var locked: Bool { get { with { _locked } } set { with { _locked = newValue } } }
     var fullscreen: Bool { get { with { _fullscreen } } set { with { _fullscreen = newValue } } }
+    /// True while a shortcut is being recorded: global shortcuts are suspended.
+    var recording: Bool { get { with { _recording } } set { with { _recording = newValue } } }
     var displays: [CGRect] { get { with { _displays } } set { with { _displays = newValue } } }
 
     /// Deck actions and edge blocking are skipped when paused, locked or in native fullscreen.
     var canAct: Bool { with { !_paused && !_locked && !_fullscreen } }
     /// Taps stay passive while paused or locked.
-    var tapsActive: Bool { with { !_paused && !_locked } }
+    var tapsActive: Bool { with { !_paused && !_locked && !_recording } }
 
     func refreshDisplays() {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
