@@ -5,7 +5,7 @@ import Carbon.HIToolbox
 final class Guards {
     static let shared = Guards()
     private var lock = os_unfair_lock()
-    private var _paused = false, _locked = false, _fullscreen = false, _recording = false
+    private var _paused = false, _locked = false, _fullscreen = false, _recording = false, _trusted = true
     private var _displays: [CGRect] = []
 
     private func with<T>(_ f: () -> T) -> T { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return f() }
@@ -13,14 +13,16 @@ final class Guards {
     var paused: Bool { get { with { _paused } } set { with { _paused = newValue } } }
     var locked: Bool { get { with { _locked } } set { with { _locked = newValue } } }
     var fullscreen: Bool { get { with { _fullscreen } } set { with { _fullscreen = newValue } } }
+    /// False once Accessibility is revoked: every tap passes events straight through.
+    var trusted: Bool { get { with { _trusted } } set { with { _trusted = newValue } } }
     /// True while a shortcut is being recorded: global shortcuts are suspended.
     var recording: Bool { get { with { _recording } } set { with { _recording = newValue } } }
     var displays: [CGRect] { get { with { _displays } } set { with { _displays = newValue } } }
 
     /// Deck actions and edge blocking are skipped when paused, locked or in native fullscreen.
-    var canAct: Bool { with { !_paused && !_locked && !_fullscreen } }
+    var canAct: Bool { with { _trusted && !_paused && !_locked && !_fullscreen } }
     /// Taps stay passive while paused or locked.
-    var tapsActive: Bool { with { !_paused && !_locked && !_recording } }
+    var tapsActive: Bool { with { _trusted && !_paused && !_locked && !_recording } }
 
     func refreshDisplays() {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
@@ -52,6 +54,7 @@ final class SettingsStore {
 
 extension Notification.Name {
     static let fudaSettingsChanged = Notification.Name("local.yzkr.fuda.settingsChanged")
+    static let fudaTrustLost = Notification.Name("local.yzkr.fuda.trustLost")
     static let fudaPaused = Notification.Name("local.yzkr.fuda.paused")
 }
 
@@ -65,9 +68,14 @@ final class Input {
 
     init(controller: Controller) { self.controller = controller }
 
+    private let lock = NSLock()
+    private var runLoop: CFRunLoop?
+
     func start() {
+        lock.lock(); defer { lock.unlock() }
         guard thread == nil else { return }
         let t = Thread { [self] in
+            lock.lock(); runLoop = CFRunLoopGetCurrent(); lock.unlock()
             install()
             CFRunLoopRun()
         }
@@ -75,6 +83,25 @@ final class Input {
         t.qualityOfService = .userInteractive
         thread = t
         t.start()
+    }
+
+    /// Releases both taps completely: nothing of fuda stays in the input path.
+    func stop() {
+        lock.lock()
+        let rl = runLoop
+        runLoop = nil
+        thread = nil
+        lock.unlock()
+        guard let rl = rl else { return }
+        CFRunLoopPerformBlock(rl, CFRunLoopMode.commonModes.rawValue) { [self] in
+            for tap in [keyTap, mouseTap].compactMap({ $0 }) {
+                CGEvent.tapEnable(tap: tap, enable: false)
+                CFMachPortInvalidate(tap)
+            }
+            keyTap = nil; mouseTap = nil
+            CFRunLoopStop(rl)
+        }
+        CFRunLoopWakeUp(rl)
     }
 
     private func install() {
@@ -99,6 +126,13 @@ final class Input {
 
     private func reenable(_ type: CGEventType) -> Bool {
         guard type == .tapDisabledByTimeout || type == .tapDisabledByUserInput else { return false }
+        // macOS switches taps off when Accessibility is revoked. Never fight that: stay passive and
+        // let the main thread tear everything down. A plain timeout is re-enabled once.
+        guard AXIsProcessTrusted() else {
+            Guards.shared.trusted = false
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .fudaTrustLost, object: nil) }
+            return true
+        }
         for tap in [keyTap, mouseTap].compactMap({ $0 }) { CGEvent.tapEnable(tap: tap, enable: true) }
         return true
     }

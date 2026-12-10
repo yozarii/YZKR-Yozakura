@@ -52,8 +52,15 @@ final class Trackpad {
 
     init(controller: Controller) { self.controller = controller }
 
+    private var setUp = false
+    private var active = false
+
+    /// Starts (or resumes) swipe handling. Safe to call again after `stop()`.
     func begin() {
         activeTrackpad = self
+        active = true
+        guard !setUp else { restartDevices(); return }
+        setUp = true
         lib = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW)
         func sym<T>(_ n: String, _ t: T.Type) -> T? { lib.flatMap { dlsym($0, n) }.map { unsafeBitCast($0, to: T.self) } }
         createList = sym("MTDeviceCreateList", MTCreateList.self)
@@ -72,6 +79,15 @@ final class Trackpad {
         watchHotplug()
     }
 
+    /// Stops every device and its callback. Used when Accessibility is revoked and on quit.
+    func end() {
+        active = false
+        debounce?.cancel()
+        for d in devices { unregister?(d, frameCallback); stop?(d) }
+        devices = []
+        status = "Stopped."
+    }
+
     /// Wake and Bluetooth/USB trackpad connect or disconnect all end here, debounced.
     private func scheduleRestart() {
         debounce?.cancel()
@@ -81,7 +97,7 @@ final class Trackpad {
     }
 
     private func restartDevices() {
-        guard let createList = createList, let register = register, let start = start, let stop = stop else { return }
+        guard active, let createList = createList, let register = register, let start = start, let stop = stop else { return }
         for d in devices { unregister?(d, frameCallback); stop(d) }
         devices = []
         if let list = createList()?.takeRetainedValue() {

@@ -20,29 +20,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var accessItem: NSMenuItem!
     private lazy var settingsWindow = SettingsWindowController()
     private var started = false
-    private var retry: Timer?
+    private var trustTimer: Timer?
 
     func applicationDidFinishLaunching(_ n: Notification) {
         buildMenu()
         NotificationCenter.default.addObserver(forName: .fudaPaused, object: nil, queue: .main) { [weak self] _ in self?.syncPauseUI() }
+        NotificationCenter.default.addObserver(forName: .fudaTrustLost, object: nil, queue: .main) { [weak self] _ in self?.checkTrust() }
         Guards.shared.refreshDisplays()
         observeContext()
-        if AXIsProcessTrusted() { startServices() }
-        else {
-            // One system prompt, then quiet retries every 2 s until granted.
-            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
-            retry = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] t in
-                if AXIsProcessTrusted() { t.invalidate(); self?.startServices() }
-            }
-        }
-    }
-
-    func applicationWillTerminate(_ n: Notification) { Guards.shared.paused = true }
-
-    private func startServices() {
-        guard !started else { return }
-        started = true
-        accessItem.isHidden = true
         watcher.onEvent = { [weak self] note, element, pid in
             if note == kAXWindowCreatedNotification { self?.controller.windowCreated(element, pid: pid) }
             else { self?.controller.focusChanged() }
@@ -50,11 +35,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: .fudaSettingsChanged, object: nil, queue: .main) { [weak self] _ in
             self?.controller.settingsChanged()
         }
-        controller.prime()
+        if !AXIsProcessTrusted() {
+            // One system prompt; after that fuda just waits for the grant.
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        }
+        // macOS announces permission changes; the timer is only a safety net.
+        DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self?.checkTrust() }
+        }
+        trustTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.checkTrust() }
+        checkTrust()
+    }
+
+    func applicationWillTerminate(_ n: Notification) { stopServices() }
+
+    /// Starts or stops everything that needs Accessibility, so a revoked permission leaves no tap behind.
+    private func checkTrust() {
+        let trusted = AXIsProcessTrusted()
+        accessItem.isHidden = trusted
+        if trusted && !started { startServices() }
+        else if !trusted && started { stopServices() }
+        syncPauseUI()
+    }
+
+    private func startServices() {
+        guard !started else { return }
+        started = true
+        Guards.shared.trusted = true
+        // One global ceiling so a hung app can never stall the work queue for long.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), axTimeout)
         watcher.start()
         input.start()
         trackpad.begin()
+        controller.prime()
         controller.focusChanged()
+    }
+
+    private func stopServices() {
+        Guards.shared.trusted = false
+        input.stop()
+        trackpad.end()
+        watcher.stop()
+        started = false
     }
 
     private func buildMenu() {
@@ -83,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func syncPauseUI() {
         let p = Guards.shared.paused
         pauseItem.title = p ? "Resume fuda" : "Pause fuda"
-        status.button?.title = p ? "札 ⏸" : "札"
+        status.button?.title = !Guards.shared.trusted ? "札 !" : p ? "札 ⏸" : "札"
     }
 
     @objc private func openSettings() { settingsWindow.show() }
