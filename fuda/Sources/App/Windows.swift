@@ -24,9 +24,19 @@ struct Window: Equatable {
 
 // MARK: attribute helpers
 
+/// Accessibility calls into our own process run the target's handler on the calling thread, and
+/// AppKit windows must be touched on the main thread. All AX access to a window of this process
+/// therefore hops to main; other apps are called directly from the work queue.
+func axCall<T>(_ el: AXUIElement, _ f: () -> T) -> T {
+    var pid: pid_t = 0
+    AXUIElementGetPid(el, &pid)
+    if pid == getpid(), !Thread.isMainThread { return DispatchQueue.main.sync(execute: f) }
+    return f()
+}
+
 func axValue<T>(_ el: AXUIElement, _ attr: String) -> T? {
     var ref: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(el, attr as CFString, &ref) == .success, let v = ref else { return nil }
+    guard axCall(el, { AXUIElementCopyAttributeValue(el, attr as CFString, &ref) }) == .success, let v = ref else { return nil }
     return v as? T
 }
 
@@ -45,7 +55,7 @@ func axFrame(_ el: AXUIElement) -> CGRect? {
 
 func axWindowID(_ el: AXUIElement) -> CGWindowID? {
     var id: CGWindowID = 0
-    return _AXUIElementGetWindow(el, &id) == .success && id != 0 ? id : nil
+    return axCall(el, { _AXUIElementGetWindow(el, &id) }) == .success && id != 0 ? id : nil
 }
 
 // MARK: enumeration
@@ -104,7 +114,7 @@ func makeWindow(_ el: AXUIElement, pid: pid_t) -> Window? {
 
 func traits(of w: Window) -> WindowTraits {
     var settable: DarwinBoolean = false
-    AXUIElementIsAttributeSettable(w.element, kAXSizeAttribute as CFString, &settable)
+    axCall(w.element) { _ = AXUIElementIsAttributeSettable(w.element, kAXSizeAttribute as CFString, &settable) }
     let sub: String? = axValue(w.element, kAXSubroleAttribute)
     let fsButton: AXUIElement? = axValue(w.element, kAXFullScreenButtonAttribute)
     return WindowTraits(bundleID: w.bundleID, standard: sub == kAXStandardWindowSubrole,
@@ -120,18 +130,18 @@ func setFrame(_ w: Window, _ r: CGRect) -> CGRect? {
     let appEl = AXUIElementCreateApplication(w.pid)
     AXUIElementSetMessagingTimeout(appEl, axTimeout)
     let enhanced = axBool(appEl, "AXEnhancedUserInterface") == true
-    if enhanced { AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
-    defer { if enhanced { AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) } }
+    if enhanced { axCall(appEl) { _ = AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) } }
+    defer { if enhanced { axCall(appEl) { _ = AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) } } }
     setPosition(w, r.origin)
     var size = r.size
-    if let v = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(w.element, kAXSizeAttribute as CFString, v) }
+    if let v = AXValueCreate(.cgSize, &size) { axCall(w.element) { _ = AXUIElementSetAttributeValue(w.element, kAXSizeAttribute as CFString, v) } }
     setPosition(w, r.origin)
     return axFrame(w.element)
 }
 
 func setPosition(_ w: Window, _ p: CGPoint) {
     var p = p
-    if let v = AXValueCreate(.cgPoint, &p) { AXUIElementSetAttributeValue(w.element, kAXPositionAttribute as CFString, v) }
+    if let v = AXValueCreate(.cgPoint, &p) { axCall(w.element) { _ = AXUIElementSetAttributeValue(w.element, kAXPositionAttribute as CFString, v) } }
 }
 
 func mouseButtonDown() -> Bool {
@@ -155,9 +165,11 @@ func isFullScreen(_ w: Window) -> Bool {
 func bringForward(_ w: Window) {
     let app = NSRunningApplication(processIdentifier: w.pid)
     app?.activate()
-    AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
-    AXUIElementSetAttributeValue(w.element, kAXMainAttribute as CFString, kCFBooleanTrue)
-    AXUIElementSetAttributeValue(w.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    axCall(w.element) {
+        AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(w.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(w.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    }
 }
 
 // MARK: observers (main run loop, no polling)

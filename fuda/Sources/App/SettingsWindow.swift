@@ -112,8 +112,8 @@ final class SettingsWindowController: NSWindowController {
 
     init() {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 520),
-                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        w.title = "fuda Settings"
+                         styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        w.title = "fuda Preferences"
         w.isReleasedWhenClosed = false
         super.init(window: w)
         tabs.frame = w.contentView!.bounds
