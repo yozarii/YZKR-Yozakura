@@ -1,7 +1,13 @@
 import AppKit
 
-/// Owns the deck. All Accessibility work runs on one serial queue, never on the input thread.
+/// Owns the deck and window framing. All Accessibility work runs on one serial queue, never on the input thread.
 final class Controller {
+    private struct AppliedState {
+        var frame: CGRect
+        var shape: Rule
+        var manualToggle: Bool
+    }
+
     private let q = DispatchQueue(label: "local.yzkr.fuda.work", qos: .userInteractive)
     private var deck: [CGWindowID] = []
     private var pending: (id: CGWindowID, until: Date)?
@@ -9,17 +15,9 @@ final class Controller {
     private var known = Set<CGWindowID>()
     private var lastSpaceChange = Date.distantPast
     /// Frames we applied, keyed by window. A window is "still shaped" while it sits at this frame.
-    private var applied: [CGWindowID: (frame: CGRect, shape: Rule)] = [:]
+    private var applied: [CGWindowID: AppliedState] = [:]
 
     // MARK: actions (safe to call from any thread)
-
-    /// Actions this build implements; others pass through to macOS untouched.
-    func handles(_ a: Action) -> Bool {
-        switch a {
-        case .swap, .flip, .reverseFlip, .leftHalf, .rightHalf, .reshape, .toggleShape: return true
-        case .panicReset: return false  // handled by the input tap itself
-        }
-    }
 
     func perform(_ a: Action) {
         switch a {
@@ -34,8 +32,10 @@ final class Controller {
     /// Halves, reshape and toggle act on the focused window, on the display holding its center.
     private func windowAction(_ a: Action) {
         q.async { [self] in
-            guard Guards.shared.canAct, let w = focusedWindow(), !isFullScreen(w),
-                  let cur = axFrame(w.element), let vis = visibleFrame(for: cur) else { return }
+            guard Guards.shared.canAct, let w = focusedWindow() else { return }
+            let fs = isFullScreen(w)
+            Guards.shared.fullscreen = fs
+            guard !fs, let cur = axFrame(w.element), let vis = visibleFrame(for: cur) else { return }
             let s = SettingsStore.shared.value
             let id = w.windowID
             switch a {
@@ -46,10 +46,10 @@ final class Controller {
                 if let id = id { applied[id] = nil }  // a half is not a shape: margin changes leave it alone
             case .reshape:
                 let rule = s.rules[w.bundleID] ?? .wide
-                apply(rule == .leave ? .wide : rule, to: w, visible: vis, settings: s)
+                apply(rule == .leave ? .wide : rule, manualToggle: false, to: w, visible: vis, settings: s)
             case .toggleShape:
                 let now = id.flatMap { applied[$0]?.shape } ?? s.rules[w.bundleID] ?? .wide
-                apply(now == .compact ? .wide : .compact, to: w, visible: vis, settings: s)
+                apply(now == .compact ? .wide : .compact, manualToggle: true, to: w, visible: vis, settings: s)
             default: break
             }
         }
@@ -85,34 +85,40 @@ final class Controller {
             let isNew = id.map { !known.contains($0) } ?? true
             if let id = id { known.insert(id) }
             // Windows surfaced by visiting another desktop arrive right after the Space change.
-            let afterSpaceChange = Date().timeIntervalSince(lastSpaceChange) < 1.5
+            let afterSpaceChange = Date().timeIntervalSince(lastSpaceChange) < 0.8
             guard isNew, !afterSpaceChange else { return }
             q.asyncAfter(deadline: .now() + 0.15) { [self] in place(w) }
         }
     }
 
-    func settingsChanged() {
+    func settingsChanged(layoutChanged: Bool) {
+        guard layoutChanged else { return }
         q.async { [self] in reapplyShaped() }
     }
 
     // MARK: placement (serial queue only)
 
     private func visibleFrame(for frame: CGRect) -> CGRect? {
-        DispatchQueue.main.sync { visibleFrameTopLeft(containing: CGPoint(x: frame.midX, y: frame.midY)) }
+        Guards.shared.cachedVisibleFrame(containing: CGPoint(x: frame.midX, y: frame.midY))
     }
 
-    private func place(_ w: Window) {
+    private func place(_ initial: Window) {
         let s = SettingsStore.shared.value
-        guard Guards.shared.canAct, !mouseButtonDown(), !isFullScreen(w),
-              let current = axFrame(w.element) else { return }
+        guard Guards.shared.canAct, !mouseButtonDown(), !isFullScreen(initial),
+              let current = axFrame(initial.element) else { return }
+        // Re-resolve CGWindowID if it was not yet assigned at AXWindowCreated time.
+        let resolvedID = initial.windowID ?? axWindowID(initial.element)
+        let w = Window(element: initial.element, windowID: resolvedID, pid: initial.pid,
+                       bundleID: initial.bundleID, app: initial.app)
+        if let id = resolvedID { known.insert(id) }
         let shape = placement(for: traits(of: w), newlyCreated: true, rules: s.rules)
         guard shape != .leave, let vis = visibleFrame(for: current) else { return }
-        apply(shape, to: w, visible: vis, settings: s)
+        apply(shape, manualToggle: false, to: w, visible: vis, settings: s)
     }
 
     /// Sets the shape; if the app accepts a different size, centers that size in the margin area.
-    /// If Stage Manager nudges the result, reapplies once.
-    private func apply(_ shape: Rule, to w: Window, visible: CGRect, settings s: Settings) {
+    /// Schedules one lightweight verify pass to recover if Stage Manager nudges the frame asynchronously.
+    private func apply(_ shape: Rule, manualToggle: Bool, to w: Window, visible: CGRect, settings s: Settings) {
         let area = marginArea(visible: visible, margins: s.margins, scale: s.marginScale)
         let target = shapeFrame(shape, visible: visible, margins: s.margins, scale: s.marginScale)
         guard var got = setFrame(w, target) else { return }
@@ -120,27 +126,54 @@ final class Controller {
         if abs(got.width - target.width) > 2 || abs(got.height - target.height) > 2 {
             goal = centered(got.size, in: area)
             setPosition(w, goal.origin)
+            got = axFrame(w.element) ?? goal
         }
-        if let again = axFrame(w.element), !isStillShaped(current: again, applied: goal) {
-            setPosition(w, goal.origin)
-            if abs(again.width - goal.width) > 2 || abs(again.height - goal.height) > 2 { setFrame(w, goal) }
+        let id = w.windowID ?? axWindowID(w.element)
+        if let id = id { applied[id] = AppliedState(frame: got, shape: shape, manualToggle: manualToggle) }
+
+        // One delayed verification for asynchronous Stage Manager adjustments.
+        let expectedGoal = goal
+        q.asyncAfter(deadline: .now() + 0.15) { [self] in
+            guard Guards.shared.canAct, !mouseButtonDown(), !isFullScreen(w),
+                  let id = id, let record = applied[id], record.shape == shape,
+                  let now = axFrame(w.element), !isStillShaped(current: now, applied: expectedGoal) else { return }
+            let needSize = abs(now.width - expectedGoal.width) > 2 || abs(now.height - expectedGoal.height) > 2
+            let finalFrame: CGRect
+            if needSize {
+                finalFrame = setFrame(w, expectedGoal) ?? expectedGoal
+            } else {
+                setPosition(w, expectedGoal.origin)
+                finalFrame = axFrame(w.element) ?? expectedGoal
+            }
+            applied[id] = AppliedState(frame: finalFrame, shape: shape, manualToggle: manualToggle)
         }
-        got = axFrame(w.element) ?? goal
-        if let id = w.windowID { applied[id] = (got, shape) }
     }
 
     /// Margin or rule changes resize only windows still sitting where we put them.
+    /// Prunes only windows that no longer exist on any Space so other Spaces keep their tracking.
     private func reapplyShaped() {
         guard Guards.shared.canAct, !applied.isEmpty else { return }
         let s = SettingsStore.shared.value
-        let wins = currentWindows()
-        let live = Set(wins.compactMap { $0.windowID })
-        applied = applied.filter { live.contains($0.key) }
-        for w in wins {
+        let allLive = allLiveWindowIDs()
+        applied = applied.filter { allLive.contains($0.key) }
+        known.formIntersection(allLive)
+
+        for w in currentWindows() {
             guard let id = w.windowID, let a = applied[id], !isFullScreen(w),
                   let cur = axFrame(w.element), isStillShaped(current: cur, applied: a.frame),
                   let vis = visibleFrame(for: cur) else { continue }
-            apply(a.shape, to: w, visible: vis, settings: s)
+            let targetShape: Rule
+            if a.manualToggle {
+                targetShape = a.shape
+            } else {
+                let rule = s.rules[w.bundleID] ?? .wide
+                if rule == .leave {
+                    applied[id] = nil
+                    continue
+                }
+                targetShape = rule
+            }
+            apply(targetShape, manualToggle: a.manualToggle, to: w, visible: vis, settings: s)
         }
     }
 

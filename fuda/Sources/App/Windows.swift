@@ -9,17 +9,12 @@ private func _AXUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePo
 
 let axTimeout: Float = 0.25
 
-struct Window: Equatable {
+struct Window {
     let element: AXUIElement
     let windowID: CGWindowID?
     let pid: pid_t
     let bundleID: String
     let app: String
-
-    static func == (a: Window, b: Window) -> Bool {
-        if let x = a.windowID, let y = b.windowID { return x == y }
-        return CFEqual(a.element, b.element)
-    }
 }
 
 // MARK: attribute helpers
@@ -83,16 +78,41 @@ private func zOrder() -> [CGWindowID] {
     return info.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
 }
 
+/// All live normal-layer window IDs and their owning PIDs across every Space (fast WindowServer query).
+private func normalWindowInventory() -> (ids: Set<CGWindowID>, pids: Set<pid_t>) {
+    let info = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    var ids = Set<CGWindowID>()
+    var pids = Set<pid_t>()
+    for w in info {
+        guard (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 else { continue }
+        if let id = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value { ids.insert(id) }
+        if let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value { pids.insert(pid) }
+    }
+    return (ids, pids)
+}
+
+/// All currently existing normal-layer window IDs across all Spaces, used to prune closed windows
+/// without discarding tracking for windows on other Spaces.
+func allLiveWindowIDs() -> Set<CGWindowID> {
+    normalWindowInventory().ids
+}
+
 /// Standard windows of the current desktop, front to back. Windows of hidden apps are excluded.
+/// Regular apps are always queried; accessory (menu bar) apps are queried only when WindowServer
+/// reports they actually own a normal-layer window (avoids dozens of wasted AX IPC round-trips).
 func currentWindows() -> [Window] {
-    let apps = NSWorkspace.shared.runningApplications.filter {
-        $0.activationPolicy != .prohibited && !$0.isHidden && !$0.isTerminated
+    let normalPIDs = normalWindowInventory().pids
+    let apps = NSWorkspace.shared.runningApplications.filter { app in
+        guard !app.isHidden, !app.isTerminated, app.activationPolicy != .prohibited else { return false }
+        return app.activationPolicy == .regular || normalPIDs.contains(app.processIdentifier)
     }
     let all = apps.flatMap { windows(of: $0) }
     let z = zOrder()
+    var rank: [CGWindowID: Int] = [:]
+    for (i, id) in z.enumerated() where rank[id] == nil { rank[id] = i }
     return all.enumerated().sorted { a, b in
-        let ia = a.element.windowID.flatMap { z.firstIndex(of: $0) } ?? Int.max
-        let ib = b.element.windowID.flatMap { z.firstIndex(of: $0) } ?? Int.max
+        let ia = a.element.windowID.flatMap { rank[$0] } ?? Int.max
+        let ib = b.element.windowID.flatMap { rank[$0] } ?? Int.max
         return ia != ib ? ia < ib : a.offset < b.offset
     }.map { $0.element }
 }
@@ -148,16 +168,6 @@ func mouseButtonDown() -> Bool {
     [CGMouseButton.left, .right, .center].contains { CGEventSource.buttonState(.combinedSessionState, button: $0) }
 }
 
-/// Visible frame (below the menu bar, minus the Dock) of the display containing `point`, in
-/// top-left coordinates matching Accessibility. Main thread only.
-func visibleFrameTopLeft(containing point: CGPoint) -> CGRect? {
-    guard let primary = NSScreen.screens.first else { return nil }
-    let h = primary.frame.height
-    func flip(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: h - r.maxY, width: r.width, height: r.height) }
-    let screen = NSScreen.screens.first { flip($0.frame).contains(point) } ?? primary
-    return flip(screen.visibleFrame)
-}
-
 func isFullScreen(_ w: Window) -> Bool {
     axBool(w.element, "AXFullScreen") == true
 }
@@ -201,7 +211,7 @@ final class AppWatcher {
 
     private func attach(_ app: NSRunningApplication) {
         let pid = app.processIdentifier
-        // Menu bar (accessory) apps count too: their standard windows, such as Settings, are cards.
+        // Menu bar (accessory) apps count too: their standard windows, such as Preferences, are cards.
         guard app.activationPolicy != .prohibited, observers[pid] == nil else { return }
         var obs: AXObserver?
         let cb: AXObserverCallback = { _, element, note, refcon in

@@ -20,9 +20,9 @@ Swift 6.4 compiler in Swift 5 mode, Xcode Command Line Tools only, no dependenci
 
 ### First run
 
-1. Launch `~/Applications/fuda.app`; the `札` item appears in the menu bar.
+1. Launch `~/Applications/fuda.app`; the stacked-cards icon appears in the menu bar.
 2. Grant it in System Settings › Privacy & Security › Accessibility (the menu item "Grant Accessibility…" opens the pane). fuda starts by itself within two seconds.
-3. Settings… › General lists what else to adjust in macOS (Stage Manager, three-finger gesture, edge tiling, Rectangle). These are reports only: fuda never changes them.
+3. Preferences… › General lists what else to adjust in macOS (Stage Manager, three-finger gesture, edge tiling, Rectangle). These are reports only: fuda never changes them.
 
 `~/Applications/fuda.app/Contents/MacOS/fuda --diagnose` prints Accessibility and login-item status.
 

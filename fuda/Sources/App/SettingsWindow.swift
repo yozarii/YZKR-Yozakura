@@ -1,12 +1,12 @@
 import AppKit
 import Carbon.HIToolbox
 
-// MARK: helpers
+// MARK: layout helpers
 
 private func label(_ s: String, secondary: Bool = false, wrap: Bool = false) -> NSTextField {
     let t = NSTextField(labelWithString: s)
     if secondary { t.textColor = .secondaryLabelColor; t.font = .systemFont(ofSize: NSFont.smallSystemFontSize) }
-    if wrap { t.lineBreakMode = .byWordWrapping; t.maximumNumberOfLines = 0; t.preferredMaxLayoutWidth = 480 }
+    if wrap { t.lineBreakMode = .byWordWrapping; t.maximumNumberOfLines = 0; t.preferredMaxLayoutWidth = 500 }
     return t
 }
 
@@ -23,28 +23,37 @@ private func row(_ views: [NSView], spacing: CGFloat = 8) -> NSStackView {
     return s
 }
 
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private func scrollable(_ content: NSView) -> NSScrollView {
+    let sv = NSScrollView()
+    sv.drawsBackground = false
+    sv.hasVerticalScroller = true
+    sv.autohidesScrollers = true
+    sv.borderType = .noBorder
+
+    let container = FlippedView()
+    container.translatesAutoresizingMaskIntoConstraints = false
+    content.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(content)
+    sv.documentView = container
+
+    NSLayoutConstraint.activate([
+        content.topAnchor.constraint(equalTo: container.topAnchor),
+        content.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+        content.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+        content.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        container.widthAnchor.constraint(equalTo: sv.contentView.widthAnchor),
+    ])
+    return sv
+}
+
 private final class Handler: NSObject {
     let fn: () -> Void
     init(_ fn: @escaping () -> Void) { self.fn = fn }
     @objc func fire() { fn() }
-}
-
-/// Retains closures behind buttons for the life of the window.
-private var handlers: [Handler] = []
-private func wire(_ c: NSControl, _ fn: @escaping () -> Void) {
-    let h = Handler(fn); handlers.append(h)
-    c.target = h; c.action = #selector(Handler.fire)
-}
-
-private func button(_ title: String, _ fn: @escaping () -> Void) -> NSButton {
-    let b = NSButton(title: title, target: nil, action: nil); wire(b, fn); return b
-}
-
-private func checkbox(_ title: String, _ on: Bool, _ fn: @escaping (Bool) -> Void) -> NSButton {
-    let b = NSButton(checkboxWithTitle: title, target: nil, action: nil)
-    b.state = on ? .on : .off
-    wire(b) { fn(b.state == .on) }
-    return b
 }
 
 private func change(_ f: @escaping (inout Settings) -> Void) { SettingsStore.shared.update(f) }
@@ -80,9 +89,12 @@ private let actionTitles: [Action: String] = [
 
 /// Click, press a shortcut. Esc cancels. Needs ⌘, ⌃ or ⌥. Global shortcuts are suspended meanwhile.
 private final class Recorder {
+    let action: Action
     private var monitor: Any?
     private let done: (Shortcut?) -> Void
-    init(done: @escaping (Shortcut?) -> Void) {
+
+    init(action: Action, done: @escaping (Shortcut?) -> Void) {
+        self.action = action
         self.done = done
         Guards.shared.recording = true
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
@@ -90,40 +102,59 @@ private final class Recorder {
             if e.keyCode == UInt16(kVK_Escape) { self.finish(nil); return nil }
             let f = e.modifierFlags
             guard f.contains(.command) || f.contains(.control) || f.contains(.option) else { NSSound.beep(); return nil }
-            self.finish(Shortcut(keyCode: Int(e.keyCode), command: f.contains(.command), control: f.contains(.control),
-                                 option: f.contains(.option), shift: f.contains(.shift)))
+            self.finish(Shortcut(
+                keyCode: Int(e.keyCode),
+                command: f.contains(.command), control: f.contains(.control),
+                option: f.contains(.option), shift: f.contains(.shift)
+            ))
             return nil
         }
     }
-    private func finish(_ s: Shortcut?) {
+
+    func cancel() {
         if let m = monitor { NSEvent.removeMonitor(m) }
         monitor = nil
         Guards.shared.recording = false
+    }
+
+    private func finish(_ s: Shortcut?) {
+        cancel()
         done(s)
     }
-    deinit { if let m = monitor { NSEvent.removeMonitor(m) }; Guards.shared.recording = false }
+
+    deinit { cancel() }
 }
 
 // MARK: window
 
-final class SettingsWindowController: NSWindowController {
+final class SettingsWindowController: NSWindowController, NSTabViewDelegate {
     private let tabs = NSTabView()
+    private var handlers: [Handler] = []
     private var recorder: Recorder?
+    private weak var recordingButton: NSButton?
 
     init() {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 520),
-                         styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        let w = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 540),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false
+        )
         w.title = "fuda Preferences"
+        w.minSize = NSSize(width: 540, height: 460)
         w.isReleasedWhenClosed = false
         super.init(window: w)
+
+        tabs.delegate = self
         tabs.frame = w.contentView!.bounds
         tabs.autoresizingMask = [.width, .height]
         w.contentView!.addSubview(tabs)
         rebuild()
         w.center()
+
         // Menu bar apps are invisible to Stage Manager. While Preferences is open fuda acts as a
         // regular app (Dock icon, own Stage Manager slot) and goes back to the menu bar when it closes.
-        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+            self?.cancelRecorder()
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -136,11 +167,81 @@ final class SettingsWindowController: NSWindowController {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
+        cancelRecorder()
+    }
+
+    private func cancelRecorder() {
+        if let prev = recorder?.action, let btn = recordingButton {
+            btn.title = SettingsStore.shared.value.shortcuts[prev].map(describe) ?? "—"
+        }
+        recorder?.cancel()
+        recorder = nil
+        recordingButton = nil
+    }
+
+    // MARK: per-window control wiring (cleared on every rebuild — zero leaked closures)
+
+    private func wire(_ c: NSControl, _ fn: @escaping () -> Void) {
+        let h = Handler(fn)
+        handlers.append(h)
+        c.target = h
+        c.action = #selector(Handler.fire)
+    }
+
+    private func button(_ title: String, _ fn: @escaping () -> Void) -> NSButton {
+        let b = NSButton(title: title, target: nil, action: nil)
+        wire(b, fn)
+        return b
+    }
+
+    private func checkbox(_ title: String, _ on: Bool, _ fn: @escaping (Bool) -> Void) -> NSButton {
+        let b = NSButton(checkboxWithTitle: title, target: nil, action: nil)
+        b.state = on ? .on : .off
+        wire(b) { fn(b.state == .on) }
+        return b
+    }
+
+    private func numberRow(
+        _ title: String, value: Double, min minVal: Double, max maxVal: Double,
+        step increment: Double, labelWidth: CGFloat = 150,
+        set: @escaping (inout Settings, Double) -> Void
+    ) -> NSView {
+        let field = NSTextField(string: "\(Int(value))")
+        field.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        let stepper = NSStepper()
+        stepper.minValue = minVal
+        stepper.maxValue = maxVal
+        stepper.increment = increment
+        stepper.doubleValue = value
+        wire(stepper) {
+            field.stringValue = "\(Int(stepper.doubleValue))"
+            change { set(&$0, stepper.doubleValue) }
+        }
+        wire(field) {
+            let parsed = Double(field.stringValue) ?? value
+            let clamped = Swift.min(Swift.max(parsed, minVal), maxVal).rounded()
+            stepper.doubleValue = clamped
+            field.stringValue = "\(Int(clamped))"
+            change { set(&$0, clamped) }
+        }
+        let n = label(title)
+        n.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+        return row([n, field, stepper, label("pt", secondary: true)])
+    }
+
     private func rebuild() {
+        cancelRecorder()
+        handlers.removeAll()
         let selected = tabs.selectedTabViewItem.map { tabs.indexOfTabViewItem($0) } ?? 0
         tabs.tabViewItems.forEach { tabs.removeTabViewItem($0) }
-        let pages: [(String, NSView)] = [("General", general()), ("Shortcuts", shortcuts()), ("Layout", layout()),
-                                         ("Apps", apps()), ("Deck", deck())]
+        let pages: [(String, NSView)] = [
+            ("General", scrollable(general())),
+            ("Shortcuts", scrollable(shortcuts())),
+            ("Layout", scrollable(layout())),
+            ("Apps", scrollable(apps())),
+            ("Deck", scrollable(deck())),
+        ]
         for (t, v) in pages {
             let item = NSTabViewItem(identifier: t)
             item.label = t
@@ -154,7 +255,10 @@ final class SettingsWindowController: NSWindowController {
 
     private func general() -> NSView {
         var views: [NSView] = []
-        let login = checkbox("Start fuda at login", LoginItem.enabled) { on in LoginItem.set(on); DispatchQueue.main.async { self.rebuild() } }
+        let login = checkbox("Start fuda at login", LoginItem.enabled) { [weak self] on in
+            LoginItem.set(on)
+            DispatchQueue.main.async { self?.rebuild() }
+        }
         views += [login, label(LoginItem.summary, secondary: true), label("System checks", secondary: true)]
         for c in systemChecks() {
             let mark = label(c.ok ? "✓" : "✗")
@@ -166,7 +270,7 @@ final class SettingsWindowController: NSWindowController {
         }
         views.append(label("Stage Manager › Show windows from an application: choose “One at a Time” (not checked automatically).", secondary: true, wrap: true))
         views.append(label(Trackpad.currentStatus, secondary: true, wrap: true))
-        views.append(button("Re-check") { self.rebuild() })
+        views.append(button("Re-check") { [weak self] in self?.rebuild() })
         let s = SettingsStore.shared.value
         views.append(label("Panic reset: \(s.shortcuts[.panicReset].map(describe) ?? "not set") pauses fuda at once.", secondary: true))
         return column(views)
@@ -186,15 +290,23 @@ final class SettingsWindowController: NSWindowController {
             rec.widthAnchor.constraint(equalToConstant: 110).isActive = true
             if clashing.contains(a) { rec.contentTintColor = .systemRed }
             wire(rec) { [weak self, weak rec] in
+                guard let self = self else { return }
+                if self.recorder?.action == a {
+                    self.cancelRecorder()
+                    return
+                }
+                self.cancelRecorder()
+                self.recordingButton = rec
                 rec?.title = "Press keys…"
-                self?.recorder = Recorder { sc in
+                self.recorder = Recorder(action: a) { [weak self] sc in
                     self?.recorder = nil
+                    self?.recordingButton = nil
                     if let sc = sc { change { $0.shortcuts[a] = sc } }
                     self?.rebuild()
                 }
             }
-            let clear = button("Clear") { change { $0.shortcuts[a] = nil }; self.rebuild() }
-            let reset = button("Reset") { change { $0.shortcuts[a] = Settings.defaultShortcuts[a] }; self.rebuild() }
+            let clear = button("Clear") { [weak self] in change { $0.shortcuts[a] = nil }; self?.rebuild() }
+            let reset = button("Reset") { [weak self] in change { $0.shortcuts[a] = Settings.defaultShortcuts[a] }; self?.rebuild() }
             views.append(row([name, rec, clear, reset]))
         }
         if !clashing.isEmpty {
@@ -203,6 +315,10 @@ final class SettingsWindowController: NSWindowController {
             l.textColor = .systemRed
             views.append(l)
         }
+        views.append(button("Reset All Shortcuts") { [weak self] in
+            change { $0.shortcuts = Settings.defaultShortcuts }
+            self?.rebuild()
+        })
         views.append(label("Arrow and Return defaults match Rectangle: quit Rectangle first.", secondary: true))
         return column(views)
     }
@@ -214,25 +330,31 @@ final class SettingsWindowController: NSWindowController {
         let pct = label("\(Int((s.marginScale * 100).rounded()))%")
         pct.widthAnchor.constraint(equalToConstant: 48).isActive = true
         let slider = NSSlider(value: s.marginScale * 100, minValue: 0, maxValue: 200, target: nil, action: nil)
-        slider.isContinuous = false  // apply on release: resizing windows while dragging would thrash
+        slider.isContinuous = true
         slider.widthAnchor.constraint(equalToConstant: 280).isActive = true
-        wire(slider) { let v = (slider.doubleValue.rounded()); pct.stringValue = "\(Int(v))%"; change { $0.marginScale = v / 100 } }
-        var views: [NSView] = [label("Margin size (scales the four margins below)"), row([slider, pct])]
-        func number(_ title: String, _ value: Double, _ set: @escaping (inout Settings, Double) -> Void) {
-            let field = NSTextField(string: "\(Int(value))")
-            field.widthAnchor.constraint(equalToConstant: 56).isActive = true
-            let step = NSStepper(); step.minValue = 0; step.maxValue = 400; step.increment = 2; step.doubleValue = value
-            wire(step) { field.stringValue = "\(Int(step.doubleValue))"; change { set(&$0, step.doubleValue) } }
-            wire(field) { let v = min(max(Double(field.stringValue) ?? value, 0), 400); step.doubleValue = v; field.stringValue = "\(Int(v))"; change { set(&$0, v) } }
-            let n = label(title); n.widthAnchor.constraint(equalToConstant: 150).isActive = true
-            views.append(row([n, field, step, label("pt", secondary: true)]))
+        wire(slider) {
+            let v = slider.doubleValue.rounded()
+            pct.stringValue = "\(Int(v))%"
+            // Live percentage readout while dragging; commit and resize windows once on release.
+            if NSApp.currentEvent?.type != .leftMouseDragged {
+                change { $0.marginScale = v / 100 }
+            }
         }
-        number("Left margin", s.margins.left) { $0.margins.left = $1 }
-        number("Right margin", s.margins.right) { $0.margins.right = $1 }
-        number("Top margin", s.margins.top) { $0.margins.top = $1 }
-        number("Bottom margin", s.margins.bottom) { $0.margins.bottom = $1 }
-        number("Gap between halves", s.gap) { $0.gap = $1 }
-        views.append(label("Changing margins resizes only windows still in the shape fuda gave them.", secondary: true))
+        var views: [NSView] = [label("Margin size (scales the four margins below)"), row([slider, pct])]
+        views.append(numberRow("Left margin", value: s.margins.left, min: 0, max: 400, step: 2) { $0.margins.left = $1 })
+        views.append(numberRow("Right margin", value: s.margins.right, min: 0, max: 400, step: 2) { $0.margins.right = $1 })
+        views.append(numberRow("Top margin", value: s.margins.top, min: 0, max: 400, step: 2) { $0.margins.top = $1 })
+        views.append(numberRow("Bottom margin", value: s.margins.bottom, min: 0, max: 400, step: 2) { $0.margins.bottom = $1 })
+        views.append(numberRow("Gap between halves", value: s.gap, min: 0, max: 400, step: 2) { $0.gap = $1 })
+        views.append(button("Reset Layout Defaults") { [weak self] in
+            change {
+                $0.marginScale = Settings.defaults.marginScale
+                $0.margins = Settings.defaults.margins
+                $0.gap = Settings.defaults.gap
+            }
+            self?.rebuild()
+        })
+        views.append(label("Changing margins resizes only windows still in the shape fuda gave them.", secondary: true, wrap: true))
         return column(views)
     }
 
@@ -240,32 +362,50 @@ final class SettingsWindowController: NSWindowController {
 
     private func apps() -> NSView {
         let s = SettingsStore.shared.value
-        var views: [NSView] = [label("Windows open in their app's shape. Anything not listed is wide.", secondary: true)]
+        var views: [NSView] = [label("Windows open in their app's shape. Anything not listed is wide.", secondary: true, wrap: true)]
         for (bundle, rule) in s.rules.sorted(by: { $0.key < $1.key }) {
+            let iconView = NSImageView()
+            iconView.image = appIcon(bundle)
+            iconView.imageScaling = .scaleProportionallyDown
+            NSLayoutConstraint.activate([
+                iconView.widthAnchor.constraint(equalToConstant: 18),
+                iconView.heightAnchor.constraint(equalToConstant: 18),
+            ])
             let name = label(appName(bundle))
-            name.widthAnchor.constraint(equalToConstant: 220).isActive = true
+            name.widthAnchor.constraint(equalToConstant: 210).isActive = true
             let pop = NSPopUpButton(frame: .zero, pullsDown: false)
             pop.addItems(withTitles: ["Wide", "Compact", "Leave alone"])
             pop.selectItem(at: [Rule.wide, .compact, .leave].firstIndex(of: rule) ?? 0)
             wire(pop) { change { $0.rules[bundle] = [Rule.wide, .compact, .leave][pop.indexOfSelectedItem] } }
-            views.append(row([name, pop, button("Remove") { change { $0.rules[bundle] = nil }; self.rebuild() }]))
+            views.append(row([iconView, name, pop, button("Remove") { [weak self] in
+                change { $0.rules[bundle] = nil }
+                self?.rebuild()
+            }]))
         }
-        views.append(button("Add app…") { self.addApp() })
+        views.append(button("Add app…") { [weak self] in self?.addApp() })
         return column(views)
     }
 
     private func appName(_ bundle: String) -> String {
-        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle).map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? bundle
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)
+            .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? bundle
+    }
+
+    private func appIcon(_ bundle: String) -> NSImage {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+        return NSWorkspace.shared.icon(for: .applicationBundle)
     }
 
     private func addApp() {
         let p = NSOpenPanel()
         p.allowedContentTypes = [.application]
         p.directoryURL = URL(fileURLWithPath: "/Applications")
-        p.begin { r in
+        p.begin { [weak self] r in
             guard r == .OK, let url = p.url, let id = Bundle(url: url)?.bundleIdentifier else { return }
             change { $0.rules[id] = .wide }
-            self.rebuild()
+            self?.rebuild()
         }
     }
 
@@ -278,10 +418,7 @@ final class SettingsWindowController: NSWindowController {
         views.append(checkbox("Three-finger swipe down flips the deck", s.swipeEnabled) { v in change { $0.swipeEnabled = v } })
         views.append(checkbox("Three-finger swipe up flips backward (reverse-flip)", s.swipeUpReverse) { v in change { $0.swipeUpReverse = v } })
         views.append(checkbox("Block the left screen edge (keeps the Stage Manager strip away)", s.edgeBlock) { v in change { $0.edgeBlock = v } })
-        let w = NSTextField(string: "\(Int(s.edgeWidth))"); w.widthAnchor.constraint(equalToConstant: 48).isActive = true
-        let step = NSStepper(); step.minValue = 1; step.maxValue = 20; step.doubleValue = s.edgeWidth
-        wire(step) { w.stringValue = "\(Int(step.doubleValue))"; change { $0.edgeWidth = step.doubleValue } }
-        views.append(row([label("Edge width"), w, step, label("pt", secondary: true)]))
+        views.append(numberRow("Edge width", value: s.edgeWidth, min: 1, max: 20, step: 1, labelWidth: 96) { $0.edgeWidth = $1 })
         views.append(label("Three-finger swipe needs macOS's own three-finger vertical swipe moved to four fingers (see General).", secondary: true, wrap: true))
         return column(views)
     }

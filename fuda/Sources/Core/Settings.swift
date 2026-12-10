@@ -7,6 +7,8 @@ enum Action: String, Codable, CaseIterable {
 struct Shortcut: Codable, Equatable {
     var keyCode: Int
     var command = false, control = false, option = false, shift = false
+
+    static let cmdTab = Shortcut(keyCode: 48, command: true)
 }
 
 enum Rule: String, Codable { case wide, compact, leave }
@@ -31,19 +33,28 @@ struct Settings: Equatable {
     static let defaultShortcuts: [Action: Shortcut] = {
         let co = { (k: Int) in Shortcut(keyCode: k, control: true, option: true) }
         return [
-            .swap: Shortcut(keyCode: 48, command: true),
+            .swap: .cmdTab,
             .flip: Shortcut(keyCode: 125, command: true, control: true),
             .reverseFlip: Shortcut(keyCode: 126, command: true, control: true),
             .leftHalf: co(123), .rightHalf: co(124), .reshape: co(36), .toggleShape: co(1),
             .panicReset: Shortcut(keyCode: 51, command: true, control: true, option: true),
         ]
     }()
+
+    /// True when layout-affecting fields (margins, scale, or app rules) differ from `other`.
+    func layoutChanged(from other: Settings) -> Bool {
+        marginScale != other.marginScale || margins != other.margins || rules != other.rules
+    }
 }
 
 // MARK: lookup and conflicts
 
 func action(for s: Shortcut, in settings: Settings) -> Action? {
-    for (a, sc) in settings.shortcuts where sc == s { return a }
+    for a in Action.allCases {
+        guard let sc = settings.shortcuts[a], sc == s else { continue }
+        if a == .swap, sc == .cmdTab, !settings.replaceCmdTab { continue }
+        return a
+    }
     // ⇧⌘Tab goes backwards in macOS; the deck treats it as the same swap.
     if settings.replaceCmdTab, s.keyCode == 48, s.command, s.shift {
         var plain = s; plain.shift = false
@@ -73,10 +84,16 @@ extension Settings: Codable {
     init(from decoder: Decoder) throws {
         self.init()
         let c = try decoder.container(keyedBy: K.self)
-        if let v = try? c.decode(Double.self, forKey: .marginScale) { marginScale = min(max(v, 0), 2) }
+        if let v = try? c.decode(Double.self, forKey: .marginScale), v.isFinite { marginScale = min(max(v, 0), 2) }
         if let v = try? c.decode(Margins.self, forKey: .margins) { margins = v }
-        if let v = try? c.decode(Double.self, forKey: .gap) { gap = max(v, 0) }
-        if let v = try? c.decode([String: Rule].self, forKey: .rules) { rules = v }
+        if let v = try? c.decode(Double.self, forKey: .gap), v.isFinite { gap = min(max(v, 0), 400) }
+        if let rawRules = try? c.decode([String: String].self, forKey: .rules) {
+            var parsed: [String: Rule] = [:]
+            for (bundle, val) in rawRules {
+                if let r = Rule(rawValue: val) { parsed[bundle] = r }
+            }
+            rules = parsed
+        }
         if let v = try? c.decode([String: Shortcut?].self, forKey: .shortcuts) {
             // File entries overlay the defaults; null clears one shortcut.
             for (name, sc) in v {
@@ -123,15 +140,38 @@ extension Settings: Codable {
         return .defaults
     }
 
-    /// Writes a sibling temp file, then atomically renames it over the target.
+    /// Writes a unique sibling temp file, fsyncs it, then atomically renames it over the target.
     func save(to url: URL) throws {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try enc.encode(self)
-        let tmp = dir.appendingPathComponent("\(url.lastPathComponent).tmp.\(getpid())")
-        try data.write(to: tmp)
+        let tmp = dir.appendingPathComponent("\(url.lastPathComponent).tmp.\(getpid()).\(UUID().uuidString)")
+        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        do {
+            try data.withUnsafeBytes { buf in
+                guard let base = buf.baseAddress else { return }
+                var remaining = buf.count
+                var offset = 0
+                while remaining > 0 {
+                    let written = write(fd, base.advanced(by: offset), remaining)
+                    if written < 0 {
+                        if errno == EINTR { continue }
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                    remaining -= written
+                    offset += written
+                }
+            }
+            _ = fsync(fd)
+            close(fd)
+        } catch {
+            close(fd)
+            try? FileManager.default.removeItem(at: tmp)
+            throw error
+        }
         guard rename(tmp.path, url.path) == 0 else {
             let e = errno
             try? FileManager.default.removeItem(at: tmp)

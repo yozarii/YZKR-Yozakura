@@ -22,3 +22,32 @@ struct SwipeRecognizer {
         return dy < 0 ? .down : .up
     }
 }
+
+/// Guards against broken private MultitouchSupport struct layouts without false-tripping
+/// on normal trackpad bezel touches (which can briefly dip slightly outside 0...1).
+struct TouchPlausibility {
+    let threshold: Int
+    private var badStreak = 0
+    private(set) var isBroken = false
+
+    init(threshold: Int = 10) { self.threshold = max(1, threshold) }
+
+    static func isValid(x: Float, y: Float) -> Bool {
+        x.isFinite && y.isFinite && (-0.25...1.25).contains(x) && (-0.25...1.25).contains(y)
+    }
+
+    /// Returns true once `threshold` consecutive implausible frames are observed.
+    mutating func record(plausible: Bool) -> Bool {
+        if plausible { badStreak = 0; return false }
+        badStreak += 1
+        if badStreak >= threshold { isBroken = true }
+        return isBroken
+    }
+}
+
+/// True only when at least one trackpad preference explicitly disables macOS's 3-finger vertical swipe (0)
+/// and none have it enabled. Missing preferences mean macOS defaults apply (not disabled).
+func isThreeFingerSwipeDisabled(_ values: [Int?]) -> Bool {
+    let present = values.compactMap { $0 }
+    return !present.isEmpty && present.allSatisfy { $0 == 0 }
+}

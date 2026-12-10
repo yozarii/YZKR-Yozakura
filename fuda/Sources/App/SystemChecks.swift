@@ -31,7 +31,7 @@ func systemChecks() -> [SystemCheck] {
                     advice: "Turn Stage Manager on: fuda relies on it for hiding and transitions.", settingsURL: desktopDock),
         SystemCheck(title: "Stage Manager strip is hidden", ok: pref("AutoHide", wm) == 1,
                     advice: "Turn off “Recent apps” in Stage Manager options so no strip shows.", settingsURL: desktopDock),
-        SystemCheck(title: "Three-finger vertical swipe is off", ok: swipe.compactMap { $0 }.allSatisfy { $0 == 0 },
+        SystemCheck(title: "Three-finger vertical swipe is off", ok: isThreeFingerSwipeDisabled(swipe),
                     advice: "Move macOS's three-finger swipe up/down to four fingers (Trackpad › More Gestures) so fuda can use three.",
                     settingsURL: trackpad),
         SystemCheck(title: "macOS edge tiling is off", ok: pref("EnableTilingByEdgeDrag", wm) != 1 && pref("EnableTopTilingByEdgeDrag", wm) != 1,

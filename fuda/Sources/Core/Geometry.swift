@@ -12,12 +12,38 @@ func clampLeftEdge(_ p: CGPoint, displays: [CGRect], width: CGFloat) -> CGPoint?
     return CGPoint(x: d.minX + width, y: p.y)
 }
 
+/// Display bounds and visible work area (both in top-left origin screen coordinates).
+struct DisplayGeometry: Equatable {
+    var frame: CGRect
+    var visible: CGRect
+}
+
+/// Visible frame of the display containing `point`, falling back to the primary display.
+func visibleFrame(containing point: CGPoint, displays: [DisplayGeometry]) -> CGRect? {
+    guard let primary = displays.first else { return nil }
+    return (displays.first { $0.frame.contains(point) } ?? primary).visible
+}
+
 /// Base margins in points below the menu bar. Scaled by `Settings.marginScale`.
-struct Margins: Codable, Equatable {
+struct Margins: Equatable {
     var left: Double = 58
     var right: Double = 58
     var top: Double = 68
     var bottom: Double = 68
+}
+
+extension Margins: Codable {
+    private enum K: String, CodingKey { case left, right, top, bottom }
+
+    init(from decoder: Decoder) throws {
+        self.init()
+        let c = try decoder.container(keyedBy: K.self)
+        func clamp(_ v: Double) -> Double { min(max(v, 0), 400) }
+        if let v = try? c.decode(Double.self, forKey: .left), v.isFinite { left = clamp(v) }
+        if let v = try? c.decode(Double.self, forKey: .right), v.isFinite { right = clamp(v) }
+        if let v = try? c.decode(Double.self, forKey: .top), v.isFinite { top = clamp(v) }
+        if let v = try? c.decode(Double.self, forKey: .bottom), v.isFinite { bottom = clamp(v) }
+    }
 }
 
 let wideRatio = 1594.0 / 938.0
@@ -50,9 +76,12 @@ func centered(_ size: CGSize, in area: CGRect) -> CGRect {
 func shapeFrame(_ shape: Rule, visible: CGRect, margins: Margins, scale: Double) -> CGRect {
     let area = marginArea(visible: visible, margins: margins, scale: scale)
     let ratio = CGFloat(shape == .compact ? compactRatio : wideRatio)
-    let width = min(area.height * ratio, area.width)
-    let r = centered(CGSize(width: width, height: area.height), in: area)
-    return CGRect(x: r.minX.rounded(), y: r.minY.rounded(), width: width.rounded(), height: area.height.rounded())
+    let w = min((area.height * ratio).rounded(), area.width.rounded(.down))
+    let h = area.height.rounded(.down)
+    let r = centered(CGSize(width: w, height: h), in: area)
+    let x = min(max(r.minX.rounded(), area.minX), area.maxX - w)
+    let y = min(max(r.minY.rounded(), area.minY), area.maxY - h)
+    return CGRect(x: x, y: y, width: w, height: h)
 }
 
 /// Each edge within 4 pt: the window is still where we put it.
@@ -63,10 +92,13 @@ func isStillShaped(current: CGRect, applied: CGRect) -> Bool {
 
 /// Left or right half of the margin area with `gap` points between the halves. Nil for other actions.
 func halfFrame(_ a: Action, area: CGRect, gap: Double) -> CGRect? {
-    let w = (area.width - CGFloat(gap)) / 2
+    let g = max(0, min(CGFloat(gap).rounded(), max(0, area.width - 2)))
+    let leftW = max(1, ((area.width - g) / 2).rounded(.down))
+    let rightX = area.minX + leftW + g
+    let rightW = max(1, area.maxX - rightX)
     switch a {
-    case .leftHalf: return CGRect(x: area.minX, y: area.minY, width: w, height: area.height)
-    case .rightHalf: return CGRect(x: area.minX + w + CGFloat(gap), y: area.minY, width: w, height: area.height)
+    case .leftHalf: return CGRect(x: area.minX, y: area.minY, width: leftW, height: area.height)
+    case .rightHalf: return CGRect(x: rightX, y: area.minY, width: rightW, height: area.height)
     default: return nil
     }
 }

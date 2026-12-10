@@ -30,9 +30,7 @@ try? FileManager.default.removeItem(at: tdir)
 try? FileManager.default.createDirectory(at: tdir, withIntermediateDirectories: true)
 func tmp(_ n: String) -> URL { tdir.appendingPathComponent(n) }
 func exists(_ n: String) -> Bool { FileManager.default.fileExists(atPath: tmp(n).path) }
-var seq = 0
 func load(_ json: String) -> Settings {
-    seq += 1
     let u = tmp("settings.json")
     try? FileManager.default.removeItem(at: u)
     try? FileManager.default.removeItem(at: tmp("settings.json.bad"))
@@ -62,6 +60,38 @@ check("atomic save roundtrip", roundtrip(Settings.defaults) == .defaults)
 check("no temp left behind", (try? FileManager.default.contentsOfDirectory(atPath: tdir.path).allSatisfy { !$0.contains(".tmp.") }) == true)
 check("cleared shortcut survives roundtrip", { var s = Settings.defaults; s.shortcuts[.reshape] = nil; return roundtrip(s).shortcuts[.reshape] == nil }())
 check("custom value roundtrip", { var s = Settings.defaults; s.marginScale = 0.5; s.rules["x"] = .wide; return roundtrip(s) == s }())
+check("replaceCmdTab false disables cmd tab", {
+    var s = Settings.defaults; s.replaceCmdTab = false
+    return action(for: Shortcut(keyCode: 48, command: true), in: s) == nil
+        && action(for: Shortcut(keyCode: 48, command: true, shift: true), in: s) == nil
+}())
+check("replaceCmdTab false still allows custom swap shortcut", {
+    var s = Settings.defaults; s.replaceCmdTab = false
+    let custom = Shortcut(keyCode: 48, option: true)
+    s.shortcuts[.swap] = custom
+    return action(for: custom, in: s) == .swap
+}())
+check("conflict resolution deterministic", {
+    var s = Settings.defaults
+    s.shortcuts[.flip] = s.shortcuts[.swap]
+    return action(for: s.shortcuts[.swap]!, in: s) == .swap
+}())
+check("invalid single rule entry preserved rest", {
+    let s = load(#"{"rules":{"com.example.good":"compact","com.example.bad":"bogus"}}"#)
+    return s.rules["com.example.good"] == .compact && s.rules["com.example.bad"] == nil
+}())
+check("negative margins clamped", {
+    let s = load(#"{"margins":{"left":-20,"right":999,"top":"bad","bottom":50}}"#)
+    return s.margins.left == 0 && s.margins.right == 400 && s.margins.top == 68 && s.margins.bottom == 50
+}())
+check("layoutChanged detects only layout fields", {
+    var nonLayout = Settings.defaults; nonLayout.swipeEnabled = false; nonLayout.edgeWidth = 10
+    var scale = Settings.defaults; scale.marginScale = 1.2
+    var rule = Settings.defaults; rule.rules["a"] = .compact
+    return !nonLayout.layoutChanged(from: .defaults)
+        && scale.layoutChanged(from: .defaults)
+        && rule.layoutChanged(from: .defaults)
+}())
 try? FileManager.default.removeItem(at: tdir)
 
 // MARK: geometry
@@ -108,6 +138,24 @@ check("left half", halfFrame(.leftHalf, area: A, gap: 12) == CGRect(x: 58, y: 10
 check("right half", halfFrame(.rightHalf, area: A, gap: 12) == CGRect(x: 861, y: 106, width: 791, height: 938))
 check("not a half", halfFrame(.swap, area: A, gap: 12) == nil)
 check("halves stay inside area", halfFrame(.rightHalf, area: A, gap: 12)!.maxX == A.maxX)
+let oddA = CGRect(x: 58, y: 106, width: 1595, height: 938)
+let oddL = halfFrame(.leftHalf, area: oddA, gap: 12)!
+let oddR = halfFrame(.rightHalf, area: oddA, gap: 12)!
+check("odd halves use whole points and flush right", oddL.width == oddL.width.rounded() && oddR.minX == oddR.minX.rounded() && oddR.maxX == oddA.maxX && oddR.minX - oddL.maxX == 12)
+let hugeGapL = halfFrame(.leftHalf, area: CGRect(x: 0, y: 0, width: 100, height: 100), gap: 400)!
+let hugeGapR = halfFrame(.rightHalf, area: CGRect(x: 0, y: 0, width: 100, height: 100), gap: 400)!
+check("huge gap keeps positive halves inside area", hugeGapL.width >= 1 && hugeGapR.width >= 1 && hugeGapR.maxX <= 100)
+let oddNarrow = CGRect(x: 0, y: 38, width: 999, height: 1400)
+let oddPF = shapeFrame(.wide, visible: oddNarrow, margins: base, scale: 1)
+let oddArea = marginArea(visible: oddNarrow, margins: base, scale: 1)
+check("odd shape never overflows margin area", oddPF.minX >= oddArea.minX && oddPF.maxX <= oddArea.maxX)
+let displays = [
+    DisplayGeometry(frame: CGRect(x: 0, y: 0, width: 1710, height: 1112), visible: CGRect(x: 0, y: 38, width: 1710, height: 1074)),
+    DisplayGeometry(frame: CGRect(x: 1710, y: 0, width: 2560, height: 1440), visible: CGRect(x: 1710, y: 25, width: 2560, height: 1415)),
+]
+check("visibleFrame matches secondary display", visibleFrame(containing: CGPoint(x: 2000, y: 500), displays: displays) == displays[1].visible)
+check("visibleFrame falls back to primary", visibleFrame(containing: CGPoint(x: -500, y: 500), displays: displays) == displays[0].visible)
+check("visibleFrame empty returns nil", visibleFrame(containing: .zero, displays: []) == nil)
 
 // MARK: swipe
 func three(_ y: CGFloat, x: CGFloat = 0.5) -> [CGPoint] { [CGPoint(x: x - 0.1, y: y), CGPoint(x: x, y: y), CGPoint(x: x + 0.1, y: y)] }
@@ -132,6 +180,22 @@ let four = { (y: CGFloat) in three(y) + [CGPoint(x: 0.8, y: y)] }
 check("four fingers ignored", sw.feed(four(0.7)) == nil && sw.feed(four(0.4)) == nil)
 _ = sw.feed([])
 check("fourth finger spoils a three-finger swipe", sw.feed(three(0.7)) == nil && sw.feed(four(0.7)) == nil && sw.feed(three(0.4)) == nil)
+
+// MARK: touch plausibility & system check helpers
+var tp = TouchPlausibility()
+check("bezel edge touch accepted", !tp.record(plausible: TouchPlausibility.isValid(x: -0.1, y: 1.1)))
+check("single bad frame does not trip", !tp.record(plausible: TouchPlausibility.isValid(x: 5.0, y: 0.5)))
+check("nan rejected by isValid", !TouchPlausibility.isValid(x: .nan, y: 0.5))
+check("good frame resets streak", {
+    var t = TouchPlausibility(threshold: 3)
+    _ = t.record(plausible: false)
+    _ = t.record(plausible: false)
+    _ = t.record(plausible: true)
+    return !t.record(plausible: false) && !t.record(plausible: false) && t.record(plausible: false)
+}())
+check("three-finger swipe missing prefs is NOT ok", !isThreeFingerSwipeDisabled([nil, nil]))
+check("three-finger swipe explicit zero is ok", isThreeFingerSwipeDisabled([0, nil]) && isThreeFingerSwipeDisabled([0, 0]))
+check("three-finger swipe non-zero is NOT ok", !isThreeFingerSwipeDisabled([0, 2]) && !isThreeFingerSwipeDisabled([2, nil]))
 
 if failures > 0 { print("\(failures) failed"); exit(1) }
 print("all passed")

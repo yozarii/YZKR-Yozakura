@@ -21,9 +21,30 @@ sign() {
     codesign --force --deep --sign "$CERT" \
       --requirements "=designated => identifier \"$ID\" and certificate leaf[subject.CN] = \"$CERT\"" "$1"
   else
-    echo "warning: no \"$CERT\" certificate; signing ad-hoc. Accessibility permission will reset on every rebuild." >&2
-    echo "         create it once with: ./fuda/build.sh signing" >&2
+    if security find-identity -p codesigning 2>/dev/null | grep -q "\"$CERT\""; then
+      echo "warning: \"$CERT\" exists in Keychain but is not trusted for Code Signing; falling back to ad-hoc." >&2
+      echo "         open Keychain Access, find \"$CERT\", and set Code Signing to Always Trust." >&2
+    else
+      echo "warning: no \"$CERT\" certificate; signing ad-hoc. Accessibility permission will reset on every rebuild." >&2
+      echo "         create it once with: ./fuda/build.sh signing" >&2
+    fi
     codesign --force --deep --sign - "$1"
+  fi
+}
+
+build_icon() {
+  mkdir -p "$APP/Contents/Resources"
+  "$APP/Contents/MacOS/$NAME" --render-icns "$APP/Contents/Resources/AppIcon.icns"
+}
+
+quit_running() {
+  if pgrep -x "$NAME" >/dev/null 2>&1; then
+    osascript -e "tell application id \"$ID\" to quit" >/dev/null 2>&1 || true
+    for _ in 1 2 3 4 5; do
+      pgrep -x "$NAME" >/dev/null 2>&1 || return 0
+      sleep 0.2
+    done
+    pkill -x "$NAME" 2>/dev/null || true
   fi
 }
 
@@ -34,9 +55,10 @@ case "$cmd" in
     "$BUILD/fuda-tests"
     ;;
   build)
-    mkdir -p "$APP/Contents/MacOS"
+    mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
     swiftc "${FLAGS[@]}" "${core[@]}" "${app[@]}" -o "$APP/Contents/MacOS/$NAME"
     cp Info.plist "$APP/Contents/Info.plist"
+    build_icon
     sign "$APP"
     echo "built $APP"
     ;;
@@ -44,7 +66,7 @@ case "$cmd" in
     "$SELF" build
     mkdir -p "$HOME/Applications"
     dest="$HOME/Applications/$NAME.app"
-    pkill -x "$NAME" 2>/dev/null || true
+    quit_running
     rm -rf "$dest"
     cp -R "$APP" "$dest"
     echo "installed $dest"

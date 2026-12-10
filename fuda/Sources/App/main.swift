@@ -1,7 +1,7 @@
 import AppKit
 import ServiceManagement
 
-// fuda: window deck and macOS chrome. Menu bar app (LSUIElement).
+// fuda: window deck and wallpaper framing. Menu bar app (LSUIElement).
 
 if CommandLine.arguments.contains("--diagnose") {
     print("accessibility: \(AXIsProcessTrusted())")
@@ -10,12 +10,28 @@ if CommandLine.arguments.contains("--diagnose") {
     exit(0)
 }
 
+if let idx = CommandLine.arguments.firstIndex(of: "--render-icns") {
+    guard idx + 1 < CommandLine.arguments.count else {
+        FileHandle.standardError.write(Data("usage: fuda --render-icns <path>\n".utf8))
+        exit(2)
+    }
+    let dest = URL(fileURLWithPath: CommandLine.arguments[idx + 1])
+    do {
+        try FudaIcon.writeICNS(to: dest)
+        exit(0)
+    } catch {
+        FileHandle.standardError.write(Data("fuda: icns render failed: \(error.localizedDescription)\n".utf8))
+        exit(1)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let controller = Controller()
     private lazy var input = Input(controller: controller)
     private let watcher = AppWatcher()
     private lazy var trackpad = Trackpad(controller: controller)
     private var status: NSStatusItem!
+    private var statusLine: NSMenuItem!
     private var pauseItem: NSMenuItem!
     private var accessItem: NSMenuItem!
     private lazy var settingsWindow = SettingsWindowController()
@@ -23,39 +39,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var trustTimer: Timer?
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        NSApp.applicationIconImage = FudaIcon.appIcon(size: 512)
+        _ = SettingsStore.shared
         buildMenu()
-        NotificationCenter.default.addObserver(forName: .fudaPaused, object: nil, queue: .main) { [weak self] _ in self?.syncPauseUI() }
-        NotificationCenter.default.addObserver(forName: .fudaTrustLost, object: nil, queue: .main) { [weak self] _ in self?.checkTrust() }
+
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: .fudaPaused, object: nil, queue: .main) { [weak self] _ in self?.syncUI() }
+        nc.addObserver(forName: .fudaTrustLost, object: nil, queue: .main) { [weak self] _ in self?.checkTrust() }
+        nc.addObserver(forName: .fudaSettingsChanged, object: nil, queue: .main) { [weak self] note in
+            let layoutChanged = (note.userInfo?["layoutChanged"] as? Bool) ?? true
+            self?.controller.settingsChanged(layoutChanged: layoutChanged)
+        }
+
         Guards.shared.refreshDisplays()
         observeContext()
+
         watcher.onEvent = { [weak self] note, element, pid in
             if note == kAXWindowCreatedNotification { self?.controller.windowCreated(element, pid: pid) }
             else { self?.controller.focusChanged() }
         }
-        NotificationCenter.default.addObserver(forName: .fudaSettingsChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.controller.settingsChanged()
-        }
+
         if !AXIsProcessTrusted() {
-            // One system prompt; after that fuda just waits for the grant.
+            // One system prompt; after that fuda waits quietly for the grant.
             _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
         }
-        // macOS announces permission changes; the timer is only a safety net.
-        DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { [weak self] _ in
+        // macOS announces permission changes; the 2 s timer only runs while waiting for a grant.
+        DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main
+        ) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self?.checkTrust() }
         }
-        trustTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.checkTrust() }
         checkTrust()
     }
 
-    func applicationWillTerminate(_ n: Notification) { stopServices() }
+    func applicationWillTerminate(_ n: Notification) {
+        stopTrustTimer()
+        stopServices()
+    }
 
     /// Starts or stops everything that needs Accessibility, so a revoked permission leaves no tap behind.
     private func checkTrust() {
         let trusted = AXIsProcessTrusted()
         accessItem.isHidden = trusted
-        if trusted && !started { startServices() }
-        else if !trusted && started { stopServices() }
-        syncPauseUI()
+        if trusted {
+            stopTrustTimer()
+            if !started { startServices() }
+        } else {
+            if started { stopServices() }
+            startTrustTimer()
+        }
+        syncUI()
+    }
+
+    private func startTrustTimer() {
+        guard trustTimer == nil else { return }
+        trustTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.checkTrust() }
+    }
+
+    private func stopTrustTimer() {
+        trustTimer?.invalidate()
+        trustTimer = nil
     }
 
     private func startServices() {
@@ -80,32 +123,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func buildMenu() {
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.title = "札"
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()
+        statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
+        statusLine.isEnabled = false
+        menu.addItem(statusLine)
+        menu.addItem(.separator())
+
         let settings = NSMenuItem(title: "Preferences…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
+
         accessItem = NSMenuItem(title: "Grant Accessibility…", action: #selector(openAccessibility), keyEquivalent: "")
         accessItem.target = self
         menu.addItem(accessItem)
+
         pauseItem = NSMenuItem(title: "Pause fuda", action: #selector(togglePause), keyEquivalent: "")
         pauseItem.target = self
         menu.addItem(pauseItem)
+
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit fuda", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         status.menu = menu
+        syncUI()
     }
 
     @objc private func togglePause() {
         Guards.shared.paused.toggle()
-        syncPauseUI()
+        syncUI()
     }
 
-    private func syncPauseUI() {
-        let p = Guards.shared.paused
-        pauseItem.title = p ? "Resume fuda" : "Pause fuda"
-        status.button?.title = !Guards.shared.trusted ? "札 !" : p ? "札 ⏸" : "札"
+    private func syncUI() {
+        let trusted = Guards.shared.trusted
+        let paused = Guards.shared.paused
+        pauseItem.title = paused ? "Resume fuda" : "Pause fuda"
+        pauseItem.isEnabled = trusted
+
+        let state: FudaIcon.MenuBarState = !trusted ? .untrusted : paused ? .paused : .active
+        status.button?.title = ""
+        status.button?.image = FudaIcon.menuBar(state: state)
+        status.button?.imagePosition = .imageOnly
+
+        switch state {
+        case .active:
+            statusLine.title = "Deck active"
+            status.button?.toolTip = "fuda — Active"
+        case .paused:
+            statusLine.title = "Paused"
+            status.button?.toolTip = "fuda — Paused"
+        case .untrusted:
+            statusLine.title = "Accessibility required"
+            status.button?.toolTip = "fuda — Grant Accessibility permission"
+        }
     }
 
     @objc private func openSettings() { settingsWindow.show() }
@@ -114,18 +183,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 
-    /// Display changes, Space changes and lock state feed the shared guards.
+    /// Display changes, Space changes, screen lock, and screensaver state feed the shared guards.
     private func observeContext() {
-        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { _ in
             Guards.shared.refreshDisplays()
         }
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
             self?.controller.spaceChanged()
         }
         let dc = DistributedNotificationCenter.default()
-        for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false),
-                               ("com.apple.screensaver.didstart", true), ("com.apple.screensaver.didstop", false)] {
-            dc.addObserver(forName: NSNotification.Name(name), object: nil, queue: .main) { _ in Guards.shared.locked = locked }
+        dc.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { _ in
+            Guards.shared.screenLocked = true
+        }
+        dc.addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { _ in
+            Guards.shared.screenLocked = false
+        }
+        dc.addObserver(forName: NSNotification.Name("com.apple.screensaver.didstart"), object: nil, queue: .main) { _ in
+            Guards.shared.screensaverActive = true
+        }
+        dc.addObserver(forName: NSNotification.Name("com.apple.screensaver.didstop"), object: nil, queue: .main) { _ in
+            Guards.shared.screensaverActive = false
         }
     }
 }
