@@ -121,11 +121,17 @@ final class SettingsWindowController: NSWindowController {
         w.contentView!.addSubview(tabs)
         rebuild()
         w.center()
+        // Menu bar apps are invisible to Stage Manager. While Preferences is open fuda acts as a
+        // regular app (Dock icon, own Stage Manager slot) and goes back to the menu bar when it closes.
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
     func show() {
         rebuild()
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
