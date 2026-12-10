@@ -17,6 +17,7 @@ YZKR is organized around three invariants applied consistently across every tool
 |---|---|
 | `kaika/` | Universal macOS package manager in Rust (Homebrew, npm, uv, pip, cargo, App Store, vendor downloads, editor and browser extensions). See [kaika/README.md](kaika/README.md). |
 | `terminal/` | Ghostty terminal home base with v3 calm single-column `8 / 15 / 2`-row `kqueue` header (`yzkr-header`), line-counting PTY & zero-leak keybind wrapper (`yzkr-lines`), two-line prompt, and installer. See [terminal/README.md](terminal/README.md). |
+| `fuda/` | Native Swift/AppKit menu bar app for window deck switching, wallpaper margins, shapes, window actions, and 3-finger trackpad swipes. See [fuda/README.md](fuda/README.md). |
 | `bin/` | Symlink-safe launchers (`bin/kaika`, `bin/yzkr-home`) that run the release binaries from this checkout. |
 | `docs/PLAN.md` | Living self-pruning lifelong roadmap across waves. See [docs/PLAN.md](docs/PLAN.md). |
 | `docs/CURRENT.md` | Public-safe cold-resume snapshot and rolling activity log. See [docs/CURRENT.md](docs/CURRENT.md). |
@@ -30,7 +31,7 @@ YZKR is organized around three invariants applied consistently across every tool
 |---|---|---|---|
 | `kaika` | Built (v0.1) | Universal package manager for macOS (`adopt`, 12-key `config`, updates, holds) | [README](kaika/README.md), [design](docs/design/kaika.md) |
 | `terminal` | Built (v3) | Ghostty home base with calm single-column `8 / 15 / 2`-row `kqueue` header & zero-leak `⌥⌘1/2/3/H` switching | [README](terminal/README.md), [design](docs/design/terminal-home.md) |
-| `fuda` | Designed (next) | Window deck, wallpaper margins, `YZKR` left-side menu bar item & Zen-style popover (hidden-icon grid, header controls, YT Music mini-player), Dock & desktop chrome | [design](docs/design/fuda.md), [plan](docs/design/fuda-plan.md) |
+| `fuda` | Built (v1) | Window deck, wallpaper margins, shapes, window actions, and 3-finger trackpad swipes (v2 chrome design pending adjustment) | [README](fuda/README.md), [design](docs/design/fuda.md), [plan](docs/design/fuda-plan.md) |
 | `miru` | Designed | Companion CLI for running apps, `miru state` live telemetry view, background processes, services, ports & unified AI session/subagent monitoring | [design](docs/design/miru.md) |
 | `kura` | Designed | Personal library CLI & memory source of truth | [design](docs/design/kura.md) |
 | `AI OS` | Designed | Context backend, model tiers, privacy routing, and two-surface architecture | [design](docs/design/ai-os.md), [models](docs/design/ai-os-models.md) |
@@ -60,6 +61,13 @@ cargo build --release --manifest-path terminal/lines/Cargo.toml
 cargo test --locked --manifest-path terminal/lines/Cargo.toml
 cargo fmt --check --manifest-path terminal/lines/Cargo.toml
 cargo clippy --all-targets --manifest-path terminal/lines/Cargo.toml -- -D warnings
+```
+
+### fuda
+
+```bash
+./fuda/build.sh test
+./fuda/build.sh build
 ```
 
 ## Running from this checkout

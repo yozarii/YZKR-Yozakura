@@ -1,6 +1,6 @@
 # fuda Implementation Plan
 
-Status: **approved (ready for Task 1)** · Updated: 2026-12-07
+Status: **v1 built (in testing); v2 design pending adjustment** · Updated: 2026-12-10
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -60,8 +60,10 @@ All `Sources/App` implementations must obey these rules:
 | `fuda/Sources/Core/Placement.swift` | Shape placement rules & heuristics |
 | `fuda/Sources/Core/Swipe.swift` | Three-finger swipe recognizer (down = flip, optional up = reverse-flip) |
 | `fuda/Sources/Core/MenuBarModel.swift` | v2: 3-section menu bar layout, notch clearance math for left-side `YZKR` panel placement, fuzzy search matcher, per-display rules |
-| `fuda/Sources/App/main.swift` | Startup, permission polling, v1 menu bar status item, panic handler |
-| `fuda/Sources/App/Input.swift` | Event taps (`IsSecureEventInputEnabled`, fullscreen/lock/drag guards), shortcuts, left/bottom edge block |
+| `fuda/Sources/App/main.swift` | Startup, `--diagnose`, `--render-icns`, permission lifecycle, v1 menu bar status item |
+| `fuda/Sources/App/State.swift` | Thread-safe runtime `Guards` (lock/screensaver/fullscreen/display cache/mouse snapshot) and serialized `SettingsStore` |
+| `fuda/Sources/App/Icon.swift` | Vector stacked-cards menu bar template icon and multi-resolution macOS `.icns` generator |
+| `fuda/Sources/App/Input.swift` | Isolated `CGEventTap` sessions (`IsSecureEventInputEnabled`, fullscreen/lock/drag guards), shortcuts, left edge block |
 | `fuda/Sources/App/Windows.swift` | Filtered AX reads, `_AXUIElementGetWindow`, `Position→Size→Position` + `AXEnhancedUserInterface`, main-runloop `AXObserver` + `NSWorkspace` hooks |
 | `fuda/Sources/App/Controller.swift` | Serial queue, deck, placement, window actions, scratchpads, panic reset |
 | `fuda/Sources/App/SettingsWindow.swift` | Native AppKit multi-tab settings window |
