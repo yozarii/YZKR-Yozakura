@@ -1,6 +1,6 @@
 # YZKR shared conventions
 
-Status: **active** · Updated: 2026-12-07
+Status: **active** · Updated: 2026-12-10
 
 Shared rules and interfaces that YZKR tools follow so independent small projects fit together as one cohesive ecosystem without tight coupling. Individual tool docs inherit these conventions unless they note an exception.
 
@@ -18,6 +18,7 @@ Every YZKR tool, daemon, and UI surface is designed around three engineering rul
 |---|---|---|
 | **`kaika`** | Installing, upgrading, adopting, holding, and removing software, apps, extensions, and recipes (`kaika restart` stays until `miru` v0 ships) | [kaika.md](kaika.md) |
 | **`fuda`** | Window deck, wallpaper margins, `YZKR` menu bar item & Zen-style popover (hidden-icon grid, header controls, YT Music mini-player), Dock & desktop chrome (framing both Ghostty and the Visual GUI) | [fuda.md](fuda.md) |
+| **`kasumi`** | Clean-room Sine mod for Zen Browser (`1.25.1b`): Nebula glass/pill visual & motion engine, deep chrome coverage, unified `Cmd+T`/`Cmd+L` Spotlight launcher, and 1-layer Settings Studio + Unified Mods Manager inside Zen's standalone Settings window | [kasumi.md](kasumi.md) |
 | **`miru`** | Running GUI apps (`open`/`quit`/`restart`/`kill`), background processes, declarative services, routines, logs, ports, deep live machine telemetry (`miru state`), and unified AI session/subagent monitoring | [miru.md](miru.md) |
 | **`np`** | Passwords, secrets, and `key_command` provider for all tools (status-only outward; never leaks vault items) | [../TOMAKE.md](../TOMAKE.md) |
 | **`kura`** | Personal library, archival, and vault memory source of truth (plain Markdown + assets, never rewrites content) | [kura.md](kura.md) |

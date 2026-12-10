@@ -1,6 +1,6 @@
 # Design docs
 
-Status: **index** · Updated: 2026-12-07
+Status: **index** · Updated: 2026-12-10
 
 All active YZKR design documents live here, grounded in **SoC · SRP · DRY** ([conventions.md](conventions.md)) and split cleanly across **two medium-based surfaces** — the **Terminal Home Base** and the planned **Unified Visual GUI** ([ai-os.md](ai-os.md)). Living project operating docs: [../PLAN.md](../PLAN.md) (self-pruning roadmap) · [../CURRENT.md](../CURRENT.md) (cold-resume snapshot) · [../handoff/README.md](../handoff/README.md) (multi-agent mailbox) · [../TOMAKE.md](../TOMAKE.md) (backlog).
 
@@ -12,6 +12,7 @@ All active YZKR design documents live here, grounded in **SoC · SRP · DRY** ([
 | [kaika.md](kaika.md) | Universal macOS package manager (apps, extensions, upgraded `adopt`, self-documenting `config`, holds, updates) | **Built (v0.1, actively refined)** | 2026-12-07 |
 | [terminal-home.md](terminal-home.md) | Ghostty Terminal Home Base, `yzkr-lines` keybind interceptor, v3 calm single-column `yzkr-header` (`8 / 15 / 2` rows), `yazi` + Quick Look | **Built (v3)** | 2026-12-07 |
 | [fuda.md](fuda.md) · [fuda-plan.md](fuda-plan.md) | Window deck, margin shapes, `YZKR` left-side menu bar item & Zen-style popover (hidden-icon grid, header controls, YT Music mini-player), Dock/desktop chrome, profiles, scratchpads | **Approved (next to build)** | 2026-12-07 |
+| [kasumi.md](kasumi.md) | Clean-room Sine mod for Zen Browser (`1.25.1b`): Nebula visual & motion engine, deep chrome coverage, unified Spotlight (`Cmd+T`/`Cmd+L`), 1-layer Settings Studio & Unified Mods Manager inside Zen Settings, local deterministic OKLCH Gradient Picker | **Approved (design)** | 2026-12-10 |
 | [miru.md](miru.md) | Companion CLI for running apps (`restart`/`quit`), `miru state` live telemetry view, background processes, declarative services, logs, ports & unified AI session/subagent monitoring | **Design** | 2026-12-07 |
 | [kura.md](kura.md) | Personal library CLI & Librarian v1 (`hitsu`), plain-Markdown vault schema, ZDR & restic backups (issue #5) | **Design** | 2026-12-07 |
 | [ai-os.md](ai-os.md) | AI OS foundation, Context Backend, immutable session write-back, Terminal Home Base + Unified Visual GUI architecture & build order (issue #1) | **Design** | 2026-12-07 |
