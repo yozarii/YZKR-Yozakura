@@ -1,6 +1,6 @@
 # kaika: the frictionless universal package manager
 
-Status: **built (macOS v0.1, actively refined)** · Updated: 2026-12-07
+Status: **shipped (macOS v0.1)** · Updated: 2026-12-11
 
 Living design document for `kaika` (`kaika/`). Follows [conventions.md](conventions.md). Historical v0 drafts live in [archive/](archive/) ([spec](archive/kaika-v0-spec.md), [plan](archive/kaika-v0-plan.md), [review](archive/kaika-v0-review.md)).
 
@@ -14,8 +14,8 @@ Throw something in, get the installed thing out. One CLI for installing, adoptin
 
 | # | Input | Examples | Deterministic path | Uses Gemini key when | Status |
 |---|---|---|---|---|---|
-| 1 | **App or CLI name** | `obsidian`, `chome`, `Sublime Merge`, `ripgrep` | brew/cask/npm/uv/mas, recipes, Wikidata, GitHub, scored vendor downloads (~9 in 10 settle without AI) | several plausible vendor sites or downloads, no backend carries it | **Built** |
-| 2 | **Plugin or free-form query** | `sine mod mgr`, `nordpass browser ext`, `prettier vscode ext` | Deterministic query split (product + host + kind + alias table) and registry lookup | ambiguous match among look-alikes or open-web lookup needed | **Built** (editor, browser, Sine; web researcher planned) |
+| 1 | **App or CLI name** | `obsidian`, `chome`, `Sublime Merge`, `ripgrep` | brew/cask/npm/uv/mas, recipes, Wikidata, GitHub, scored vendor downloads (~9 in 10 settle without AI) | several plausible vendor sites or downloads, or open-web Google Search grounding when registries miss | **Built** |
+| 2 | **Plugin or free-form query** | `sine mod mgr`, `nordpass browser ext`, `prettier vscode ext` | Deterministic query split (product + host + kind + alias table) and registry lookup | ambiguous match among look-alikes or open-web lookup needed | **Built** |
 | 3 | **Extension / add-on** | `vscode:ms-python.python`, `chrome:<id>`, AMO URL, `SKILL.md` | Marketplace APIs (VS Marketplace, Open VSX, Mozilla AMO v5), Chrome/Brave/Edge external extensions | picking among look-alikes; judging trustworthiness | **Built** (editors + browsers; MCP servers & AI skills planned) |
 | 4 | **Follow instructions from a page** | `kaika from https://github.com/x/y` | Deterministic parser for fenced code blocks mapping into the fixed action vocabulary | prose steps or multi-step flows (unmapped steps stay T3 confirmed) | **Planned** |
 
@@ -83,10 +83,9 @@ input (app | query | extension | page URL)
 - **T3 beyond the named thing** (`sudo`, first-run bootstrap, browser policy, login items / launch agents, rc-file edits, MCP servers, unmapped README steps): explicit confirmation required; non-TTY exits `4`.
 - **Flags & exit codes:** `-n`, `-y`, `-f`, `-q`, `-v`, `--json`, `--fresh`, and exit codes `0, 1, 2, 3, 4, 69` per [conventions.md](conventions.md).
 
-## Remaining roadmap
+## Roadmap (v0.2+)
 
 1. **Migrate `kaika restart`** to [`miru`](miru.md) once `miru` v0 ships.
 2. **Input 4 (`kaika from <url>`):** deterministic README/docs code-block parser into the fixed action vocabulary, with quarantine and T3 confirmation for unmapped steps.
 3. **AI skills & local MCP servers:** copy `SKILL.md` bundles into host skill directories and patch client MCP configs (`write_config`) with mandatory T3 confirmation.
-4. **Web researcher:** open-web candidate discovery feeding the quarantined decider when registries miss.
-5. **Cross-platform builds (later):** Linux `kaika` and Windows `kaika` as separate OS-native builds sharing recipes, corpus, action vocabulary, safety tiers, and `==>` output conventions.
+4. **Cross-platform builds (later):** Linux `kaika` and Windows `kaika` as separate OS-native builds sharing recipes, corpus, action vocabulary, safety tiers, and `==>` output conventions.

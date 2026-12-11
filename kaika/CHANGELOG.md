@@ -1,11 +1,23 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-11)
 
-The first release. kaika is one command-line tool for installing, upgrading and removing software on an Apple-silicon
-Mac, whatever carries it.
+The first release. kaika is one command-line tool for coordinating, installing, upgrading and removing software across
+package managers, vendor sites, feeds and browser add-ons on an Apple-silicon Mac.
 
 ### What it does
+
+- **Accurate Mac App Store checks.** Queries Apple's catalog with `entity=desktopSoftware` so Universal Purchase / Mac
+  Catalyst apps report their macOS build (never the iOS build), and honors macOS ICU region overrides (`@rg=`) when
+  selecting the storefront.
+- **Grounded open-web source discovery.** When registries, Wikidata and GitHub miss, `kaika install` and `kaika adopt`
+  use Gemini Google Search grounding (`gemini-3.8-flash`) to find candidate vendor sites — still passing every URL
+  through quarantine, download scoring and Team ID / signature / checksum verification.
+- **TCC-safe browser add-on tracking.** Distinguishes `PermissionDenied` (such as macOS `com.apple.macl` App Data
+  protection under `launchd`) from an empty extensions folder so background refreshes never wipe adopted extensions, and
+  skips Chromium browser themes and pre-installed default extensions.
+- **Sub-app reclassification.** Helper apps nested under another installed app's bundle ID are automatically
+  reclassified as `system` instead of showing as missing an update source.
 
 - **Hide, pin and block.** `kaika hide`, `pin` and `block` (with `unhide`, `unpin`, `unblock`) decide what is listed,
   upgraded and installed.
@@ -64,11 +76,10 @@ Mac, whatever carries it.
   always preferring curated sources over open registries, and shows the plan before it changes anything.
 - **Plain-text names.** `chrome`, `vscode`, `"Sublime Merge"`, a typo: matched against reviewed Homebrew formulae and
   casks; a guess at a typo is never confirmed by `-y`. `source:name` forces a backend.
-- **Apps no backend carries.** The vendor's site is found through Wikidata (or an https URL you give, or a GitHub
-  project as a fallback), its download is picked by a deterministic score, and a model decides only when that is
-  ambiguous: Google's free Gemini API when a key is set (`gemini-decision-1`, then `gemini-3.8-flash` as a second
-  opinion; nothing to load), else a small local model (H2O-Lightning-4B through `llama-server`) that you install, which
-  runs only for these decisions and stops when the command ends. `KAIKA_MODELS=off` turns both off.
+- **Apps no backend carries.** The vendor's site is found through Wikidata, GitHub, an https URL you give, or Gemini
+  Google Search grounding; its download is picked by a deterministic score, and Google's free Gemini API
+  (`gemini-decision-1`, then `gemini-3.8-flash` as a second opinion) decides only when candidates are ambiguous.
+  `KAIKA_MODELS=off` (or `kaika config set models off`) keeps everything 100% local.
 - **Verification.** Every vendor download is checked for signature, notarization, the signing Team ID (a recipe's, or
   the one recorded on first use) and a published checksum. A failure installs nothing (exit 3); only `-f` overrides it.
   Redirects may not leave https. Text from the web that tries to talk to the chooser is dropped before the model sees it.
@@ -97,5 +108,4 @@ Mac, whatever carries it.
   been tried.
 - Unsigned: the binary is not notarized (installed through Homebrew it is not quarantined).
 
-The design and the review that preceded this release are in `docs/design/kaika-v0-spec.md` and
-`docs/design/kaika-v0-review.md` in the repository.
+The living design document is in `docs/design/kaika.md` (with historical v0 drafts in `docs/design/archive/`).

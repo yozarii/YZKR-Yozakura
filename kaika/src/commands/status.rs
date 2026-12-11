@@ -1,5 +1,6 @@
 //! `kaika status`: how much is installed, what has updates, and what kaika has not adopted yet.
 
+use super::check::{all_bundle_ids, is_system_or_subapp};
 use super::news;
 use super::outdated::{current_updates, update_line};
 use super::rows::{Known, Row};
@@ -9,8 +10,10 @@ use crate::backend::editor;
 use crate::browser;
 use crate::manifest::Manifest;
 use crate::net;
+use crate::paths::InfoPlist;
 use crate::rules::{Rules, covers};
 use serde_json::{Value, json};
+use std::path::Path;
 
 /// The updates, their warnings and when they were checked; or why there is nothing to say about them.
 type Found = Result<(Vec<Update>, Vec<String>, Option<u64>), &'static str>;
@@ -39,7 +42,7 @@ fn view<'a>(ctx: &Ctx, rows: &'a [Row], rules: &Rules) -> View<'a> {
     let hidden = |r: &Row| covers(&rules.hidden, &r.source, &r.name);
     let shown = || rows.iter().filter(|r| !hidden(r));
     let blocked = |r: &Row| covers(&rules.blocked, &r.source, &r.name);
-    let mut no_update_source: Vec<String> = Manifest::load(&ctx.dirs)
+    let candidates: Vec<(String, String)> = Manifest::load(&ctx.dirs)
         .map(|m| {
             m.packages
                 .into_iter()
@@ -49,10 +52,27 @@ fn view<'a>(ctx: &Ctx, rows: &'a [Row], rules: &Rules) -> View<'a> {
                         && e.update_source.is_empty()
                         && !covers(&rules.hidden, "direct", &e.name)
                 })
-                .map(|e| format!("direct:{}", e.name))
+                .map(|e| (e.name, e.path))
                 .collect()
         })
         .unwrap_or_default();
+    let mut no_update_source: Vec<String> = if candidates.is_empty() {
+        vec![]
+    } else {
+        let all_ids = all_bundle_ids(ctx);
+        candidates
+            .into_iter()
+            .filter(|(_, path)| {
+                let p = Path::new(path);
+                if !p.exists() {
+                    return true;
+                }
+                let plist = InfoPlist::read(ctx.r, p);
+                !is_system_or_subapp(&all_ids, plist.get("CFBundleIdentifier"))
+            })
+            .map(|(name, _)| format!("direct:{name}"))
+            .collect()
+    };
     no_update_source.sort();
     View {
         waiting: shown().filter(|r| r.waiting && !blocked(r)).collect(),
@@ -200,7 +220,7 @@ pub(super) fn status(
         }
         say(
             ctx,
-            "    reinstall via `kaika install <url>` or add a recipe in ~/.kaika/recipes/ to enable updates.",
+            "    `kaika adopt <name>` searches for an update source, or reinstall via `kaika install <url>` / add a recipe in ~/.kaika/recipes/.",
         );
     }
     if !view.new.is_empty() {

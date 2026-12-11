@@ -140,6 +140,11 @@ pub trait Decider {
     fn group(&self, _items: &[String], _groups: &[&str]) -> Result<Vec<(String, String)>, String> {
         Err("grouping needs a Gemini key (`kaika setup`)".into())
     }
+    /// Candidate official vendor sites or repositories found via grounded web search: `(url, title)`.
+    /// Default returns empty (offline, models off, or test doubles without web search).
+    fn search_sites(&self, _query: &str, _hint: &str) -> Result<Vec<(String, String)>, String> {
+        Ok(vec![])
+    }
 }
 
 /// A decider that never decides: models off, or nothing set up.
@@ -242,6 +247,7 @@ type Answer = Box<dyn Fn(Task, &[Cand]) -> Outcome<Pick>>;
 pub struct Scripted {
     pub answer: Answer,
     pub asked: std::cell::RefCell<Vec<(Task, Vec<String>)>>,
+    pub search_hits: Vec<(String, String)>,
 }
 
 #[cfg(test)]
@@ -255,13 +261,22 @@ impl Scripted {
                 })
             }),
             asked: Default::default(),
+            search_hits: vec![],
         }
     }
     pub fn unsure() -> Scripted {
         Scripted {
             answer: Box::new(|_, _| Outcome::Unsure("scripted".into())),
             asked: Default::default(),
+            search_hits: vec![],
         }
+    }
+    pub fn with_search(mut self, hits: &[(&str, &str)]) -> Scripted {
+        self.search_hits = hits
+            .iter()
+            .map(|(u, t)| ((*u).to_string(), (*t).to_string()))
+            .collect();
+        self
     }
 }
 
@@ -272,6 +287,9 @@ impl Decider for Scripted {
             .borrow_mut()
             .push((task, cands.iter().map(|c| c.id.clone()).collect()));
         (self.answer)(task, cands)
+    }
+    fn search_sites(&self, _query: &str, _hint: &str) -> Result<Vec<(String, String)>, String> {
+        Ok(self.search_hits.clone())
     }
 }
 

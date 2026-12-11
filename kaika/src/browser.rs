@@ -5,6 +5,8 @@
 
 use crate::addon_store::is_chrome_id;
 use serde_json::Value;
+use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// One extension or mod.
@@ -185,24 +187,56 @@ pub fn how_to_remove(source: &str, id: &str) -> String {
     }
 }
 
-/// Every add-on in any profile, once per source.
-pub fn addons(home: &Path) -> Vec<Addon> {
+/// Result of scanning browser profiles: discovered add-ons plus browser sources whose profile
+/// directories could not be read due to OS permissions (e.g. macOS TCC / `com.apple.macl` in `launchd`).
+#[derive(Debug, Default)]
+pub struct AddonScan {
+    pub addons: Vec<Addon>,
+    pub unreadable: HashSet<&'static str>,
+}
+
+/// Every add-on in any profile, once per source, plus any browser sources that returned `PermissionDenied`.
+pub fn scan_addons(home: &Path) -> AddonScan {
     let support = home.join("Library/Application Support");
     let mut v = vec![];
+    let mut unreadable = HashSet::new();
     for (source, dir) in CHROMIUM {
-        for profile in subfolders(&support.join(dir)) {
-            chromium(source, &profile, &mut v);
+        let (profiles, denied) = subfolders_checked(&support.join(dir));
+        if denied {
+            unreadable.insert(source);
+            continue;
+        }
+        for profile in profiles {
+            if chromium(source, &profile, &mut v) {
+                unreadable.insert(source);
+            }
         }
     }
     for (source, dir) in GECKO {
-        for profile in subfolders(&support.join(dir).join("Profiles")) {
+        let (profiles, denied) = subfolders_checked(&support.join(dir).join("Profiles"));
+        if denied {
+            unreadable.insert(source);
+            if source == "zen" {
+                unreadable.insert("sine");
+            }
+            continue;
+        }
+        for profile in profiles {
             gecko(source, &profile, &mut v);
             sine(&profile, &mut v);
         }
     }
     v.sort_by(|a, b| (a.source, &a.id).cmp(&(b.source, &b.id)));
     v.dedup_by(|a, b| a.source == b.source && a.id == b.id);
-    v
+    AddonScan {
+        addons: v,
+        unreadable,
+    }
+}
+
+/// Every add-on in any profile, once per source.
+pub fn addons(home: &Path) -> Vec<Addon> {
+    scan_addons(home).addons
 }
 
 /// The folders that change when an add-on or a mod is installed, in every profile there is.
@@ -227,14 +261,22 @@ pub fn folders(home: &Path) -> Vec<PathBuf> {
     v
 }
 
+fn subfolders_checked(dir: &Path) -> (Vec<PathBuf>, bool) {
+    match std::fs::read_dir(dir) {
+        Ok(rd) => (
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect(),
+            false,
+        ),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => (vec![], true),
+        Err(_) => (vec![], false),
+    }
+}
+
 fn subfolders(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect()
+    subfolders_checked(dir).0
 }
 
 fn json(file: &Path) -> Value {
@@ -248,8 +290,25 @@ fn text(v: &Value) -> String {
     v.as_str().unwrap_or("").trim().to_string()
 }
 
-fn chromium(source: &'static str, profile: &Path, v: &mut Vec<Addon>) {
-    for ext in subfolders(&profile.join("Extensions")) {
+/// Extension settings from Chromium's `Secure Preferences` (or `Preferences` fallback).
+fn chromium_extension_settings(profile: &Path) -> Value {
+    for file in ["Secure Preferences", "Preferences"] {
+        let prefs = json(&profile.join(file));
+        if prefs["extensions"]["settings"].is_object() {
+            return prefs["extensions"]["settings"].clone();
+        }
+    }
+    Value::Null
+}
+
+/// Scan one Chromium profile's extensions; returns `true` if `Extensions/` was unreadable (`PermissionDenied`).
+fn chromium(source: &'static str, profile: &Path, v: &mut Vec<Addon>) -> bool {
+    let (exts, denied) = subfolders_checked(&profile.join("Extensions"));
+    if denied {
+        return true;
+    }
+    let settings = chromium_extension_settings(profile);
+    for ext in exts {
         let id = ext
             .file_name()
             .unwrap_or_default()
@@ -259,10 +318,18 @@ fn chromium(source: &'static str, profile: &Path, v: &mut Vec<Addon>) {
         if !is_chrome_id(&id) || BUILT_IN.contains(&id.as_str()) {
             continue;
         }
+        // Skip browser-bundled default extensions (e.g. Google Docs Offline).
+        if settings[&id]["was_installed_by_default"] == true {
+            continue;
+        }
         let Some(newest) = subfolders(&ext).into_iter().max() else {
             continue;
         };
         let manifest = json(&newest.join("manifest.json"));
+        // Chrome stores browser themes alongside extensions; themes are not extensions.
+        if !manifest["theme"].is_null() {
+            continue;
+        }
         let mut name = text(&manifest["name"]);
         if let Some(key) = name
             .strip_prefix("__MSG_")
@@ -283,6 +350,7 @@ fn chromium(source: &'static str, profile: &Path, v: &mut Vec<Addon>) {
             id,
         });
     }
+    false
 }
 
 fn gecko(source: &'static str, profile: &Path, v: &mut Vec<Addon>) {
@@ -318,5 +386,48 @@ fn sine(profile: &Path, v: &mut Vec<Addon>) {
             version: text(&m["version"]),
             id: id.clone(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chromium_skips_themes_and_default_preinstalled_extensions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp
+            .path()
+            .join("Library/Application Support/Google/Chrome/Default");
+        let write_ext = |id: &str, manifest: &str| {
+            let dir = profile.join("Extensions").join(id).join("1.0");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+        };
+        write_ext(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            r#"{"name":"My Ext","version":"1.2"}"#,
+        );
+        write_ext(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            r#"{"name":"RGB Ravens","version":"1","theme":{"colors":{"frame":[0,0,0]}}}"#,
+        );
+        write_ext(
+            "cccccccccccccccccccccccccccccccc",
+            r#"{"name":"Google Docs Offline","version":"1.112"}"#,
+        );
+        std::fs::write(
+            profile.join("Secure Preferences"),
+            r#"{"extensions":{"settings":{
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"was_installed_by_default":false},
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":{"was_installed_by_default":false},
+                "cccccccccccccccccccccccccccccccc":{"was_installed_by_default":true}
+            }}}"#,
+        )
+        .unwrap();
+
+        let got = addons(tmp.path());
+        let names: Vec<&str> = got.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["My Ext"]);
     }
 }
