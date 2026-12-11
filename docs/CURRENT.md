@@ -8,14 +8,14 @@ Status: **living snapshot** · Updated: 2026-12-11
 
 | Field | State |
 |---|---|
-| **Current Wave** | **Wave 4: `fuda` v1 shipped** → next: redesign **`fuda` v2** |
+| **Current Wave** | **Wave 4: `fuda` v1 shipped** → **`fuda` v2 spec approved & plan ready** |
 | **Branch** | `main` |
 | **Built: `kaika`** | **v0.1 shipped** (Rust, 436 tests passing) — cross-manager coordination, `desktopSoftware` App Store checks + ICU `@rg=` storefronts, TCC-safe browser tracking, sub-app reclassification, Gemini Google Search–grounded discovery ([design/kaika.md](design/kaika.md)) |
 | **Built: `terminal/`** | **v3** (Rust + Ghostty, 45 tests passing) — calm single-column `8 / 15 / 2`-row `yzkr-header`, `kqueue` + `DEC ?2026`, `HH:MM` clock (no seconds), single-line `net`, generic `agents`, `yzkr-lines` zero-leak `⌥⌘1/2/3/H` keybind interceptor + `header` shell helper ([design/terminal-home.md](design/terminal-home.md)) |
 | **Built: `fuda/`** | **v1 shipped** — Swift/AppKit menu bar app, 92 Core unit checks via `./fuda/build.sh test`, WindowServer `⌘Tab`/`⇧⌘Tab` MRU suppression + Carbon `RegisterEventHotKey` (`⌘Tab` 2-card swap, `⌥Tab`/`⇧⌥Tab` & 3-finger swipe deck flip), margins & shapes, window actions, Preferences window, vector stacked-cards menu bar & `.icns` app icon, persistent `fuda signing` codesign, macOS CI ([README](../fuda/README.md) · [design/fuda.md](design/fuda.md)) |
-| **Designed (Next)** | `fuda` v2 (redesign pending: left-click extensions tray + persistent icon row + adaptive YT/Music player, expanded layout modes, Zen-style universal left-edge sidebar), `kasumi` ([design/kasumi.md](design/kasumi.md)), `miru` ([design/miru.md](design/miru.md)), `kura` ([design/kura.md](design/kura.md)), `AI OS` ([design/ai-os.md](design/ai-os.md)) |
-| **Open / Deferred** | 1. `terminal/ghostty.conf` keeps `macos-titlebar-style = transparent` until `fuda` v2 design is finalized and shipped.<br>2. `kaika restart` stays in `kaika` until `miru` v0 ships (Wave 5).<br>3. SketchyBar is dropped. |
-| **Next Pickup Step** | Redesign `fuda` v2 in [design/fuda.md](design/fuda.md) and [design/fuda-plan.md](design/fuda-plan.md) around the expanded Mac visual-surface vision before starting Phase 2. |
+| **Designed (Next)** | **`fuda` v2** (approved — Spatial Slots `1..9` & layered Slots on Stage Manager, `⌥1..9`, 120Hz Spatial Overview, 6 layout modes with no tiling, proactive Space focus & Named Spaces, Deck Pill, Focus Curtain, lean 3-click Accessibility-only menu bar, reversible Dock/Desktop suppression, Quiet Hot Corners, cross-display toss, Monitor profiles: [design/fuda.md](design/fuda.md) · [design/fuda-plan.md](design/fuda-plan.md)), `kasumi` ([design/kasumi.md](design/kasumi.md)), `miru` ([design/miru.md](design/miru.md)), `kura` ([design/kura.md](design/kura.md)), `AI OS` ([design/ai-os.md](design/ai-os.md)) |
+| **Open / Deferred** | 1. `kaika restart` stays in `kaika` until `miru` v0 ships (Wave 5).<br>2. macOS system-control CLIs (Control Terminal) and Spotlight/command-palette launcher candidates (`Vicinae`, `Asyar`, `Cling`) are tracked in [TOMAKE.md](TOMAKE.md).<br>3. SketchyBar is dropped. |
+| **Next Pickup Step** | Review [design/fuda-plan.md](design/fuda-plan.md) and start **`fuda` v2.1** (Task 1: expanded layout modes & v2 settings schema). |
 
 Operating docs: [CONVENTIONS.md](CONVENTIONS.md) (shared contracts) · [PLAN.md](PLAN.md) (forward-looking roadmap) · [handoff/README.md](handoff/README.md) (multi-agent mailbox) · [design/README.md](design/README.md) (specs).
 

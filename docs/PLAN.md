@@ -8,16 +8,14 @@ Operating docs: [CONVENTIONS.md](CONVENTIONS.md) (shared contracts) · [CURRENT.
 
 ---
 
-## Wave 4 — `fuda` v2 (Mac Visual Surface — Redesign Pending)
+## Wave 4 — `fuda` v2 (Desktop Canvas: Spatial Slots, Layout Modes & Calm Chrome)
 
-*`fuda` v1 shipped (recorded in [CURRENT.md](CURRENT.md)).* Spec to be revised in [design/fuda.md](design/fuda.md) · Task breakdown: [design/fuda-plan.md](design/fuda-plan.md)
+*`fuda` v1 shipped (recorded in [CURRENT.md](CURRENT.md)).* Approved spec: [design/fuda.md](design/fuda.md) · Task breakdown: [design/fuda-plan.md](design/fuda-plan.md)
 
-### v2 — Pending Redesign (Before Phase 2 Implementation)
-- [ ] **Redesign pass:** Revise [design/fuda.md](design/fuda.md) and [design/fuda-plan.md](design/fuda-plan.md) around: left-click extensions tray (persistent interactive collapsed menu bar icon row + context-aware YouTube/Music player; right-click keeps utility menu), expanded layout modes beyond `compact`/`wide`/`leave`, and universal Zen-style left-edge pop-out sidebars.
-- [ ] **Task 8 (v2.1):** Left-click extensions tray, collapsed menu bar icon row, adaptive YouTube/Music player, and Ghostty titlebar flip.
-- [ ] **Task 9 (v2.2):** Expanded layout modes + reversible Dock & desktop clutter suppression with saved-default rollback.
-- [ ] **Task 10 (v2.3):** Monitor-aware profiles, quick-summon scratchpads, optional active-window focus indicator, and full panic-chord restore.
-- [ ] **v2.4:** Universal Zen-style left-edge pop-out sidebar across apps with sidebars.
+### v2 — Ready to Build
+- [ ] **v2.1 (Tasks 1–4):** Expanded centered layout modes (`smallWide`, `tall`, `narrow`; no multi-ratio tiling), Spatial Slots (`1..9`) & Stage-group layered Slot detection (+ programmatic layering spike), direct random access (`⌥1..9`), proactive Space-switch focus handoff + Named Spaces, 120Hz Spatial Overview HUD, Quiet Deck Pill, and Focus Curtain backdrop.
+- [ ] **v2.2 (Tasks 5–6):** Lean 3-click Accessibility-only menu bar icon — `⌥`-click inline menu bar expansion (replaces Hidden Bar), Left-click Persistent Multi-Media Carousel (Zen Essential YT + YT Music with auto-wake/reload & 2-finger horizontal swipe), and strictly `fuda`-only Right-click menu.
+- [ ] **v2.3 (Tasks 7–10):** Reversible Dock & Desktop suppression (`savedDefaults` + `--restore-defaults` + panic rollback), dwell-gated Quiet Hot Corners, Cross-display window toss (`⌃⌥⌘←/→`), Monitor-aware profiles, 6-tab Preferences window, and v2 verification/docs.
 
 ---
 
