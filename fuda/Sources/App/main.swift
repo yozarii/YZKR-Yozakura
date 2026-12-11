@@ -136,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func buildMenu() {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        status.autosaveName = "local.yzkr.fuda.status"
         let menu = NSMenu()
         statusLine = NSMenuItem(title: "Starting…", action: nil, keyEquivalent: "")
         statusLine.isEnabled = false
