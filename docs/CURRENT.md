@@ -1,6 +1,6 @@
 # YZKR Current State
 
-Status: **living snapshot** · Updated: 2026-12-07
+Status: **living snapshot** · Updated: 2026-12-11
 
 > **Public-Repo Privacy Boundary:** This repository is public. `docs/CURRENT.md` records **repository, tool, and architecture state only** — never personal machine state, credentials, local paths outside the repo, or private notes. Personal machine-wide state lives strictly outside git in `~/.local/state/yzkr/CURRENT.md` (and the future local Kura vault).
 
@@ -10,14 +10,14 @@ Status: **living snapshot** · Updated: 2026-12-07
 |---|---|
 | **Current Wave** | **Wave 4: `fuda` v1** — v1 complete & polished (84 Core checks, custom icon, CI workflow; PR open on `feature/fuda-build` for live testing) |
 | **Branch** | `feature/fuda-build` (PR open, unmerged during testing) |
-| **Built: `kaika`** | **v0.1** (Rust, 423 tests passing) — 5 `adopt` fixes, self-documenting 12-key `config`, retired local model, security/perf fixes, split tests ([design/kaika.md](design/kaika.md)) |
+| **Built: `kaika`** | **v0.1 shipped** (Rust, 436 tests passing) — cross-manager coordination, `desktopSoftware` App Store checks + ICU `@rg=` storefronts, TCC-safe browser tracking, sub-app reclassification, Gemini Google Search–grounded discovery ([design/kaika.md](design/kaika.md)) |
 | **Built: `terminal/`** | **v3** (Rust + Ghostty, 45 tests passing) — calm single-column `8 / 15 / 2`-row `yzkr-header`, `kqueue` + `DEC ?2026`, `HH:MM` clock (no seconds), single-line `net`, generic `agents`, `yzkr-lines` zero-leak `⌥⌘1/2/3/H` keybind interceptor + `header` shell helper ([design/terminal-home.md](design/terminal-home.md)) |
 | **Built: `fuda/`** | **v1 (in testing)** — Swift/AppKit menu bar app, 84 Core unit checks via `./fuda/build.sh test`, deck, margins & shapes, window actions, Preferences window, 3-finger swipe, vector stacked-cards menu bar & `.icns` app icon ([README](../fuda/README.md) · [design/fuda.md](design/fuda.md)) |
 | **Designed (Next)** | `fuda` v2 (design adjustment pending), `miru` ([design/miru.md](design/miru.md)), `kura` ([design/kura.md](design/kura.md)), `AI OS` ([design/ai-os.md](design/ai-os.md)) |
 | **Open / Deferred** | 1. `terminal/ghostty.conf` keeps `macos-titlebar-style = transparent` until `fuda` v2 design is finalized and shipped.<br>2. `kaika restart` stays in `kaika` until `miru` v0 ships (Wave 5).<br>3. SketchyBar is dropped. |
 | **Next Pickup Step** | Complete live hand testing on the `fuda` v1 PR before merging, then refine `fuda` v2 design in [design/fuda.md](design/fuda.md) before starting Phase 2. |
 
-Operating docs: [PLAN.md](PLAN.md) (forward-looking roadmap) · [handoff/README.md](handoff/README.md) (multi-agent mailbox) · [design/README.md](design/README.md) (specs).
+Operating docs: [CONVENTIONS.md](CONVENTIONS.md) (shared contracts) · [PLAN.md](PLAN.md) (forward-looking roadmap) · [handoff/README.md](handoff/README.md) (multi-agent mailbox) · [design/README.md](design/README.md) (specs).
 
 ---
 
@@ -25,6 +25,10 @@ Operating docs: [PLAN.md](PLAN.md) (forward-looking roadmap) · [handoff/README.
 
 *(Rolling cap: keep the last ~15–20 major milestones here; older commit-level history lives in `git log`.)*
 
+- **2026-12-11 · `kaika` v0.1 shipped:**
+  - Fixed Universal/Mac Catalyst App Store false positives by switching iTunes lookup to `entity=desktopSoftware` and honoring macOS `@rg=` locale region overrides.
+  - Added TCC-safe browser profile scanning (preventing `launchd` refreshes from pruning adopted Chrome extensions under `com.apple.macl`), filtered Chromium themes and default pre-installed extensions, and reclassified adopted sub-apps (`part_of_app_in`) to `system`.
+  - Shipped Gemini Google Search–grounded open-web discovery (`discovery/web.rs`) and wired it into `kaika install` and `kaika adopt` (including re-probing `direct` apps without an update source).
 - **2026-12-07 · Wave 3 (Terminal v3, `kaika` polish & operating docs):**
   - Redesigned `yzkr-header` to the **v3 calm single-column layout** (`DEFAULT = 8`, `EXPANDED = 15`, `STRIP = 2` rows), restrained lavender/muted-purple palette (`cyan` active, `orange` attention), `HH:MM` clock without seconds, single-line `net` (`↓ / ↑ + vpn`), generic `agents` row, zero CPU/cores/top noise, and instant zero-leak `⌥⌘1/2/3/H` switching via `yzkr-lines` (`mode-<pid>`) + `header` shell helper.
   - Polished `kaika` v0.1 with 5 `adopt` fixes and a self-documenting 12-key `config` surface.

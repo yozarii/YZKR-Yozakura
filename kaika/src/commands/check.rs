@@ -210,6 +210,12 @@ pub(super) fn part_of_app_in(all_ids: &HashSet<String>, id: &str) -> bool {
     false
 }
 
+/// True when an `.app` bundle belongs to macOS or another installed app (Apple apps, URL handlers,
+/// or sub-app shortcuts) and therefore has no independent release lifecycle.
+pub(super) fn is_system_or_subapp(all_ids: &HashSet<String>, id: &str) -> bool {
+    id.starts_with("com.apple.") || id.contains("url-handler") || part_of_app_in(all_ids, id)
+}
+
 /// What an app says itself about where its releases are.
 enum Declared {
     Nothing,
@@ -236,29 +242,48 @@ fn found(current: String, latest: Option<String>, store: bool) -> Declared {
 }
 
 fn country(r: &dyn Runner) -> String {
-    // The store differs by country: `de_AT` shops in `at`.
+    // The store differs by country: `de_AT` shops in `at`, and macOS records a region override
+    // when UI language != region as `en_US@rg=atzzzz`.
     let locale = r
         .run(&argv(&["defaults", "read", "-g", "AppleLocale"]))
         .map(|o| o.stdout)
         .unwrap_or_default();
-    locale
-        .trim()
-        .split(['_', '-'])
-        .nth(1)
-        .map(|c| c.chars().take(2).collect::<String>().to_lowercase())
-        .filter(|c| c.len() == 2)
+    let trimmed = locale.trim();
+    let two_alpha = |s: &str| {
+        let code: String = s.chars().take(2).collect();
+        (code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()))
+            .then(|| code.to_lowercase())
+    };
+    let (base, ext) = trimmed
+        .split_once('@')
+        .map_or((trimmed, ""), |(b, e)| (b, e));
+    ext.split(';')
+        .find_map(|kv| kv.strip_prefix("rg=").and_then(two_alpha))
+        .or_else(|| base.split(['_', '-']).nth(1).and_then(two_alpha))
         .unwrap_or_else(|| "us".into())
 }
 
-fn store_version_cc(r: &dyn Runner, key: &str, value: &str, cc: &str) -> Option<String> {
-    let v = get_json(
+/// Query the Mac App Store catalog via iTunes lookup.
+/// Uses `entity=desktopSoftware` rather than `macSoftware`: Apple's `/lookup` ignores `macSoftware`
+/// for Universal Purchase / Mac Catalyst apps and returns the iOS record instead.
+fn store_lookup(r: &dyn Runner, key: &str, values: &[&str], cc: &str) -> Value {
+    let encoded: String = values
+        .iter()
+        .map(|v| html::url_encode(v))
+        .collect::<Vec<_>>()
+        .join(",");
+    get_json(
         r,
         &format!(
-            "https://itunes.apple.com/lookup?{key}={}&country={cc}&entity=macSoftware",
-            html::url_encode(value)
+            "https://itunes.apple.com/lookup?{key}={encoded}&country={cc}&entity=desktopSoftware"
         ),
-    );
-    v["results"][0]["version"].as_str().map(String::from)
+    )
+}
+
+fn store_version_cc(r: &dyn Runner, key: &str, value: &str, cc: &str) -> Option<String> {
+    store_lookup(r, key, &[value], cc)["results"][0]["version"]
+        .as_str()
+        .map(String::from)
 }
 
 /// The newest release of a Sparkle feed outside its test channels, by version name or else by build number.
@@ -492,11 +517,8 @@ fn outside_brew(
                 .cloned()
                 .unwrap_or_else(|| InfoPlist::read(ctx.r, &path));
             let id = plist.get("CFBundleIdentifier");
-            // Apple's own come with macOS.
-            if id.starts_with("com.apple.")
-                || id.contains("url-handler")
-                || part_of_app_in(all_ids, id)
-            {
+            // Apple's own come with macOS; sub-apps and URL handlers belong to their host app.
+            if is_system_or_subapp(all_ids, id) {
                 return None;
             }
             let token = cask_of(ctx, &path, &plist, &source);
@@ -715,13 +737,7 @@ pub(super) fn app_store(ctx: &Ctx, rows: &[Row], updates: &mut Vec<Update>) {
     }
     let cc = country(ctx.r);
     let ids: Vec<&str> = store.iter().map(|r| r.reference.as_str()).collect();
-    let v = get_json(
-        ctx.r,
-        &format!(
-            "https://itunes.apple.com/lookup?id={}&country={cc}&entity=macSoftware",
-            ids.join(",")
-        ),
-    );
+    let v = store_lookup(ctx.r, "id", &ids, &cc);
     let results = v["results"].as_array();
     let mut by_id: HashMap<String, String> = HashMap::new();
     for item in results.into_iter().flatten() {
@@ -856,5 +872,23 @@ mod tests {
             ]
         });
         assert_eq!(super::cask_app_names(&v), vec!["Plain.app", "Renamed.app"]);
+    }
+
+    #[test]
+    fn country_prefers_icu_region_override_over_locale_territory() {
+        use crate::runner::Fake;
+        for (locale, want) in [
+            ("en_US@rg=atzzzz\n", "at"),
+            ("en_US@calendar=gregorian;rg=dezzzz\n", "de"),
+            ("de_AT\n", "at"),
+            ("en-GB\n", "gb"),
+            ("en_US\n", "us"),
+            ("C\n", "us"),
+            ("", "us"),
+            ("en_US@rg=12zzzz\n", "us"),
+        ] {
+            let r = Fake::default().with("defaults read -g AppleLocale", locale);
+            assert_eq!(super::country(&r), want, "locale={locale:?}");
+        }
     }
 }

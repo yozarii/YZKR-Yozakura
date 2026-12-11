@@ -9,16 +9,19 @@
 //! part of macOS; folders without a bundle identifier are left alone. Adopted things that are gone are forgotten.
 
 use super::check::{
-    ElectronUpdate, all_bundle_ids, cask_app_names, electron_update, part_of_app_in,
+    ElectronUpdate, all_bundle_ids, cask_app_names, electron_update, is_system_or_subapp,
 };
-use super::rows::{Row, Scan, rows_from, scan};
+use super::rows::{Row, Scan, rows_from, rows_from_with, scan};
 use super::run::run_plan;
 use super::{Ctx, KErr, KResult, say, step};
 use crate::asset::glob_match;
 use crate::backend;
 use crate::browser;
 use crate::cli::Act;
+use crate::decision::Outcome;
+use crate::discovery;
 use crate::manifest::{Entry, Manifest, now};
+use crate::net;
 use crate::paths::InfoPlist;
 use crate::plan::{Action, Plan};
 use crate::recipe::{self, Recipe};
@@ -50,7 +53,7 @@ pub(super) fn adopt(ctx: &Ctx) -> KResult<Scan> {
     let mut m = Manifest::load(&ctx.dirs)?;
     let mut dirty = follow_disk(ctx, &mut m);
     let scanned = scan(ctx);
-    let rows = rows_from(ctx, &scanned)?;
+    let (rows, unreadable_browsers) = rows_from_with(ctx, &scanned)?;
     // Adopted things that are gone: a file that was deleted, or a package/add-on its backend/browser no longer reports.
     let gone: Vec<(String, String)> = m
         .packages
@@ -60,11 +63,12 @@ pub(super) fn adopt(ctx: &Ctx) -> KResult<Scan> {
             if !e.path.is_empty() {
                 !Path::new(&e.path).exists()
             } else if browser::is_source(&e.source) {
-                !rows.iter().any(|r| {
-                    r.source == e.source
-                        && (r.name == e.name
-                            || (!e.reference.is_empty() && r.reference == e.reference))
-                })
+                !unreadable_browsers.contains(e.source.as_str())
+                    && !rows.iter().any(|r| {
+                        r.source == e.source
+                            && (r.name == e.name
+                                || (!e.reference.is_empty() && r.reference == e.reference))
+                    })
             } else {
                 backend::by_id(&e.source).is_some_and(|b| ctx.r.exists(b.tool()))
                     && !rows
@@ -100,9 +104,15 @@ pub(super) fn adopt(ctx: &Ctx) -> KResult<Scan> {
             let mut cask_cache = HashMap::new();
             for row in loose_other {
                 // A cask's app under another name needs no record of its own.
-                let Some(adopted) =
-                    entry_for(ctx, row, &rows, &bundle_ids, &recipes, &mut cask_cache)
-                else {
+                let Some(adopted) = entry_for(
+                    ctx,
+                    row,
+                    &rows,
+                    &bundle_ids,
+                    &recipes,
+                    &mut cask_cache,
+                    false,
+                ) else {
                     continue;
                 };
                 if let Some(rec) = &adopted.recipe {
@@ -126,29 +136,65 @@ pub(super) fn adopt(ctx: &Ctx) -> KResult<Scan> {
 }
 
 /// Apps update themselves; the record of a vendor-installed one follows the app that is really there.
+/// Also reclassifies adopted `direct` `.app` entries without an update source that belong to macOS or
+/// another installed app (e.g. helper shortcuts like `com.google.drivefs.shortcuts.docs`) to `system`.
 /// Returns true if any entry changed.
 fn follow_disk(ctx: &Ctx, m: &mut Manifest) -> bool {
-    let changed: Vec<Entry> = m
-        .packages
-        .iter()
-        .filter(|e| {
-            (e.source == "direct" || e.source == "system")
-                && e.path.ends_with(".app")
-                && Path::new(&e.path).exists()
-        })
-        .filter_map(|e| {
-            let plist = InfoPlist::read(ctx.r, Path::new(&e.path));
-            let version = plist.get("CFBundleShortVersionString");
-            (!version.is_empty() && version != e.version).then(|| Entry {
-                version: version.to_string(),
+    let check_subapps = m.packages.iter().any(|e| {
+        e.source == "direct"
+            && e.resolved_by == ADOPTED
+            && e.update_source.is_empty()
+            && e.path.ends_with(".app")
+            && Path::new(&e.path).exists()
+    });
+    let all_ids = if check_subapps {
+        all_bundle_ids(ctx)
+    } else {
+        HashSet::new()
+    };
+    let mut updates: Vec<Entry> = vec![];
+    let mut reclassify: Vec<(String, Entry)> = vec![];
+    for e in m.packages.iter().filter(|e| {
+        (e.source == "direct" || e.source == "system")
+            && e.path.ends_with(".app")
+            && Path::new(&e.path).exists()
+    }) {
+        let plist = InfoPlist::read(ctx.r, Path::new(&e.path));
+        let disk_ver = plist.get("CFBundleShortVersionString");
+        let version = if !disk_ver.is_empty() {
+            disk_ver.to_string()
+        } else {
+            e.version.clone()
+        };
+        if e.source == "direct"
+            && e.resolved_by == ADOPTED
+            && e.update_source.is_empty()
+            && is_system_or_subapp(&all_ids, plist.get("CFBundleIdentifier"))
+        {
+            reclassify.push((
+                e.name.clone(),
+                Entry {
+                    source: "system".into(),
+                    team_id: String::new(),
+                    version,
+                    ..e.clone()
+                },
+            ));
+        } else if version != e.version {
+            updates.push(Entry {
+                version,
                 ..e.clone()
-            })
-        })
-        .collect();
-    if changed.is_empty() {
+            });
+        }
+    }
+    if updates.is_empty() && reclassify.is_empty() {
         return false;
     }
-    for e in changed {
+    for e in updates {
+        m.upsert(e);
+    }
+    for (old_name, e) in reclassify {
+        m.remove("direct", &old_name);
         m.upsert(e);
     }
     true
@@ -163,6 +209,7 @@ pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
         ));
     }
     let rows = rows_from(ctx, &scan(ctx))?;
+    let m = Manifest::load(&ctx.dirs)?;
     let loose: Vec<&Row> = rows
         .iter()
         .filter(|r| {
@@ -172,9 +219,10 @@ pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
                         && !covers(&rules.blocked, &r.source, &r.name)))
         })
         .collect();
-    let mut wanted: Vec<&Row> = vec![];
+    // `(row, reprobe)`: `reprobe` is true for an already-adopted direct `.app` with no update source.
+    let mut wanted: Vec<(Row, bool)> = vec![];
     if all {
-        wanted = loose;
+        wanted = loose.into_iter().map(|r| (r.clone(), false)).collect();
     } else {
         for raw in names {
             let t = select::parse_target(raw).map_err(KErr::usage)?;
@@ -185,13 +233,37 @@ pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
                         && t.source.as_deref().is_none_or(|s| s == r.source)
                 })
                 .collect();
-            if found.is_empty() {
-                return Err(KErr::fail(format!(
-                    "nothing called '{}' is waiting to be adopted (see `kaika status`)",
-                    t.name
-                )));
+            if !found.is_empty() {
+                wanted.extend(found.into_iter().map(|r| ((*r).clone(), false)));
+                continue;
             }
-            wanted.extend(found.into_iter().copied());
+            // Allow `kaika adopt <name>` to re-probe an already-adopted direct `.app` whose update source is unknown.
+            if let Some(e) = m.packages.iter().find(|e| {
+                e.source == "direct"
+                    && e.path.ends_with(".app")
+                    && e.update_source.is_empty()
+                    && Path::new(&e.path).exists()
+                    && e.name.eq_ignore_ascii_case(&t.name)
+                    && t.source.as_deref().is_none_or(|s| s == "direct")
+            }) {
+                wanted.push((
+                    Row {
+                        source: "app".into(),
+                        name: e.name.clone(),
+                        version: e.version.clone(),
+                        reference: e.path.clone(),
+                        managed: false,
+                        waiting: true,
+                        app: true,
+                    },
+                    true,
+                ));
+                continue;
+            }
+            return Err(KErr::fail(format!(
+                "nothing called '{}' is waiting to be adopted (see `kaika status`)",
+                t.name
+            )));
         }
     }
     if wanted.is_empty() {
@@ -205,8 +277,9 @@ pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
         }
         return Ok(());
     }
-    let m = Manifest::load(&ctx.dirs)?;
-    let needs_app_scan = wanted.iter().any(|r| !is_backend_or_browser(&r.source));
+    let needs_app_scan = wanted
+        .iter()
+        .any(|(r, _)| !is_backend_or_browser(&r.source));
     let bundle_ids = if needs_app_scan {
         all_bundle_ids(ctx)
     } else {
@@ -220,49 +293,61 @@ pub(super) fn command(ctx: &Ctx, names: &[String], all: bool, act: Act) -> KResu
     let mut cask_cache = HashMap::new();
     let mut with_updates = 0usize;
     let mut no_update_source: Vec<String> = vec![];
-    let actions: Vec<Action> = wanted
-        .into_iter()
-        .map(|row| {
-            // Already recorded: what is left is for Homebrew to take it over.
-            if row.managed
-                && let Some(token) = m.get("direct", &row.name).and_then(Entry::cask_token)
-            {
-                with_updates += 1;
-                return Action::HandOver {
-                    name: row.name.clone(),
-                    token: token.into(),
-                };
+    let mut actions: Vec<Action> = vec![];
+    for (row, reprobe) in wanted {
+        // Already recorded: what is left is for Homebrew to take it over.
+        if row.managed
+            && let Some(token) = m.get("direct", &row.name).and_then(Entry::cask_token)
+        {
+            with_updates += 1;
+            actions.push(Action::HandOver {
+                name: row.name.clone(),
+                token: token.into(),
+            });
+            continue;
+        }
+        let adopted = if is_backend_or_browser(&row.source) {
+            Adopted {
+                entry: package(&row),
+                recipe: None,
             }
-            let adopted = if is_backend_or_browser(&row.source) {
-                Adopted {
-                    entry: package(row),
-                    recipe: None,
-                }
+        } else {
+            // Asked for by name, a cask's app under another name is recorded as part of that.
+            entry_for(
+                ctx,
+                &row,
+                &rows,
+                &bundle_ids,
+                &recipes,
+                &mut cask_cache,
+                true,
+            )
+            .unwrap_or_else(|| Adopted {
+                entry: part_of_another(ctx, &row),
+                recipe: None,
+            })
+        };
+        if reprobe && adopted.entry.source == "direct" && adopted.entry.update_source.is_empty() {
+            return Err(KErr::fail(format!(
+                "no update source found for '{}' (reinstall via `kaika install <url>`, add a recipe in ~/.kaika/recipes/, or `kaika hide {}`)",
+                row.name, row.name
+            )));
+        }
+        if adopted.entry.source == "direct" && adopted.entry.path.ends_with(".app") {
+            if adopted.entry.update_source.is_empty() {
+                no_update_source.push(adopted.entry.name.clone());
             } else {
-                // Asked for by name, a cask's app under another name is recorded as part of that.
-                entry_for(ctx, row, &rows, &bundle_ids, &recipes, &mut cask_cache).unwrap_or_else(
-                    || Adopted {
-                        entry: part_of_another(ctx, row),
-                        recipe: None,
-                    },
-                )
-            };
-            if adopted.entry.source == "direct" && adopted.entry.path.ends_with(".app") {
-                if adopted.entry.update_source.is_empty() {
-                    no_update_source.push(adopted.entry.name.clone());
-                } else {
-                    with_updates += 1;
-                }
-            } else if adopted.entry.source != "system" && adopted.entry.source != "direct" {
                 with_updates += 1;
             }
-            Action::Adopt {
-                how: how(&adopted.entry),
-                entry: Box::new(adopted.entry),
-                recipe: adopted.recipe.map(Box::new),
-            }
-        })
-        .collect();
+        } else if adopted.entry.source != "system" && adopted.entry.source != "direct" {
+            with_updates += 1;
+        }
+        actions.push(Action::Adopt {
+            how: how(&adopted.entry),
+            entry: Box::new(adopted.entry),
+            recipe: adopted.recipe.map(Box::new),
+        });
+    }
     let total = actions.len();
     let plan = Plan {
         title: if all {
@@ -379,6 +464,7 @@ fn entry_for(
     bundle_ids: &HashSet<String>,
     recipes: &[Recipe],
     cask_cache: &mut HashMap<String, Option<Value>>,
+    allow_discover: bool,
 ) -> Option<Adopted> {
     if row.source == "tool" {
         return Some(Adopted {
@@ -393,7 +479,15 @@ fn entry_for(
             recipe: None,
         });
     }
-    adoptable(ctx, row, rows, bundle_ids, recipes, cask_cache)
+    adoptable(
+        ctx,
+        row,
+        rows,
+        bundle_ids,
+        recipes,
+        cask_cache,
+        allow_discover,
+    )
 }
 
 fn part_of_another(ctx: &Ctx, row: &Row) -> Entry {
@@ -443,6 +537,7 @@ fn adoptable(
     bundle_ids: &HashSet<String>,
     recipes: &[Recipe],
     cask_cache: &mut HashMap<String, Option<Value>>,
+    allow_discover: bool,
 ) -> Option<Adopted> {
     let path = row.reference.as_str();
     let plist = InfoPlist::read(ctx.r, Path::new(path));
@@ -453,10 +548,7 @@ fn adoptable(
     }
     let version = plist.get("CFBundleShortVersionString").to_string();
     // Apple's own apps, and helpers another program installs for itself, are listed but never removed on their own.
-    if bundle_id.starts_with("com.apple.")
-        || bundle_id.contains("url-handler")
-        || part_of_app_in(bundle_ids, bundle_id)
-    {
+    if is_system_or_subapp(bundle_ids, bundle_id) {
         return Some(Adopted {
             entry: Entry {
                 name: row.name.clone(),
@@ -476,20 +568,24 @@ fn adoptable(
         .ok()
         .and_then(|o| parse_team_id(&format!("{}\n{}", o.stdout, o.stderr)))
         .unwrap_or_default();
-    let (update_source, learned_recipe) = if recipes
+    let (update_source, learned_recipe, reference) = if recipes
         .iter()
         .any(|r| r.name.eq_ignore_ascii_case(&row.name))
     {
-        ("recipe:".to_string() + &row.name, None)
+        ("recipe:".to_string() + &row.name, None, String::new())
     } else if let Some(token) = cask_for_cached(ctx, &row.name, bundle_id, cask_cache) {
         if rows.iter().any(|r| r.source == "cask" && r.name == token) {
             return None; // its cask is installed under a name that differs from the app's
         }
-        (format!("cask:{token}"), None)
+        (format!("cask:{token}"), None, String::new())
+    } else if let Some((src, rec)) = feed_recipe(row, &plist, &team_id)
+        .or_else(|| electron_recipe(row, Path::new(path), &team_id))
+    {
+        (src, rec, String::new())
+    } else if allow_discover {
+        discover_recipe(ctx, row, bundle_id, &team_id).unwrap_or_default()
     } else {
-        feed_recipe(row, &plist, &team_id)
-            .or_else(|| electron_recipe(row, Path::new(path), &team_id))
-            .unwrap_or_default()
+        Default::default()
     };
     Some(Adopted {
         entry: Entry {
@@ -497,7 +593,7 @@ fn adoptable(
             source: "direct".into(),
             version,
             path: path.into(),
-            reference: String::new(),
+            reference,
             team_id,
             update_source,
             resolved_by: ADOPTED.into(),
@@ -505,6 +601,39 @@ fn adoptable(
         },
         recipe: learned_recipe,
     })
+}
+
+/// Online fallback for an adopted app without a recipe, cask, Sparkle feed, or Electron updater:
+/// query discovery (Wikidata -> GitHub -> Gemini Google Search) using the app name and bundle ID,
+/// pinning the installed app's Apple Team ID onto the learned recipe.
+fn discover_recipe(
+    ctx: &Ctx,
+    row: &Row,
+    bundle_id: &str,
+    team_id: &str,
+) -> Option<(String, Option<Recipe>, String)> {
+    if !net::online_with_check(ctx.r, ctx.cfg.offline_check_enabled()) {
+        return None;
+    }
+    let hint = format!("bundleId={bundle_id}");
+    let Outcome::Picked(found) =
+        discovery::discover_with_hint(ctx.r, ctx.decider, &row.name, &hint)
+    else {
+        return None;
+    };
+    let mut rec = found.recipe(&row.name);
+    // A fixed download link cannot announce newer releases on its own.
+    if rec.is_fixed_url() {
+        return None;
+    }
+    rec.app = Some(format!("{}.app", row.name));
+    rec.team_id = (!team_id.is_empty()).then(|| team_id.to_string());
+    let reference = if found.version.is_empty() {
+        found.url
+    } else {
+        String::new()
+    };
+    Some((format!("recipe:{}", row.name), Some(rec), reference))
 }
 
 fn slugify(s: &str) -> String {

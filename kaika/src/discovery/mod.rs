@@ -15,6 +15,7 @@
 
 mod github;
 mod site;
+mod web;
 mod wikidata;
 
 pub use site::fast_path;
@@ -94,15 +95,29 @@ fn ignored(dropped: &[String]) -> String {
     }
 }
 
-/// Find an app that no backend carries by name: Wikidata's official website first, then GitHub.
+/// Find an app that no backend carries by name: Wikidata first, then GitHub, then grounded web search.
 pub fn discover(r: &dyn Runner, d: &dyn Decider, query: &str) -> Outcome<Discovered> {
+    discover_with_hint(r, d, query, "")
+}
+
+/// Like [`discover`], passing an optional extra identity hint (e.g. `bundleId=...`) to the web search stage.
+pub fn discover_with_hint(
+    r: &dyn Runner,
+    d: &dyn Decider,
+    query: &str,
+    hint: &str,
+) -> Outcome<Discovered> {
     let why_not_wikidata = match wikidata::discover(r, d, query) {
         Outcome::Unsure(why) => why,
         found => return found,
     };
-    match github::discover(r, d, query) {
+    let why_not_github = match github::discover(r, d, query) {
+        Outcome::Unsure(why) => why,
+        found => return found,
+    };
+    match web::discover(r, d, query, hint) {
         Outcome::Unsure(why) => Outcome::Unsure(format!(
-            "{why_not_wikidata}; {why}; if you know the vendor's page or download, give its https URL"
+            "{why_not_wikidata}; {why_not_github}; {why}; if you know the vendor's page or download, give its https URL"
         )),
         found => found,
     }

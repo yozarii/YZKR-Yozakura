@@ -869,10 +869,10 @@ fn app_store_apps_and_rust_toolchains_are_checked_too() {
     let s = sandbox();
     app_at(&s, "Chat", "x.chat", "1.0");
     s.reply("mas list", "42  Chat  (1.0)\n");
-    s.custom_stub("defaults", "echo de_AT");
+    s.custom_stub("defaults", "echo en_US@rg=atzzzz");
     s.custom_stub(
         "curl",
-        r#"case "$*" in *"lookup?id=42&country=at"*) echo '{"results":[{"version":"1.1"}]}' ;; esac"#,
+        r#"case "$*" in *"lookup?id=42&country=at&entity=desktopSoftware"*) echo '{"results":[{"version":"1.1"}]}' ;; esac"#,
     );
     s.custom_stub(
         "rustup",
@@ -938,7 +938,7 @@ fn electron_apps_and_store_receipts_are_checked_where_they_point() {
         "curl",
         r#"case "$*" in
 *"dl.test/mac/latest"*) printf 'version: 7.3\nfiles:\n  - url: Desk.zip\n' ;;
-*"lookup?bundleId=x.skipper&country=at"*) echo '{"results":[{"version":"2.5"}]}' ;;
+*"lookup?bundleId=x.skipper&country=at&entity=desktopSoftware"*) echo '{"results":[{"version":"2.5"}]}' ;;
 esac"#,
     );
     s.cmd().arg("status").assert().success().stdout(
@@ -1211,4 +1211,103 @@ find "$app/Contents/Resources" -type f 2>/dev/null | sed 's/^/file added: /'"#,
     install("3.0");
     s.cmd().arg("refresh").assert().success();
     assert!(!loader.exists());
+}
+
+#[test]
+fn adopted_sub_apps_are_reclassified_as_system_and_not_shown_as_no_update_source() {
+    let s = sandbox();
+    app_at(&s, "Drive", "com.example.drive", "135.0");
+    let sheets = app_at(&s, "Sheets", "com.example.drive.shortcuts.sheets", "135.0");
+    recorded_app(&s, "Sheets", &sheets, "");
+    let status = stdout_of(&s, &["status"]);
+    assert!(
+        !status.contains("No update source") && !status.contains("direct:Sheets"),
+        "{status}"
+    );
+    let m = s.manifest();
+    assert!(
+        m.contains("name = \"Sheets\"") && m.contains("source = \"system\""),
+        "{m}"
+    );
+    assert!(!m.contains("source = \"direct\""), "{m}");
+}
+
+#[test]
+fn unreadable_chrome_profile_never_wipes_adopted_extensions_from_manifest() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = sandbox();
+    watching(&s);
+    let chrome = s.home.join("Library/Application Support/Google/Chrome");
+    let ext = chrome.join("Default/Extensions/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.0");
+    std::fs::create_dir_all(&ext).unwrap();
+    std::fs::write(
+        ext.join("manifest.json"),
+        r#"{"name":"My Ext","version":"1.2"}"#,
+    )
+    .unwrap();
+
+    s.cmd().args(["adopt", "--all", "-y"]).assert().success();
+    assert!(
+        s.manifest().contains("name = \"My Ext\""),
+        "{}",
+        s.manifest()
+    );
+
+    // Simulate a background launchd refresh without macOS TCC access to Chrome's app-data folder.
+    std::fs::set_permissions(&chrome, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let res = s.cmd().arg("refresh").assert();
+    std::fs::set_permissions(&chrome, std::fs::Permissions::from_mode(0o700)).unwrap();
+    res.success();
+
+    assert!(
+        s.manifest().contains("name = \"My Ext\""),
+        "background refresh must not delete adopted extensions when Chrome folder is unreadable: {}",
+        s.manifest()
+    );
+    let status = std::fs::read_to_string(s.home.join(".kaika/status.json")).unwrap();
+    assert!(
+        status.contains("\"addons\":1"),
+        "status.json should preserve unreadable browser's managed addons: {status}"
+    );
+}
+
+#[test]
+fn adopt_discovers_update_source_for_app_with_no_update_source() {
+    let s = sandbox();
+    let app = app_at(&s, "Wallper", "sandimax.Wallper", "1.13.1");
+    recorded_app(&s, "Wallper", &app, "");
+    s.custom_stub(
+        "curl",
+        r#"if printf '%s' "$*" | grep -q -- '-K -'; then
+  cat >/dev/null
+  printf '%s' '{"candidates":[{"content":{"parts":[{"text":"[{\"url\":\"https://wallper.test/download\",\"title\":\"Wallper official\"}]"}]}}]}'
+  exit 0
+fi
+case "$*" in
+  *wallper.test/download*) printf '<a href="/files/Wallper-1.13.1-arm64.dmg">Download</a>' ;;
+  *) printf '{}' ;;
+esac"#,
+    );
+    s.cmd()
+        .env("KAIKA_MODELS", "on")
+        .env("GEMINI_API_KEY", "test-key")
+        .args(["adopt", "Wallper", "-y"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("updates from its recipe"));
+    let m = s.manifest();
+    assert!(
+        m.contains("update_source = \"recipe:Wallper\""),
+        "expected discovered recipe in manifest: {m}"
+    );
+    let recipe = std::fs::read_to_string(s.home.join(".kaika/recipes/wallper.toml")).unwrap();
+    assert!(
+        recipe.contains("page = \"https://wallper.test/download\""),
+        "{recipe}"
+    );
+    let status = stdout_of(&s, &["status"]);
+    assert!(
+        !status.contains("No update source") && !status.contains("cannot be checked"),
+        "{status}"
+    );
 }

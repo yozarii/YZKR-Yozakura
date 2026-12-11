@@ -10,7 +10,7 @@ Status: **v1 built (in testing); v2 design pending adjustment** · Updated: 2026
 
 **Tech Stack:** Swift 6.4 compiler in Swift 5 language mode, Xcode Command Line Tools only (no Xcode), `swiftc` driven by `fuda/build.sh`, AppKit, ApplicationServices, ServiceManagement, CoreGraphics, no third-party packages.
 
-**Spec:** [fuda.md](fuda.md) · **Shared conventions:** [conventions.md](conventions.md) · **Companion CLI:** [miru.md](miru.md) (owns apps, processes & services; `fuda` owns windows & chrome).
+**Spec:** [fuda.md](fuda.md) · **Shared conventions:** [../CONVENTIONS.md](../CONVENTIONS.md) · **Companion CLI:** [miru.md](miru.md) (owns apps, processes & services; `fuda` owns windows & chrome).
 
 ## Global Constraints
 

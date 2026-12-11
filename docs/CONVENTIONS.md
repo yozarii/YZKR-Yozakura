@@ -1,6 +1,6 @@
 # YZKR shared conventions
 
-Status: **active** · Updated: 2026-12-07
+Status: **active** · Updated: 2026-12-11
 
 Shared rules and interfaces that YZKR tools follow so independent small projects fit together as one cohesive ecosystem without tight coupling. Individual tool docs inherit these conventions unless they note an exception.
 
@@ -8,7 +8,7 @@ Shared rules and interfaces that YZKR tools follow so independent small projects
 
 Every YZKR tool, daemon, and UI surface is designed around three engineering rules:
 
-- **Separation of Concerns (SoC):** Business logic, data pipelines, and machine mutations live strictly in single-purpose CLIs and local daemons. Visual views ([`yzkr-header`](terminal-home.md), Obsidian today, and the planned Chat/Agent TUI and Unified Visual GUI in [ai-os.md](ai-os.md)) stay **thin presentation layers** that invoke those CLIs/SDKs and read atomic status files — never duplicating domain logic, embedding API keys, or scraping fragile PTYs. The ecosystem splits by **medium** (Terminal Home Base vs. Unified Visual GUI), never by vendor.
+- **Separation of Concerns (SoC):** Business logic, data pipelines, and machine mutations live strictly in single-purpose CLIs and local daemons. Visual views ([`yzkr-header`](design/terminal-home.md), Obsidian today, and the planned Chat/Agent TUI and Unified Visual GUI in [design/ai-os.md](design/ai-os.md)) stay **thin presentation layers** that invoke those CLIs/SDKs and read atomic status files — never duplicating domain logic, embedding API keys, or scraping fragile PTYs. The ecosystem splits by **medium** (Terminal Home Base vs. Unified Visual GUI), never by vendor.
 - **Single Responsibility Principle (SRP):** Each tool owns one clear domain and never bleeds into a neighbor's boundary.
 - **Don't Repeat Yourself (DRY):** Shared *contracts* — atomic JSON status IPC, CLI flags and exit codes, secret lookup order, path/ID layout, and the calm visual design language — are defined once here and reused everywhere, while tools remain **decoupled** (no tight runtime coupling, no mega-monolith).
 
@@ -16,20 +16,21 @@ Every YZKR tool, daemon, and UI surface is designed around three engineering rul
 
 | Tool / Surface | Owns (single responsibility) | Spec / Tracker |
 |---|---|---|
-| **`kaika`** | Installing, upgrading, adopting, holding, and removing software, apps, extensions, and recipes (`kaika restart` stays until `miru` v0 ships) | [kaika.md](kaika.md) |
-| **`fuda`** | Window deck, wallpaper margins, `YZKR` menu bar item & Zen-style popover (hidden-icon grid, header controls, YT Music mini-player), Dock & desktop chrome (framing both Ghostty and the Visual GUI) | [fuda.md](fuda.md) |
-| **`miru`** | Running GUI apps (`open`/`quit`/`restart`/`kill`), background processes, declarative services, routines, logs, ports, deep live machine telemetry (`miru state`), and unified AI session/subagent monitoring | [miru.md](miru.md) |
-| **`np`** | Passwords, secrets, and `key_command` provider for all tools (status-only outward; never leaks vault items) | [../TOMAKE.md](../TOMAKE.md) |
-| **`kura`** | Personal library, archival, and vault memory source of truth (plain Markdown + assets, never rewrites content) | [kura.md](kura.md) |
-| **`terminal/`** | Ghostty synthwave shell (`yzkr-lines` line counter & zero-leak keybind interceptor) and v3 calm single-column Home Base Dashboard (`yzkr-header`, `8 / 15 / 2` rows) | [terminal-home.md](terminal-home.md) |
-| **File navigation** | Keyboard-first Finder replacement (`yazi`) + macOS Quick Look previews | [../TOMAKE.md](../TOMAKE.md) |
-| **AI OS backend** | Local Context Backend (MCP + CLI), immutable `Inbox/sessions/` write-back, tiered ZDR model routing & spend guardrails | [ai-os.md](ai-os.md) · [ai-os-models.md](ai-os-models.md) |
-| **Terminal editors & chat** *(planned)* | Neovim-based modal text/code editor; OpenCode-style Chat & Agent TUI (Claude Code, Antigravity, OpenRouter ZDR) | [ai-os.md](ai-os.md) · [../TOMAKE.md](../TOMAKE.md) |
-| **Unified Visual GUI** *(planned)* | One calm visual shell for `.docx`/`.pdf`, Markdown×Excel tables, slides/media, and calm agent-first IDE workflows | [ai-os.md](ai-os.md) · [../TOMAKE.md](../TOMAKE.md) |
+| **`kaika`** | Installing, upgrading, adopting, holding, and removing software, apps, extensions, and recipes (`kaika restart` stays until `miru` v0 ships) | [design/kaika.md](design/kaika.md) |
+| **`fuda`** | Window deck, wallpaper margins, `YZKR` menu bar item & Zen-style popover (hidden-icon grid, header controls, YT Music mini-player), Dock & desktop chrome (framing both Ghostty and the Visual GUI) | [design/fuda.md](design/fuda.md) |
+| **`kasumi`** | Clean-room Sine mod for Zen Browser (`1.25.1b`): Nebula glass/pill visual & motion engine, deep chrome coverage, unified `Cmd+T`/`Cmd+L` Spotlight launcher, and 1-layer Settings Studio + Unified Mods Manager inside Zen's standalone Settings window | [design/kasumi.md](design/kasumi.md) |
+| **`miru`** | Running GUI apps (`open`/`quit`/`restart`/`kill`), background processes, declarative services, routines, logs, ports, deep live machine telemetry (`miru state`), and unified AI session/subagent monitoring | [design/miru.md](design/miru.md) |
+| **`np`** | Passwords, secrets, and `key_command` provider for all tools (status-only outward; never leaks vault items) | [TOMAKE.md](TOMAKE.md) |
+| **`kura`** | Personal library, archival, and vault memory source of truth (plain Markdown + assets, never rewrites content) | [design/kura.md](design/kura.md) |
+| **`terminal/`** | Ghostty synthwave shell (`yzkr-lines` line counter & zero-leak keybind interceptor) and v3 calm single-column Home Base Dashboard (`yzkr-header`, `8 / 15 / 2` rows) | [design/terminal-home.md](design/terminal-home.md) |
+| **File navigation** | Keyboard-first Finder replacement (`yazi`) + macOS Quick Look previews | [TOMAKE.md](TOMAKE.md) |
+| **AI OS backend** | Local Context Backend (MCP + CLI), immutable `Inbox/sessions/` write-back, tiered ZDR model routing & spend guardrails | [design/ai-os.md](design/ai-os.md) · [design/ai-os-models.md](design/ai-os-models.md) |
+| **Terminal editors & chat** *(planned)* | Neovim-based modal text/code editor; OpenCode-style Chat & Agent TUI (Claude Code, Antigravity, OpenRouter ZDR) | [design/ai-os.md](design/ai-os.md) · [TOMAKE.md](TOMAKE.md) |
+| **Unified Visual GUI** *(planned)* | One calm visual shell for `.docx`/`.pdf`, Markdown×Excel tables, slides/media, and calm agent-first IDE workflows | [design/ai-os.md](design/ai-os.md) · [TOMAKE.md](TOMAKE.md) |
 
 ## 1. Atomic JSON status IPC
 
-Tools that expose live state to other tools (such as [`yzkr-header`](terminal-home.md)) write a plain JSON file rather than running a bespoke RPC daemon.
+Tools that expose live state to other tools (such as [`yzkr-header`](design/terminal-home.md)) write a plain JSON file rather than running a bespoke RPC daemon.
 
 - **Required envelope fields:**
   - `schema_version` (integer, starting at `1`): bumped only on breaking changes.
@@ -117,5 +118,14 @@ Rust is the default language for YZKR CLIs and daemons (`kaika`, `terminal/lines
 - **Build:** `cargo build --release` for local development; `cargo install --path .` (or a tool's `install` script) for local installation.
 - **Quality gate:** `cargo fmt --check`, `cargo clippy --all-targets` with zero warnings, and `cargo test` green before merge.
 - **Hermetic tests:** default `cargo test` runs against temporary directories and stub runners — never touching the real `$HOME`, `/Applications`, live network, focus, passwords, or hosted models. Real-world integration tests are marked `#[ignore]`.
-- **Distribution:** standalone tools keep a Homebrew formula and release checklist under `<tool>/packaging/` when ready to ship outside the repo.
+- **Distribution:** standalone tools keep a Homebrew formula and release checklist under `<tool>/packaging/` when ready to ship outside the repo, using the per-tool tag convention in [§7](#7-versioning-and-git-tags).
 - **Clean boundaries:** every tool follows the [Ownership matrix](#ownership-matrix) above — never duplicating another tool's domain or coupling runtimes directly.
+
+## 7. Versioning and Git tags
+
+YZKR is a single monorepo containing independent tools (`kaika/`, `terminal/`, `fuda/`, `miru/`, `kura/`, etc.). Git tags are namespaced per tool so tools never collide in the repository's tag space:
+
+- **Per-tool tag format:** `<tool>-v<semver>` (e.g. `kaika-v0.1.0`, `fuda-v0.1.0`, `terminal-v1.0.0`). Hyphen-separated (`-v`) rather than slash-separated (`/v`) so GitHub Release download URLs and Homebrew formulas never require percent-encoding (`%2F`).
+- **Root tag namespace:** bare `v<semver>` tags are **never** used for individual tools (reserved only for whole-YZKR snapshots, if ever needed).
+- **When to tag:** skip tags during local-only iteration (running from checkout / `bin/`); cut a `<tool>-v<semver>` tag only when publishing a GitHub Release, distributing a package/Homebrew tarball, or pinning an explicit rollback point. Pre-1.0 (`0.x.y`) releases are fine when distributing; tagging is a distribution/rollback contract, not a v1 maturity badge.
+- **CI scoping:** each tool's release workflow under `.github/workflows/<tool>.yml` matches only its own `<tool>-v[0-9]+.[0-9]+.[0-9]+` tag pattern and verifies the stripped `<semver>` against the tool's manifest version.

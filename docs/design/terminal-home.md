@@ -2,7 +2,7 @@
 
 Status: **steps 1, 2 & 4 built** in [`terminal/`](../../terminal/README.md) · Updated: 2026-12-07
 
-Started with `bin/yzkr-home` or plain Ghostty after running `terminal/install`. Background processes and app lifecycle (`miru`) now live in their own design doc: [miru.md](miru.md). Shared IPC and path rules: [conventions.md](conventions.md).
+Started with `bin/yzkr-home` or plain Ghostty after running `terminal/install`. Background processes and app lifecycle (`miru`) now live in their own design doc: [miru.md](miru.md). Shared IPC and path rules: [../CONVENTIONS.md](../CONVENTIONS.md).
 
 ## Intent
 
@@ -92,7 +92,7 @@ Built in Rust (`terminal/lines/src/bin/yzkr-header/`) for minimal CPU and instan
 | Header mode (`2` / `8` / `15` / toggle) | Per-shell `mode-<pid>` written atomically by `yzkr-lines` (`⌥⌘1/2/3/H`), `header` shell helper, or `fuda`'s `YZKR` popover | Instant via `kqueue` `EVFILT_VNODE` |
 | Deep CPU / cores / memory / top hogs | **Not in header** — owned by [`miru state`](miru.md) live view | On demand (`miru state`) |
 
-**`~/.kaika/status.json` layout** (produced atomically by `kaika`; follows additive evolution in [conventions.md](conventions.md)):
+**`~/.kaika/status.json` layout** (produced atomically by `kaika`; follows additive evolution in [../CONVENTIONS.md](../CONVENTIONS.md)):
 
 ```json
 {
@@ -162,7 +162,7 @@ Everyday file browsing inside Ghostty pairs **`yazi`** (installed via `kaika ins
 ## Install script (`terminal/install` & `terminal/uninstall`)
 
 - Installs Ghostty, Rust toolchain, and dependencies strictly through `kaika` (bootstrapping `kaika` first if missing).
-- Follows `-n` / `--dry-run` and `-y` / `--yes` per [conventions.md](conventions.md).
+- Follows `-n` / `--dry-run` and `-y` / `--yes` per [../CONVENTIONS.md](../CONVENTIONS.md).
 - Installs assets to `~/.local/share/yzkr-terminal`, backs up replaced configs, makes Ghostty open `.command` files and take Terminal's Dock slot (while leaving Terminal.app untouched as fallback). Idempotent on re-run; `terminal/uninstall` restores backups.
 
 ## Constraints

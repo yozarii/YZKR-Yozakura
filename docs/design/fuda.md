@@ -2,7 +2,7 @@
 
 Status: **v1 built (in testing); v2 design pending adjustment** · Updated: 2026-12-10
 
-Implementation plan: [fuda-plan.md](fuda-plan.md). Follows [conventions.md](conventions.md).
+Implementation plan: [fuda-plan.md](fuda-plan.md). Follows [../CONVENTIONS.md](../CONVENTIONS.md).
 
 ## Intent and companion boundary
 

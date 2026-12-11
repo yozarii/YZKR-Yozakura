@@ -69,6 +69,11 @@ pub(super) fn scan(ctx: &Ctx) -> Scan {
 
 /// `live_rows` from a scan already made. The records are read now, so what was adopted since the scan counts.
 pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
+    Ok(rows_from_with(ctx, scan)?.0)
+}
+
+/// Like [`rows_from`], also returning browser sources whose profile folders returned `PermissionDenied`.
+pub(super) fn rows_from_with(ctx: &Ctx, scan: &Scan) -> KResult<(Vec<Row>, HashSet<&'static str>)> {
     let m = Manifest::load(&ctx.dirs)?;
     let mut rows = vec![];
     let mut owned: HashSet<String> = HashSet::new();
@@ -128,7 +133,8 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
         }
     }
     rows.extend(loose_tools(ctx, &m));
-    for a in browser::addons(&ctx.dirs.home) {
+    let addon_scan = browser::scan_addons(&ctx.dirs.home);
+    for a in addon_scan.addons {
         let is_managed = m.get(a.source, &a.name).is_some()
             || (!a.id.is_empty()
                 && m.packages
@@ -144,10 +150,32 @@ pub(super) fn rows_from(ctx: &Ctx, scan: &Scan) -> KResult<Vec<Row>> {
             app: false,
         });
     }
+    // Preserve managed browser add-ons for any browser whose profile dir was unreadable (e.g. macOS TCC in launchd).
+    for e in m
+        .packages
+        .iter()
+        .filter(|e| addon_scan.unreadable.contains(e.source.as_str()))
+    {
+        let already = rows.iter().any(|r| {
+            r.source == e.source
+                && (r.name == e.name || (!e.reference.is_empty() && r.reference == e.reference))
+        });
+        if !already {
+            rows.push(Row {
+                source: e.source.clone(),
+                name: e.name.clone(),
+                version: e.version.clone(),
+                reference: e.reference.clone(),
+                managed: true,
+                waiting: false,
+                app: false,
+            });
+        }
+    }
     rows.sort_by(|a, b| {
         (&a.source, a.name.to_lowercase()).cmp(&(&b.source, b.name.to_lowercase()))
     });
-    Ok(rows)
+    Ok((rows, addon_scan.unreadable))
 }
 
 /// `.app` bundle names (without the extension) in `dir`, minus those whose normalised name is in `owned`.
