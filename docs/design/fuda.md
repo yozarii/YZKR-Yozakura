@@ -1,6 +1,6 @@
 # fuda: window deck, layout and macOS chrome
 
-Status: **approved (v1 + v2 scope; no code yet)** · Updated: 2026-12-07
+Status: **v1 built (in testing); v2 design pending adjustment** · Updated: 2026-12-10
 
 Implementation plan: [fuda-plan.md](fuda-plan.md). Follows [../CONVENTIONS.md](../CONVENTIONS.md).
 

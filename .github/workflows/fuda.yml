@@ -1,0 +1,32 @@
+name: fuda
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "fuda/**"
+      - ".github/workflows/fuda.yml"
+  pull_request:
+    paths:
+      - "fuda/**"
+      - ".github/workflows/fuda.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build script syntax
+        run: bash -n fuda/build.sh
+      - name: Core unit checks (hermetic)
+        run: ./fuda/build.sh test
+      - name: Build app bundle and icon
+        run: ./fuda/build.sh build
+      - name: Verify bundle signature and diagnostics
+        run: |
+          test -f fuda/build/fuda.app/Contents/Resources/AppIcon.icns
+          codesign --verify --deep --strict fuda/build/fuda.app
+          fuda/build/fuda.app/Contents/MacOS/fuda --diagnose
