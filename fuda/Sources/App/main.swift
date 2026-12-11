@@ -27,6 +27,7 @@ if let idx = CommandLine.arguments.firstIndex(of: "--render-icns") {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let controller = Controller()
+    private lazy var hotKeys = HotKeyManager(controller: controller)
     private lazy var input = Input(controller: controller)
     private let watcher = AppWatcher()
     private lazy var trackpad = Trackpad(controller: controller)
@@ -44,10 +45,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildMenu()
 
         let nc = NotificationCenter.default
-        nc.addObserver(forName: .fudaPaused, object: nil, queue: .main) { [weak self] _ in self?.syncUI() }
+        nc.addObserver(forName: .fudaPaused, object: nil, queue: .main) { [weak self] _ in
+            self?.hotKeys.sync()
+            self?.syncUI()
+        }
+        nc.addObserver(forName: .fudaRecordingChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.hotKeys.sync()
+        }
         nc.addObserver(forName: .fudaTrustLost, object: nil, queue: .main) { [weak self] _ in self?.checkTrust() }
         nc.addObserver(forName: .fudaSettingsChanged, object: nil, queue: .main) { [weak self] note in
             let layoutChanged = (note.userInfo?["layoutChanged"] as? Bool) ?? true
+            self?.hotKeys.sync()
+            self?.input.syncCmdTabTap()
             self?.controller.settingsChanged(layoutChanged: layoutChanged)
         }
 
@@ -110,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // One global ceiling so a hung app can never stall the work queue for long.
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), axTimeout)
         watcher.start()
+        hotKeys.start()
         input.start()
         trackpad.begin()
         controller.prime()
@@ -118,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func stopServices() {
         Guards.shared.trusted = false
+        hotKeys.stop()
         input.stop()
         trackpad.end()
         watcher.stop()
@@ -152,6 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePause() {
         Guards.shared.paused.toggle()
+        hotKeys.sync()
         syncUI()
     }
 

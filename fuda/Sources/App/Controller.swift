@@ -77,9 +77,8 @@ final class Controller {
                 applyFocus(focused)
 
                 // If nothing on the deck is focused (e.g. desktop), bring the front card up first.
-                if let f = focused?.windowID, deck.contains(f) {
-                    // Ready to step from focused front card.
-                } else if pending == nil, let first = deck.first, let w = wins.first(where: { $0.windowID == first }) {
+                if !isFrontWindowOnDeck(focused: focused, wins: wins), pending == nil,
+                   let first = deck.first, let w = wins.first(where: { $0.windowID == first }) {
                     pending = (first, Date().addingTimeInterval(1))
                     bringForward(w)
                     return
@@ -288,7 +287,7 @@ final class Controller {
             applyFocus(focused)
 
             var target: CGWindowID?
-            if let f = focused?.windowID, deck.contains(f) || pending != nil {
+            if isFrontWindowOnDeck(focused: focused, wins: wins) || pending != nil {
                 let next = step(deck)
                 guard next != deck else { return }
                 deck = next
@@ -301,6 +300,15 @@ final class Controller {
             pending = (t, Date().addingTimeInterval(1))
             bringForward(w)
         }
+    }
+
+    private func isFrontWindowOnDeck(focused: Window?, wins: [Window]) -> Bool {
+        if let f = focused?.windowID, deck.contains(f) { return true }
+        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+           let first = deck.first,
+           let w = wins.first(where: { $0.windowID == first }),
+           w.pid == pid { return true }
+        return false
     }
 
     /// Keeps the deck in step with focus changes made by mouse, Mission Control or other apps.

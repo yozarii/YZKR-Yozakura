@@ -145,13 +145,14 @@ func allLiveWindowIDs() -> Set<CGWindowID> {
 }
 
 /// Standard windows of the current desktop, front to back. Windows of hidden apps are excluded.
-/// Regular apps are always queried; accessory (menu bar) apps are queried only when WindowServer
-/// reports they actually own a normal-layer window (avoids dozens of wasted AX IPC round-trips).
+/// Only queries apps that WindowServer reports own a normal-layer window (plus fuda itself),
+/// avoiding wasted AX IPC round-trips to windowless background apps.
 func currentWindows() -> [Window] {
     let normalPIDs = normalWindowInventory().pids
+    let myPID = getpid()
     let apps = NSWorkspace.shared.runningApplications.filter { app in
         guard !app.isHidden, !app.isTerminated, app.activationPolicy != .prohibited else { return false }
-        return app.activationPolicy == .regular || normalPIDs.contains(app.processIdentifier)
+        return app.processIdentifier == myPID || normalPIDs.contains(app.processIdentifier)
     }
     let all = apps.flatMap { windows(of: $0) }
     let z = zOrder()
@@ -169,8 +170,14 @@ func focusedWindow() -> Window? {
     if app.processIdentifier == getpid() { return selfFocusedWindow() }
     let el = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(el, axTimeout)
-    guard let w: AXUIElement = axValue(el, kAXFocusedWindowAttribute) else { return nil }
-    return standardWindow(w, of: app)
+    if let w: AXUIElement = axValue(el, kAXFocusedWindowAttribute), let std = standardWindow(w, of: app) {
+        return std
+    }
+    // Electron/Chromium apps can focus a non-standard child/popover while keeping their main window in kAXMainWindowAttribute.
+    if let w: AXUIElement = axValue(el, kAXMainWindowAttribute), let std = standardWindow(w, of: app) {
+        return std
+    }
+    return nil
 }
 
 /// Any window of a running app, standard or not (for placement decisions).
@@ -258,14 +265,9 @@ func bringForward(_ w: Window) {
         }
         return
     }
-    // Raise target window via AX and promote its application via kAXFrontmostAttribute so macOS 14+
-    // cooperative activation never drops the switch.
+    // Promote target application first so Stage Manager transitions cleanly, then raise the specific card.
     let appEl = AXUIElementCreateApplication(w.pid)
     AXUIElementSetMessagingTimeout(appEl, axTimeout)
-    AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
-    AXUIElementSetAttributeValue(w.element, kAXMainAttribute as CFString, kCFBooleanTrue)
-    AXUIElementSetAttributeValue(w.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-    AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     if let app = NSRunningApplication(processIdentifier: w.pid) {
         // When leaving fuda's own Preferences window, yield cooperative activation explicitly.
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() {
@@ -275,6 +277,10 @@ func bringForward(_ w: Window) {
         }
         app.activate()
     }
+    AXUIElementSetAttributeValue(appEl, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    AXUIElementPerformAction(w.element, kAXRaiseAction as CFString)
+    AXUIElementSetAttributeValue(w.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+    AXUIElementSetAttributeValue(w.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
 }
 
 // MARK: observers (main run loop, no polling)

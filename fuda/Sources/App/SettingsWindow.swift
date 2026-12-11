@@ -80,7 +80,7 @@ func describe(_ s: Shortcut) -> String {
 }
 
 private let actionTitles: [Action: String] = [
-    .swap: "Swap the last two windows", .flip: "Switch forward (deck)", .reverseFlip: "Switch backward (deck)",
+    .swap: "Switch MRU (⌘Tab / hold ⌘ to cycle)", .flip: "Flip forward (like swipe down)", .reverseFlip: "Flip backward (like swipe up)",
     .leftHalf: "Left half", .rightHalf: "Right half", .reshape: "Back to the app's shape",
     .toggleShape: "Switch wide / compact", .panicReset: "Panic reset (pause fuda)",
 ]
@@ -414,12 +414,12 @@ final class SettingsWindowController: NSWindowController, NSTabViewDelegate {
     private func deck() -> NSView {
         let s = SettingsStore.shared.value
         var views: [NSView] = []
-        views.append(label("Default deck switcher: ⌥Tab / ⇧⌥Tab (quick tap swaps last two; hold ⌥ to cycle). ⌘Tab stays native macOS.", secondary: true, wrap: true))
-        views.append(checkbox("Override ⌘Tab with 2-card swap (also bind Swap in Shortcuts)", s.replaceCmdTab) { v in change { $0.replaceCmdTab = v } })
+        views.append(checkbox("Replace ⌘Tab / ⇧⌘Tab with fuda's MRU deck switcher (hold ⌘ to cycle)", s.replaceCmdTab) { v in change { $0.replaceCmdTab = v } })
         views.append(checkbox("Three-finger swipe down flips the deck", s.swipeEnabled) { v in change { $0.swipeEnabled = v } })
         views.append(checkbox("Three-finger swipe up flips backward (reverse-flip)", s.swipeUpReverse) { v in change { $0.swipeUpReverse = v } })
         views.append(checkbox("Block the left screen edge (keeps the Stage Manager strip away)", s.edgeBlock) { v in change { $0.edgeBlock = v } })
         views.append(numberRow("Edge width", value: s.edgeWidth, min: 1, max: 20, step: 1, labelWidth: 96) { $0.edgeWidth = $1 })
+        views.append(label("⌥Tab / ⇧⌥Tab flips forward and backward like the three-finger swipe.", secondary: true, wrap: true))
         views.append(label("Three-finger swipe needs macOS's own three-finger vertical swipe moved to four fingers (see General).", secondary: true, wrap: true))
         return column(views)
     }

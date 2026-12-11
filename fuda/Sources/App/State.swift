@@ -38,7 +38,13 @@ final class Guards {
     /// False once Accessibility is revoked: every tap passes events straight through.
     var trusted: Bool { get { with { _trusted } } set { with { _trusted = newValue } } }
     /// True while a shortcut is being recorded: global shortcuts are suspended.
-    var recording: Bool { get { with { _recording } } set { with { _recording = newValue } } }
+    var recording: Bool {
+        get { with { _recording } }
+        set {
+            with { _recording = newValue }
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .fudaRecordingChanged, object: nil) }
+        }
+    }
 
     /// Deck actions and edge blocking are skipped when paused, locked or in native fullscreen.
     var canAct: Bool { with { _trusted && !_paused && !_screenLocked && !_screensaverActive && !_fullscreen } }
@@ -141,4 +147,5 @@ extension Notification.Name {
     static let fudaSettingsChanged = Notification.Name("local.yzkr.fuda.settingsChanged")
     static let fudaTrustLost = Notification.Name("local.yzkr.fuda.trustLost")
     static let fudaPaused = Notification.Name("local.yzkr.fuda.paused")
+    static let fudaRecordingChanged = Notification.Name("local.yzkr.fuda.recordingChanged")
 }

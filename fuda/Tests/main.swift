@@ -98,14 +98,10 @@ check("partial file fills rest", load(#"{"marginScale":1.5}"#).gap == 12)
 check("corrupt", load("{nope") == .defaults && exists("settings.json.bad") && !exists("settings.json"))
 check("one bad field falls back alone", { let s = load(#"{"marginScale":"x","gap":20}"#); return s.marginScale == 1.0 && s.gap == 20 }())
 check("scale clamped", load(#"{"marginScale":9}"#).marginScale == 2.0)
-check("cmd tab passes through by default", action(for: Shortcut(keyCode: 48, command: true), in: .defaults) == nil)
+check("cmd tab replaces Apple MRU by default", action(for: Shortcut(keyCode: 48, command: true), in: .defaults) == .swap)
+check("shift cmd tab replaces Apple MRU by default", action(for: Shortcut(keyCode: 48, command: true, shift: true), in: .defaults) == .swap)
 check("opt tab flips by default", action(for: Shortcut(keyCode: 48, option: true), in: .defaults) == .flip)
 check("shift opt tab reverse flips by default", action(for: Shortcut(keyCode: 48, option: true, shift: true), in: .defaults) == .reverseFlip)
-check("opt-in replaceCmdTab handles cmd tab and shift cmd tab", {
-    var s = Settings.defaults; s.replaceCmdTab = true; s.shortcuts[.swap] = .cmdTab
-    return action(for: Shortcut(keyCode: 48, command: true), in: s) == .swap
-        && action(for: Shortcut(keyCode: 48, command: true, shift: true), in: s) == .swap
-}())
 check("panic default", action(for: Shortcut(keyCode: 51, command: true, control: true, option: true), in: .defaults) == .panicReset)
 check("unassigned passes", action(for: Shortcut(keyCode: 0, command: true), in: .defaults) == nil)
 check("no default conflicts", conflicts(in: .defaults).isEmpty)

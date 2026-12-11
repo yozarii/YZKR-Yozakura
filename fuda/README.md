@@ -30,13 +30,13 @@ Swift 6.4 compiler in Swift 5 mode, Xcode Command Line Tools only, no dependenci
 
 | Action | Keys |
 |---|---|
-| Switch forward / backward through the deck | `⌥Tab` / `⇧⌥Tab` (quick tap swaps last two; hold `⌥` to cycle), three-finger swipe down / up |
-| Native macOS app switcher | `⌘Tab` (untouched by default; optional override in Preferences › Deck) |
+| MRU deck switcher (replaces Apple `⌘Tab`) | `⌘Tab` / `⇧⌘Tab` (quick tap swaps last two; hold `⌘` + tap `Tab` / `⇧Tab` to cycle MRU) |
+| Flip forward / backward through the deck | `⌥Tab` / `⇧⌥Tab`, three-finger swipe down / up |
 | Left / right half | `⌃⌥←` / `⌃⌥→` |
 | Back to the app's shape / switch wide-compact | `⌃⌥Return` / `⌃⌥S` |
 | Panic reset (pause fuda) | `⌃⌥⌘⌫` |
 
-All are rebindable in Preferences. Pausing or the panic chord restores native edges and shortcuts immediately.
+All are rebindable in Preferences. Pausing or the panic chord restores native `⌘Tab`, shortcuts, and edges immediately.
 
 ## Files
 
