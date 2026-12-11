@@ -2,7 +2,7 @@
 
 Status: **design (no code yet)** · Updated: 2026-12-07
 
-Tracked in issue #1. Model tiers, privacy rules and circuit breakers live in [ai-os-models.md](ai-os-models.md); shared CLI/IPC/key rules live in [conventions.md](conventions.md). `kaika` and `Kura` inherit the decisions below.
+Tracked in issue #1. Model tiers, privacy rules and circuit breakers live in [ai-os-models.md](ai-os-models.md); shared CLI/IPC/key rules live in [../CONVENTIONS.md](../CONVENTIONS.md). `kaika` and `Kura` inherit the decisions below.
 
 ## What the AI OS is
 
@@ -12,7 +12,7 @@ Judge every piece by one question: does it help get real work done, or is it a d
 
 ## Core pieces
 
-1. **Models, keys and guardrails.** One gateway (OpenRouter), the tier setup, ZDR privacy tiers and local spend circuit breaker in [ai-os-models.md](ai-os-models.md), and the unified key lookup order in [conventions.md](conventions.md) (`env > key_command > macOS Keychain > local .env`). Keys never appear in chat or logs.
+1. **Models, keys and guardrails.** One gateway (OpenRouter), the tier setup, ZDR privacy tiers and local spend circuit breaker in [ai-os-models.md](ai-os-models.md), and the unified key lookup order in [../CONVENTIONS.md](../CONVENTIONS.md) (`env > key_command > macOS Keychain > local .env`). Keys never appear in chat or logs.
 2. **Memory.** One source of truth for what AI should remember: the library ([Kura](kura.md), later its `Kioku` AI-memory room). Git-backed `ai-memory/` holds system state only.
 3. **Files.** Two homes that never mix:
    - **Obsidian vault** (Google Drive synced folder): notes, AI logs, school and work files. No live `.git` directories inside it.
@@ -35,7 +35,7 @@ Decisions settled:
 
 ## Two clean surfaces (split by medium, not by vendor)
 
-Following the SoC, SRP, and DRY principles in [conventions.md](conventions.md), YZKR avoids cramming everything into fragile Obsidian plugins or ad-hoc web front ends. Instead, every workflow lives on one of **two medium-based surfaces**, while all business logic stays in single-purpose CLIs, the local Context Backend, and official SDKs:
+Following the SoC, SRP, and DRY principles in [../CONVENTIONS.md](../CONVENTIONS.md), YZKR avoids cramming everything into fragile Obsidian plugins or ad-hoc web front ends. Instead, every workflow lives on one of **two medium-based surfaces**, while all business logic stays in single-purpose CLIs, the local Context Backend, and official SDKs:
 
 ### 1. Terminal Home Base (keyboard-first, invariant layout)
 

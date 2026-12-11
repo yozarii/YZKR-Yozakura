@@ -16,7 +16,7 @@ Status: **living snapshot** · Updated: 2026-12-11
 | **Open / Deferred** | 1. `terminal/ghostty.conf` keeps `macos-titlebar-style = transparent` until `fuda` v2.1 ships the `YZKR` menu bar item, then switches to `hidden`.<br>2. `kaika restart` stays in `kaika` until `miru` v0 ships (Wave 5).<br>3. SketchyBar is dropped — macOS native menu bar + `fuda`'s `YZKR` `NSPanel` is the chosen path. |
 | **Next Pickup Step** | Start a fresh session on **Wave 4 — `fuda` Task 1** (skeleton, `fuda signing` designated-requirement codesign, `~/Applications/fuda.app` install + `SMAppService`, deck swap/flip/reverse-flip, left-edge block) per [design/fuda-plan.md](design/fuda-plan.md). |
 
-Operating docs: [PLAN.md](PLAN.md) (forward-looking roadmap) · [handoff/README.md](handoff/README.md) (multi-agent mailbox) · [design/README.md](design/README.md) (specs).
+Operating docs: [CONVENTIONS.md](CONVENTIONS.md) (shared contracts) · [PLAN.md](PLAN.md) (forward-looking roadmap) · [handoff/README.md](handoff/README.md) (multi-agent mailbox) · [design/README.md](design/README.md) (specs).
 
 ---
 

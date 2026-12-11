@@ -2,7 +2,7 @@
 
 Status: **approved (v1 scope; no code yet)** · Updated: 2026-12-10
 
-Follows [conventions.md](conventions.md) (SoC · SRP · DRY, invariant layouts, explicit boundaries, public-repo safety). Target runtime: **Zen Browser `1.25.1b`** (developed on Apple-silicon macOS, architected cross-platform for Linux and Windows public release via **Sine**).
+Follows [../CONVENTIONS.md](../CONVENTIONS.md) (SoC · SRP · DRY, invariant layouts, explicit boundaries, public-repo safety). Target runtime: **Zen Browser `1.25.1b`** (developed on Apple-silicon macOS, architected cross-platform for Linux and Windows public release via **Sine**).
 
 ---
 
@@ -61,7 +61,7 @@ Zen Browser gives Firefox a modern vertical-tab foundation, native workspace gra
 | Aspect | Specification |
 |---|---|
 | **Repository directory** | `kasumi/` (top-level YZKR subproject; self-contained `package.json`, zero coupling to Rust/Swift tools) |
-| **Design doc** | `docs/design/kasumi.md` (indexed in `docs/design/README.md` and `docs/design/conventions.md` once approved) |
+| **Design doc** | `docs/design/kasumi.md` (indexed in `docs/design/README.md` and `docs/CONVENTIONS.md` once approved) |
 | **Single Responsibility (SRP)** | Owns Zen Browser visual chrome (`Nebula` theme/motion), `Cmd+T` Spotlight launcher augmentation, and 1-layer Settings Studio + Unified Mods Manager inside Zen. Never manages OS windows (`fuda`), app lifecycle (`miru`), or package installation (`kaika`, which tracks Sine via `kaika/recipes/sine.toml`). |
 | **Pref namespace** | `uc.kasumi.*` (follows Sine's `uc.<mod>.*` convention) |
 | **CSS custom property prefix** | `--kasumi-*` |
@@ -341,7 +341,7 @@ All styles are strictly layered (`tokens.css` → `motion.css` → `primitives.c
 | `npm run typecheck` | `tsc --noEmit` (strict TS across `src/` and `tests/`) |
 | `npm test` | `node --test` executing hermetic unit tests (`color-engine`, `prefs-store`, `css-sync`, `mod-registry`, `emit-manifests`) — never touches `$HOME`, Zen profiles, or network |
 | `npm run build` | Runs `src/build/build.ts`: bundles `index.uc.js` (esbuild), bundles `chrome.css` & `content.css` (esbuild CSS bundler), generates `theme.json` & `preferences.json` from `src/schema/` into `kasumi/dist/` |
-| `npm run sync` | Runs `src/build/dev-sync.ts`: copies `kasumi/dist/` into the local Zen profile's `chrome/sine-mods/kasumi/` and ensures a dev entry in `mods.json` (supports `--profile <path>`, `ZEN_PROFILE` env var, `--dry-run` / `-n` per `conventions.md`, and prints restart/reload hint). Never writes to `$HOME` during `npm test` or `npm run build`. |
+| `npm run sync` | Runs `src/build/dev-sync.ts`: copies `kasumi/dist/` into the local Zen profile's `chrome/sine-mods/kasumi/` and ensures a dev entry in `mods.json` (supports `--profile <path>`, `ZEN_PROFILE` env var, `--dry-run` / `-n` per `CONVENTIONS.md`, and prints restart/reload hint). Never writes to `$HOME` during `npm test` or `npm run build`. |
 | `npm run watch` | Rebuilds `dist/` on source changes and triggers `dev-sync` for fast visual iteration |
 
 **Cross-platform readiness:**

@@ -1,14 +1,13 @@
 # Design docs
 
-Status: **index** · Updated: 2026-12-10
+Status: **index** · Updated: 2026-12-11
 
-All active YZKR design documents live here, grounded in **SoC · SRP · DRY** ([conventions.md](conventions.md)) and split cleanly across **two medium-based surfaces** — the **Terminal Home Base** and the planned **Unified Visual GUI** ([ai-os.md](ai-os.md)). Living project operating docs: [../PLAN.md](../PLAN.md) (self-pruning roadmap) · [../CURRENT.md](../CURRENT.md) (cold-resume snapshot) · [../handoff/README.md](../handoff/README.md) (multi-agent mailbox) · [../TOMAKE.md](../TOMAKE.md) (backlog).
+All active YZKR design documents live here, grounded in **SoC · SRP · DRY** ([../CONVENTIONS.md](../CONVENTIONS.md)) and split cleanly across **two medium-based surfaces** — the **Terminal Home Base** and the planned **Unified Visual GUI** ([ai-os.md](ai-os.md)). Living project operating docs: [../CONVENTIONS.md](../CONVENTIONS.md) (shared contracts) · [../PLAN.md](../PLAN.md) (self-pruning roadmap) · [../CURRENT.md](../CURRENT.md) (cold-resume snapshot) · [../handoff/README.md](../handoff/README.md) (multi-agent mailbox) · [../TOMAKE.md](../TOMAKE.md) (backlog).
 
 ## Active designs
 
 | Doc | Scope | Status | Updated |
 |---|---|---|---|
-| [conventions.md](conventions.md) | SoC/SRP/DRY principles, ownership matrix, atomic JSON IPC, CLI flags & exit codes, paths, IDs, key lookup, Rust packaging | **Active** | 2026-12-07 |
 | [kaika.md](kaika.md) | Universal macOS package manager (apps, extensions, upgraded `adopt`, self-documenting `config`, holds, updates) | **Built (v0.1, actively refined)** | 2026-12-07 |
 | [terminal-home.md](terminal-home.md) | Ghostty Terminal Home Base, `yzkr-lines` keybind interceptor, v3 calm single-column `yzkr-header` (`8 / 15 / 2` rows), `yazi` + Quick Look | **Built (v3)** | 2026-12-07 |
 | [fuda.md](fuda.md) · [fuda-plan.md](fuda-plan.md) | Window deck, margin shapes, `YZKR` left-side menu bar item & Zen-style popover (hidden-icon grid, header controls, YT Music mini-player), Dock/desktop chrome, profiles, scratchpads | **Approved (next to build)** | 2026-12-07 |
@@ -20,7 +19,7 @@ All active YZKR design documents live here, grounded in **SoC · SRP · DRY** ([
 
 ## Ownership & two-surface architecture at a glance
 
-Every tool owns one clear domain (full matrix in [conventions.md](conventions.md)):
+Every tool owns one clear domain (full matrix in [../CONVENTIONS.md](../CONVENTIONS.md)):
 
 - **Terminal Home Base (keyboard-first, invariant layout):**
   - **[`terminal/`](terminal-home.md):** Ghostty synthwave shell (`yzkr-lines`) + v3 calm single-column Home Base Dashboard (`yzkr-header`, `8 / 15 / 2` rows).

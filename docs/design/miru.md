@@ -2,7 +2,7 @@
 
 Status: **design (no code yet)** · Updated: 2026-12-07
 
-Companion CLI to [`fuda`](fuda.md) and [`terminal-home`](terminal-home.md). Follows [conventions.md](conventions.md).
+Companion CLI to [`fuda`](fuda.md) and [`terminal-home`](terminal-home.md). Follows [../CONVENTIONS.md](../CONVENTIONS.md).
 
 ## Intent and domain split
 
@@ -72,7 +72,7 @@ Migrates `kaika restart` and replaces `restart-focused-app.sh`.
 | `miru restart --all` | Quit and reopen every running user GUI app in the background. Skips the terminal `miru` runs inside (and its ancestor app); leaves apps asking to save open. |
 | `miru restart --focused` | Cleanly quit and reopen the currently frontmost GUI app (intended for direct CLI use or binding to a hotkey). |
 
-Supports `-n` / `--dry-run`, `-y`, `--json` per [conventions.md](conventions.md).
+Supports `-n` / `--dry-run`, `-y`, `--json` per [../CONVENTIONS.md](../CONVENTIONS.md).
 
 ### 2. Background jobs and inspection
 
@@ -158,7 +158,7 @@ To keep `yzkr-header` calm and uncluttered (single-column v3 layout), `miru stat
 
 ## `yzkr-header` integration
 
-Whenever a supervised job or tracked AI session changes state (starts, stops, crashes, enters crash-loop, needs input, spawns subagents, or is acknowledged), `miru daemon` atomically writes `~/.local/state/miru/status.json` using the temp-file + `rename(2)` pattern in [conventions.md](conventions.md). Provider adapters populate the additive `"agents"` object so `yzkr-header`'s `agents` row stays provider-agnostic:
+Whenever a supervised job or tracked AI session changes state (starts, stops, crashes, enters crash-loop, needs input, spawns subagents, or is acknowledged), `miru daemon` atomically writes `~/.local/state/miru/status.json` using the temp-file + `rename(2)` pattern in [../CONVENTIONS.md](../CONVENTIONS.md). Provider adapters populate the additive `"agents"` object so `yzkr-header`'s `agents` row stays provider-agnostic:
 
 ```json
 {
@@ -217,7 +217,7 @@ Whenever a supervised job or tracked AI session changes state (starts, stops, cr
 
 - **Never kill the active terminal:** `miru restart --all` walks the process ancestor chain so the shell and terminal app hosting `miru` are never quit.
 - **No root kills:** `miru free` and `miru kill` only signal processes owned by the current UID; system/root listeners are reported with their PID and owner, never `sudo`-killed automatically.
-- **Secret hygiene:** `services.toml` may reference environment variable names or a `key_command` (following [conventions.md](conventions.md)); raw secrets are never stored in `status.json`, logs, or command-line previews.
+- **Secret hygiene:** `services.toml` may reference environment variable names or a `key_command` (following [../CONVENTIONS.md](../CONVENTIONS.md)); raw secrets are never stored in `status.json`, logs, or command-line previews.
 - **Crash-loop protection:** `on-failure` and `always` policies always cap restarts so a broken binary cannot thrash CPU or disk.
 - **Hermetic tests:** unit and integration tests run against temporary state directories and mock child processes, never touching live user GUI apps or `launchd`.
 

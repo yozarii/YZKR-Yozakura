@@ -1,6 +1,6 @@
 # TOMAKE
 
-Backlog of planned YZKR tools and surfaces that do not have a standalone design doc yet. Every item follows the SoC, SRP, and DRY contracts in [design/conventions.md](design/conventions.md) and fits into the two-surface architecture in [design/ai-os.md](design/ai-os.md). Once an item gets its own design doc, it moves to [design/README.md](design/README.md) (as `kura` → [design/kura.md](design/kura.md) and `miru` → [design/miru.md](design/miru.md)).
+Backlog of planned YZKR tools and surfaces that do not have a standalone design doc yet. Every item follows the SoC, SRP, and DRY contracts in [CONVENTIONS.md](CONVENTIONS.md) and fits into the two-surface architecture in [design/ai-os.md](design/ai-os.md). Once an item gets its own design doc, it moves to [design/README.md](design/README.md) (as `kura` → [design/kura.md](design/kura.md) and `miru` → [design/miru.md](design/miru.md)).
 
 ## Terminal Home Base — Planned Surfaces & Companion CLIs
 
@@ -17,7 +17,7 @@ Backlog of planned YZKR tools and surfaces that do not have a standalone design 
 - **Approach:** Pair **`yazi`** (installed via `kaika install yazi`, synthwave-themed, Ghostty native image protocol, shell `cd`-on-exit wrapper) with **macOS Quick Look** for PDFs/images/docs. Build custom only if `yazi` hits a real gap. See [design/terminal-home.md](design/terminal-home.md).
 
 ### Extended NordPass CLI (`np`)
-- **Owns:** Passwords, secrets, and the shared `key_command` secret provider for all YZKR tools per [design/conventions.md](design/conventions.md).
+- **Owns:** Passwords, secrets, and the shared `key_command` secret provider for all YZKR tools per [CONVENTIONS.md](CONVENTIONS.md).
 - **Approach:** Builds on `np`, feeding lock/unlock status (never vault items) into the `system` line of [design/terminal-home.md](design/terminal-home.md).
 
 ### NordVPN CLI
@@ -26,7 +26,7 @@ Backlog of planned YZKR tools and surfaces that do not have a standalone design 
 
 ### YT Music CLI
 - **Owns:** Terminal YouTube Music playback and track controls.
-- **Approach:** Emits atomic status JSON per [design/conventions.md](design/conventions.md) to drive the planned `music` line of [design/terminal-home.md](design/terminal-home.md).
+- **Approach:** Emits atomic status JSON per [CONVENTIONS.md](CONVENTIONS.md) to drive the planned `music` line of [design/terminal-home.md](design/terminal-home.md).
 
 ## Unified Visual GUI — Planned Surface *(not started)*
 

@@ -2,7 +2,7 @@
 
 Status: **approved (v1 + v2 scope; no code yet)** · Updated: 2026-12-07
 
-Implementation plan: [fuda-plan.md](fuda-plan.md). Follows [conventions.md](conventions.md).
+Implementation plan: [fuda-plan.md](fuda-plan.md). Follows [../CONVENTIONS.md](../CONVENTIONS.md).
 
 ## Intent and companion boundary
 

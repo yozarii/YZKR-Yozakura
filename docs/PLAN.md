@@ -4,7 +4,7 @@ Status: **active roadmap** · Updated: 2026-12-07
 
 > **Living Plan Rule:** Mark steps `[x]` while a wave is active. When a wave completes, **remove the finished steps/wave** (recording the milestone in [CURRENT.md](CURRENT.md)) so this file stays strictly forward-looking with zero stale clutter.
 
-Operating docs: [CURRENT.md](CURRENT.md) (cold-resume snapshot) · [handoff/README.md](handoff/README.md) (multi-agent mailbox) · [design/README.md](design/README.md) (architecture specs) · [TOMAKE.md](TOMAKE.md) (backlog).
+Operating docs: [CONVENTIONS.md](CONVENTIONS.md) (shared contracts) · [CURRENT.md](CURRENT.md) (cold-resume snapshot) · [handoff/README.md](handoff/README.md) (multi-agent mailbox) · [design/README.md](design/README.md) (architecture specs) · [TOMAKE.md](TOMAKE.md) (backlog).
 
 ---
 

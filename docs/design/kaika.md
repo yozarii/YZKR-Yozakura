@@ -2,7 +2,7 @@
 
 Status: **shipped (macOS v0.1)** · Updated: 2026-12-11
 
-Living design document for `kaika` (`kaika/`). Follows [conventions.md](conventions.md). Historical v0 drafts live in [archive/](archive/) ([spec](archive/kaika-v0-spec.md), [plan](archive/kaika-v0-plan.md), [review](archive/kaika-v0-review.md)).
+Living design document for `kaika` (`kaika/`). Follows [../CONVENTIONS.md](../CONVENTIONS.md). Historical v0 drafts live in [archive/](archive/) ([spec](archive/kaika-v0-spec.md), [plan](archive/kaika-v0-plan.md), [review](archive/kaika-v0-review.md)).
 
 ## Goal and domain boundary
 
@@ -56,7 +56,7 @@ Goal: zero browser policy (`Managed by your organization`) by default, and the m
 
 ## AI path and privacy disclosure
 
-**Retired local-model stack:** the original v0 local fallback (`H2O-Lightning-4B` / `llama-server` / `model.rs`) has been retired. `kaika` now has **one AI path: a free Gemini API key**, resolved via the shared lookup order in [conventions.md](conventions.md) (`GEMINI_API_KEY` > `key_command` > macOS Keychain > `~/.kaika/.env`).
+**Retired local-model stack:** the original v0 local fallback (`H2O-Lightning-4B` / `llama-server` / `model.rs`) has been retired. `kaika` now has **one AI path: a free Gemini API key**, resolved via the shared lookup order in [../CONVENTIONS.md](../CONVENTIONS.md) (`GEMINI_API_KEY` > `key_command` > macOS Keychain > `~/.kaika/.env`).
 
 Order of use: **deterministic resolution first → Gemini key → ask the user.**
 
@@ -81,7 +81,7 @@ input (app | query | extension | page URL)
 - **T1 user-scope, reversible** (`brew` formula, `npm`/`uv` tool, verified IDE extension, external-extension JSON): plan shown, no prompt when explicitly named.
 - **T2 apps** (cask, vendor download): verified signature, Apple notarization, Team ID, and published checksum; failure aborts with exit `3` (`-f` overrides).
 - **T3 beyond the named thing** (`sudo`, first-run bootstrap, browser policy, login items / launch agents, rc-file edits, MCP servers, unmapped README steps): explicit confirmation required; non-TTY exits `4`.
-- **Flags & exit codes:** `-n`, `-y`, `-f`, `-q`, `-v`, `--json`, `--fresh`, and exit codes `0, 1, 2, 3, 4, 69` per [conventions.md](conventions.md).
+- **Flags & exit codes:** `-n`, `-y`, `-f`, `-q`, `-v`, `--json`, `--fresh`, and exit codes `0, 1, 2, 3, 4, 69` per [../CONVENTIONS.md](../CONVENTIONS.md).
 
 ## Roadmap (v0.2+)
 

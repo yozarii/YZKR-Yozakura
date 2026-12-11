@@ -2,7 +2,7 @@
 
 Status: **design (no code yet)** · Updated: 2026-12-07
 
-Tracked in issue #5. This copy is the canonical design (copied into the repo 2026-11-29 from the original Nov 22 draft and updated here). Follows [conventions.md](conventions.md); model privacy tiers and fallbacks live in [ai-os-models.md](ai-os-models.md); AI OS integration lives in [ai-os.md](ai-os.md).
+Tracked in issue #5. This copy is the canonical design (copied into the repo 2026-11-29 from the original Nov 22 draft and updated here). Follows [../CONVENTIONS.md](../CONVENTIONS.md); model privacy tiers and fallbacks live in [ai-os-models.md](ai-os-models.md); AI OS integration lives in [ai-os.md](ai-os.md).
 
 ## Intent and why
 
@@ -156,7 +156,7 @@ entry-YYYY-MM-DD-topic/
 
 ## Command-line interface
 
-One command, `kura`, in two modes sharing the exact same parser (`hitsu`, `kagami` and `kioku` are subcommands, not separate binaries). Follows flags and exit codes in [conventions.md](conventions.md):
+One command, `kura`, in two modes sharing the exact same parser (`hitsu`, `kagami` and `kioku` are subcommands, not separate binaries). Follows flags and exit codes in [../CONVENTIONS.md](../CONVENTIONS.md):
 
 ```text
 $ kura                         # opens the interactive shell
