@@ -17,6 +17,56 @@ check("empty", flipped([String]()) == [] && reverseFlipped([String]()) == [] && 
 check("closed window drops, new goes back", merged(["B","X","A"], current: ["A","B","C"]) == ["B","A","C"])
 check("front", broughtToFront(["A","B","C"], "C") == ["C","A","B"])
 check("front of unknown", broughtToFront(["A","B"], "Z") == ["A","B"])
+
+// MARK: deck MRU cycle (hold-modifier walk + commit on release)
+check("cycle quick tap swaps top two", {
+    var c = DeckCycle<String>()
+    let deck = ["A","B","C","D"]
+    let pick = c.step(forward: true, deck: deck)
+    let after = c.commit(into: deck)
+    return pick == "B" && after == ["B","A","C","D"] && !c.isActive
+}())
+check("cycle two quick taps bounce back", {
+    var c = DeckCycle<String>()
+    var deck = ["A","B","C","D"]
+    _ = c.step(forward: true, deck: deck); deck = c.commit(into: deck)
+    let pick2 = c.step(forward: true, deck: deck); deck = c.commit(into: deck)
+    return pick2 == "A" && deck == ["A","B","C","D"]
+}())
+check("cycle hold walks MRU and commits landed card to front", {
+    var c = DeckCycle<String>()
+    let deck = ["A","B","C","D"]
+    let p1 = c.step(forward: true, deck: deck)
+    let p2 = c.step(forward: true, deck: deck)
+    let after = c.commit(into: deck)
+    return p1 == "B" && p2 == "C" && after == ["C","A","B","D"]
+}())
+check("cycle wraps forward and backward", {
+    var c = DeckCycle<String>()
+    let deck = ["A","B","C"]
+    let p1 = c.step(forward: true, deck: deck)   // B
+    let p2 = c.step(forward: true, deck: deck)   // C
+    let p3 = c.step(forward: true, deck: deck)   // A
+    let p4 = c.step(forward: false, deck: deck)  // C
+    return p1 == "B" && p2 == "C" && p3 == "A" && p4 == "C"
+}())
+check("cycle starting backward picks last card", {
+    var c = DeckCycle<String>()
+    let deck = ["A","B","C","D"]
+    let p1 = c.step(forward: false, deck: deck)
+    let after = c.commit(into: deck)
+    return p1 == "D" && after == ["D","A","B","C"]
+}())
+check("cycle skips window closed mid-hold", {
+    var c = DeckCycle<String>()
+    let p1 = c.step(forward: true, deck: ["A","B","C","D"])  // B
+    let p2 = c.step(forward: true, deck: ["A","B","D"])      // C closed -> D
+    return p1 == "B" && p2 == "D"
+}())
+check("cycle single or empty card is nil", {
+    var c = DeckCycle<String>()
+    return c.step(forward: true, deck: ["A"]) == nil && c.step(forward: true, deck: []) == nil && !c.isActive
+}())
 let d = CGRect(x: 0, y: 0, width: 1710, height: 1112)
 check("edge", clampLeftEdge(CGPoint(x: 0, y: 400), displays: [d], width: 4) == CGPoint(x: 4, y: 400))
 check("inside", clampLeftEdge(CGPoint(x: 4, y: 400), displays: [d], width: 4) == nil)
@@ -48,33 +98,38 @@ check("partial file fills rest", load(#"{"marginScale":1.5}"#).gap == 12)
 check("corrupt", load("{nope") == .defaults && exists("settings.json.bad") && !exists("settings.json"))
 check("one bad field falls back alone", { let s = load(#"{"marginScale":"x","gap":20}"#); return s.marginScale == 1.0 && s.gap == 20 }())
 check("scale clamped", load(#"{"marginScale":9}"#).marginScale == 2.0)
-check("shift cmd tab", action(for: Shortcut(keyCode: 48, command: true, shift: true), in: .defaults) == .swap)
-check("cmd tab", action(for: Shortcut(keyCode: 48, command: true), in: .defaults) == .swap)
-check("reverse flip default", action(for: Shortcut(keyCode: 126, command: true, control: true), in: .defaults) == .reverseFlip)
+check("cmd tab passes through by default", action(for: Shortcut(keyCode: 48, command: true), in: .defaults) == nil)
+check("opt tab flips by default", action(for: Shortcut(keyCode: 48, option: true), in: .defaults) == .flip)
+check("shift opt tab reverse flips by default", action(for: Shortcut(keyCode: 48, option: true, shift: true), in: .defaults) == .reverseFlip)
+check("opt-in replaceCmdTab handles cmd tab and shift cmd tab", {
+    var s = Settings.defaults; s.replaceCmdTab = true; s.shortcuts[.swap] = .cmdTab
+    return action(for: Shortcut(keyCode: 48, command: true), in: s) == .swap
+        && action(for: Shortcut(keyCode: 48, command: true, shift: true), in: s) == .swap
+}())
 check("panic default", action(for: Shortcut(keyCode: 51, command: true, control: true, option: true), in: .defaults) == .panicReset)
 check("unassigned passes", action(for: Shortcut(keyCode: 0, command: true), in: .defaults) == nil)
 check("no default conflicts", conflicts(in: .defaults).isEmpty)
-check("conflict found", { var s = Settings.defaults; s.shortcuts[.flip] = s.shortcuts[.swap]; return conflicts(in: s) == [[.flip, .swap]] }())
+check("conflict found", { var s = Settings.defaults; s.shortcuts[.reverseFlip] = s.shortcuts[.flip]; return conflicts(in: s) == [[.flip, .reverseFlip]] }())
 check("compact defaults", Settings.defaults.rules["com.mitchellh.ghostty"] == .compact)
 check("atomic save roundtrip", roundtrip(Settings.defaults) == .defaults)
 check("no temp left behind", (try? FileManager.default.contentsOfDirectory(atPath: tdir.path).allSatisfy { !$0.contains(".tmp.") }) == true)
 check("cleared shortcut survives roundtrip", { var s = Settings.defaults; s.shortcuts[.reshape] = nil; return roundtrip(s).shortcuts[.reshape] == nil }())
 check("custom value roundtrip", { var s = Settings.defaults; s.marginScale = 0.5; s.rules["x"] = .wide; return roundtrip(s) == s }())
-check("replaceCmdTab false disables cmd tab", {
-    var s = Settings.defaults; s.replaceCmdTab = false
+check("replaceCmdTab false disables cmd tab even if bound", {
+    var s = Settings.defaults; s.replaceCmdTab = false; s.shortcuts[.swap] = .cmdTab
     return action(for: Shortcut(keyCode: 48, command: true), in: s) == nil
         && action(for: Shortcut(keyCode: 48, command: true, shift: true), in: s) == nil
 }())
 check("replaceCmdTab false still allows custom swap shortcut", {
     var s = Settings.defaults; s.replaceCmdTab = false
-    let custom = Shortcut(keyCode: 48, option: true)
+    let custom = Shortcut(keyCode: 48, control: true)
     s.shortcuts[.swap] = custom
     return action(for: custom, in: s) == .swap
 }())
 check("conflict resolution deterministic", {
     var s = Settings.defaults
-    s.shortcuts[.flip] = s.shortcuts[.swap]
-    return action(for: s.shortcuts[.swap]!, in: s) == .swap
+    s.shortcuts[.reverseFlip] = s.shortcuts[.flip]
+    return action(for: s.shortcuts[.flip]!, in: s) == .flip
 }())
 check("invalid single rule entry preserved rest", {
     let s = load(#"{"rules":{"com.example.good":"compact","com.example.bad":"bogus"}}"#)

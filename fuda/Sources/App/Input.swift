@@ -18,6 +18,9 @@ final class Input {
         var keyTap: CFMachPort?
         var mouseTap: CFMachPort?
         var stopped = false
+        // Accessed exclusively on this session's input thread.
+        var swallowedKeys = Set<Int>()
+        var cycleMods: CGEventFlags?
 
         init(owner: Input) { self.owner = owner }
 
@@ -34,6 +37,8 @@ final class Input {
                 }
                 keyTap = nil
                 mouseTap = nil
+                swallowedKeys.removeAll()
+                cycleMods = nil
                 CFRunLoopStop(rl)
             }
             CFRunLoopWakeUp(rl)
@@ -82,7 +87,9 @@ final class Input {
 
     private func install(into s: TapSession) -> Bool {
         let ref = Unmanaged.passUnretained(s).toOpaque()
-        let keyMask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
+        let keyMask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
+            | (1 << CGEventType.keyUp.rawValue)
+            | (1 << CGEventType.flagsChanged.rawValue)
         s.keyTap = CGEvent.tapCreate(
             tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
             eventsOfInterest: keyMask,
@@ -130,6 +137,7 @@ final class Input {
 
     private func mouse(_ type: CGEventType, _ event: CGEvent, in s: TapSession) -> Unmanaged<CGEvent>? {
         if reenable(type, in: s) { return Unmanaged.passUnretained(event) }
+        if type == .leftMouseDragged { Guards.shared.noteDrag() }
         let snap = Guards.shared.mouseSnapshot
         guard snap.active,
               let p = clampLeftEdge(event.location, displays: snap.displayFrames, width: snap.edgeWidth) else {
@@ -154,23 +162,59 @@ final class Input {
 
     private func key(_ type: CGEventType, _ event: CGEvent, in s: TapSession) -> Unmanaged<CGEvent>? {
         if reenable(type, in: s) { return Unmanaged.passUnretained(event) }
+
+        // Commit an active hold-modifier deck cycle as soon as its trigger modifier is released.
+        if type == .flagsChanged {
+            if let held = s.cycleMods, !event.flags.contains(held) {
+                s.cycleMods = nil
+                controller.cycleCommit()
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
+        // Always swallow the matching keyUp of a previously swallowed keyDown, even if modifiers were released first.
+        if type == .keyUp, s.swallowedKeys.remove(keyCode) != nil {
+            return nil
+        }
+
         let g = Guards.shared
         // Password fields, Keychain and sudo prompts: never intercept.
-        guard g.tapsActive, !IsSecureEventInputEnabled() else { return Unmanaged.passUnretained(event) }
+        guard g.tapsActive, !IsSecureEventInputEnabled() else {
+            if s.cycleMods != nil { s.cycleMods = nil; controller.cycleCancel() }
+            return Unmanaged.passUnretained(event)
+        }
         let settings = SettingsStore.shared.value
         guard let act = action(for: shortcut(event), in: settings) else { return Unmanaged.passUnretained(event) }
 
         // The panic chord always works, even in fullscreen.
         if act == .panicReset {
             if type == .keyDown {
+                s.swallowedKeys.insert(keyCode)
+                s.cycleMods = nil
+                controller.cycleCancel()
                 g.paused = true
                 DispatchQueue.main.async { NotificationCenter.default.post(name: .fudaPaused, object: nil) }
             }
             return nil
         }
         guard g.canAct else { return Unmanaged.passUnretained(event) }
-        if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-            controller.perform(act)
+        if type == .keyDown {
+            s.swallowedKeys.insert(keyCode)
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                if act == .flip || act == .reverseFlip {
+                    let held = event.flags.intersection([.maskCommand, .maskControl, .maskAlternate])
+                    if !held.isEmpty {
+                        s.cycleMods = held
+                        controller.cycleStep(forward: act == .flip)
+                    } else {
+                        controller.perform(act)
+                    }
+                } else {
+                    if s.cycleMods != nil { s.cycleMods = nil; controller.cycleCommit() }
+                    controller.perform(act)
+                }
+            }
         }
         return nil  // swallow key down, repeats and key up
     }

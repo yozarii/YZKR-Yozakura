@@ -80,7 +80,7 @@ func describe(_ s: Shortcut) -> String {
 }
 
 private let actionTitles: [Action: String] = [
-    .swap: "Swap the last two windows", .flip: "Flip forward", .reverseFlip: "Flip backward",
+    .swap: "Swap the last two windows", .flip: "Switch forward (deck)", .reverseFlip: "Switch backward (deck)",
     .leftHalf: "Left half", .rightHalf: "Right half", .reshape: "Back to the app's shape",
     .toggleShape: "Switch wide / compact", .panicReset: "Panic reset (pause fuda)",
 ]
@@ -414,7 +414,8 @@ final class SettingsWindowController: NSWindowController, NSTabViewDelegate {
     private func deck() -> NSView {
         let s = SettingsStore.shared.value
         var views: [NSView] = []
-        views.append(checkbox("⌘Tab swaps the last two windows (with or without ⇧)", s.replaceCmdTab) { v in change { $0.replaceCmdTab = v } })
+        views.append(label("Default deck switcher: ⌥Tab / ⇧⌥Tab (quick tap swaps last two; hold ⌥ to cycle). ⌘Tab stays native macOS.", secondary: true, wrap: true))
+        views.append(checkbox("Override ⌘Tab with 2-card swap (also bind Swap in Shortcuts)", s.replaceCmdTab) { v in change { $0.replaceCmdTab = v } })
         views.append(checkbox("Three-finger swipe down flips the deck", s.swipeEnabled) { v in change { $0.swipeEnabled = v } })
         views.append(checkbox("Three-finger swipe up flips backward (reverse-flip)", s.swipeUpReverse) { v in change { $0.swipeUpReverse = v } })
         views.append(checkbox("Block the left screen edge (keeps the Stage Manager strip away)", s.edgeBlock) { v in change { $0.edgeBlock = v } })

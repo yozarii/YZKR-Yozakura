@@ -20,6 +20,7 @@ final class Guards {
     private var _trusted = false
     private var _edgeBlock = true
     private var _edgeWidth: CGFloat = 4
+    private var _lastDrag: CFAbsoluteTime = 0
     private var _displays: [DisplayGeometry] = []
     private var _displayFrames: [CGRect] = []
 
@@ -57,6 +58,16 @@ final class Guards {
             _edgeBlock = block
             _edgeWidth = CGFloat(width)
         }
+    }
+
+    func noteDrag() {
+        let now = CFAbsoluteTimeGetCurrent()
+        with { _lastDrag = now }
+    }
+
+    func recentlyDragged(within seconds: CFAbsoluteTime) -> Bool {
+        let now = CFAbsoluteTimeGetCurrent()
+        return with { now - _lastDrag < seconds }
     }
 
     /// Cached visible frame in top-left coordinates; safe to call from any thread without hopping to main.

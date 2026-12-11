@@ -73,11 +73,19 @@ case "$cmd" in
     open "$dest"
     ;;
   signing)
-    # One-time: self-signed code-signing certificate in the login keychain.
-    if security find-identity -p codesigning 2>/dev/null | grep -q "\"$CERT\""; then
-      echo "\"$CERT\" already exists"; exit 0
+    # One-time: self-signed code-signing certificate in the login keychain, trusted for Code Signing.
+    keychain="$HOME/Library/Keychains/login.keychain-db"
+    if security find-identity -p codesigning -v 2>/dev/null | grep -q "\"$CERT\""; then
+      echo "\"$CERT\" already exists and is trusted for Code Signing"; exit 0
     fi
     tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+    if security find-identity -p codesigning 2>/dev/null | grep -q "\"$CERT\""; then
+      echo "\"$CERT\" exists in Keychain; setting Code Signing trust (macOS will ask for approval once)..."
+      security find-certificate -c "$CERT" -p "$keychain" > "$tmp/cert.pem"
+      security add-trusted-cert -r trustRoot -p codeSign -k "$keychain" "$tmp/cert.pem"
+      echo "trusted \"$CERT\" for Code Signing."
+      exit 0
+    fi
     cat > "$tmp/cert.conf" <<CONF
 [req]
 distinguished_name=dn
@@ -94,8 +102,9 @@ CONF
     pass="$(openssl rand -hex 12)"
     openssl pkcs12 -export -inkey "$tmp/key.pem" -in "$tmp/cert.pem" -out "$tmp/id.p12" -passout "pass:$pass" -legacy 2>/dev/null \
       || openssl pkcs12 -export -inkey "$tmp/key.pem" -in "$tmp/cert.pem" -out "$tmp/id.p12" -passout "pass:$pass"
-    security import "$tmp/id.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P "$pass" -T /usr/bin/codesign
-    echo "created \"$CERT\". If codesign reports it untrusted, open Keychain Access and set it to Always Trust for Code Signing."
+    security import "$tmp/id.p12" -k "$keychain" -P "$pass" -T /usr/bin/codesign
+    security add-trusted-cert -r trustRoot -p codeSign -k "$keychain" "$tmp/cert.pem"
+    echo "created and trusted \"$CERT\" for Code Signing."
     ;;
   *) echo "usage: build.sh [test|build|install|signing]" >&2; exit 2 ;;
 esac

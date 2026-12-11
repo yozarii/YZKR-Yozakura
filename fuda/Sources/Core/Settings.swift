@@ -22,7 +22,7 @@ struct Settings: Equatable {
         "com.apple.systempreferences": .compact, "com.apple.finder": .compact,
     ]
     var shortcuts: [Action: Shortcut] = Settings.defaultShortcuts
-    var replaceCmdTab = true
+    var replaceCmdTab = false
     var swipeEnabled = true
     var swipeUpReverse = true
     var edgeBlock = true
@@ -33,9 +33,8 @@ struct Settings: Equatable {
     static let defaultShortcuts: [Action: Shortcut] = {
         let co = { (k: Int) in Shortcut(keyCode: k, control: true, option: true) }
         return [
-            .swap: .cmdTab,
-            .flip: Shortcut(keyCode: 125, command: true, control: true),
-            .reverseFlip: Shortcut(keyCode: 126, command: true, control: true),
+            .flip: Shortcut(keyCode: 48, option: true),
+            .reverseFlip: Shortcut(keyCode: 48, option: true, shift: true),
             .leftHalf: co(123), .rightHalf: co(124), .reshape: co(36), .toggleShape: co(1),
             .panicReset: Shortcut(keyCode: 51, command: true, control: true, option: true),
         ]

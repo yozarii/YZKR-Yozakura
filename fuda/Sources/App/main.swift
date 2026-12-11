@@ -58,6 +58,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if note == kAXWindowCreatedNotification { self?.controller.windowCreated(element, pid: pid) }
             else { self?.controller.focusChanged() }
         }
+        watcher.onFocusChange = { [weak self] in self?.controller.focusChanged() }
+        watcher.onAppLaunch = { [weak self] app in self?.controller.appLaunched(app) }
 
         if !AXIsProcessTrusted() {
             // One system prompt; after that fuda waits quietly for the grant.
