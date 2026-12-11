@@ -11,6 +11,8 @@ struct WindowTraits {
 func placement(for t: WindowTraits, newlyCreated: Bool, rules: [String: Rule]) -> Rule {
     guard newlyCreated, t.standard, t.resizable else { return .leave }
     if let r = rules[t.bundleID] { return r }
-    if t.title == "Settings" || t.title == "Preferences" || !t.hasFullScreenButton { return .leave }
+    let isSettingsTitle = t.title == "Settings" || t.title == "Preferences"
+        || t.title.hasSuffix(" Settings") || t.title.hasSuffix(" Preferences")
+    if isSettingsTitle || !t.hasFullScreenButton { return .leave }
     return .wide
 }

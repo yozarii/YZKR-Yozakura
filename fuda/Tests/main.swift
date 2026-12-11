@@ -123,12 +123,18 @@ let zen = WindowTraits(bundleID: "app.zen-browser.zen", standard: true, resizabl
 let dialog = WindowTraits(bundleID: "app.zen-browser.zen", standard: false, resizable: false, hasFullScreenButton: false, title: "Open")
 let systemSettings = WindowTraits(bundleID: "com.apple.systempreferences", standard: true, resizable: true, hasFullScreenButton: false, title: "General")
 var zenSettings = zen; zenSettings.title = "Settings"
+let fudaPrefs = WindowTraits(bundleID: "local.yzkr.fuda", standard: true, resizable: true, hasFullScreenButton: true, title: "fuda Preferences")
+var appNamedSettings = zen; appNamedSettings.title = "Zen Settings"
+var settingsDoc = zen; settingsDoc.title = "Settings guide"
 check("old window left", placement(for: zen, newlyCreated: false, rules: [:]) == .leave)
 check("new zen", placement(for: zen, newlyCreated: true, rules: [:]) == .wide)
 check("dialog", placement(for: dialog, newlyCreated: true, rules: [:]) == .leave)
 check("fixed size left", placement(for: WindowTraits(bundleID: "x", standard: true, resizable: false, hasFullScreenButton: true, title: "x"), newlyCreated: true, rules: [:]) == .leave)
 check("system settings rule beats heuristic", placement(for: systemSettings, newlyCreated: true, rules: Settings.defaults.rules) == .compact)
 check("app settings window", placement(for: zenSettings, newlyCreated: true, rules: [:]) == .leave)
+check("prefixed preferences window", placement(for: fudaPrefs, newlyCreated: true, rules: [:]) == .leave)
+check("prefixed settings window", placement(for: appNamedSettings, newlyCreated: true, rules: [:]) == .leave)
+check("document mentioning settings stays wide", placement(for: settingsDoc, newlyCreated: true, rules: [:]) == .wide)
 check("leave rule", placement(for: zen, newlyCreated: true, rules: ["app.zen-browser.zen": .leave]) == .leave)
 check("no fullscreen button left", placement(for: systemSettings, newlyCreated: true, rules: [:]) == .leave)
 

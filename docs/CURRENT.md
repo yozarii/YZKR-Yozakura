@@ -8,11 +8,11 @@ Status: **living snapshot** · Updated: 2026-12-11
 
 | Field | State |
 |---|---|
-| **Current Wave** | **Wave 4: `fuda` v1** — v1 complete & polished (84 Core checks, custom icon, CI workflow; PR open on `feature/fuda-build` for live testing) |
+| **Current Wave** | **Wave 4: `fuda` v1** — v1 complete & polished (91 Core checks, custom icon, CI workflow; PR open on `feature/fuda-build` for live testing) |
 | **Branch** | `feature/fuda-build` (PR open, unmerged during testing) |
 | **Built: `kaika`** | **v0.1 shipped** (Rust, 436 tests passing) — cross-manager coordination, `desktopSoftware` App Store checks + ICU `@rg=` storefronts, TCC-safe browser tracking, sub-app reclassification, Gemini Google Search–grounded discovery ([design/kaika.md](design/kaika.md)) |
 | **Built: `terminal/`** | **v3** (Rust + Ghostty, 45 tests passing) — calm single-column `8 / 15 / 2`-row `yzkr-header`, `kqueue` + `DEC ?2026`, `HH:MM` clock (no seconds), single-line `net`, generic `agents`, `yzkr-lines` zero-leak `⌥⌘1/2/3/H` keybind interceptor + `header` shell helper ([design/terminal-home.md](design/terminal-home.md)) |
-| **Built: `fuda/`** | **v1 (in testing)** — Swift/AppKit menu bar app, 84 Core unit checks via `./fuda/build.sh test`, deck, margins & shapes, window actions, Preferences window, 3-finger swipe, vector stacked-cards menu bar & `.icns` app icon ([README](../fuda/README.md) · [design/fuda.md](design/fuda.md)) |
+| **Built: `fuda/`** | **v1 (in testing)** — Swift/AppKit menu bar app, 91 Core unit checks via `./fuda/build.sh test`, deck, margins & shapes, window actions, Preferences window, 3-finger swipe, vector stacked-cards menu bar & `.icns` app icon ([README](../fuda/README.md) · [design/fuda.md](design/fuda.md)) |
 | **Designed (Next)** | `fuda` v2 (design adjustment pending), `miru` ([design/miru.md](design/miru.md)), `kura` ([design/kura.md](design/kura.md)), `AI OS` ([design/ai-os.md](design/ai-os.md)) |
 | **Open / Deferred** | 1. `terminal/ghostty.conf` keeps `macos-titlebar-style = transparent` until `fuda` v2 design is finalized and shipped.<br>2. `kaika restart` stays in `kaika` until `miru` v0 ships (Wave 5).<br>3. SketchyBar is dropped. |
 | **Next Pickup Step** | Complete live hand testing on the `fuda` v1 PR before merging, then refine `fuda` v2 design in [design/fuda.md](design/fuda.md) before starting Phase 2. |
