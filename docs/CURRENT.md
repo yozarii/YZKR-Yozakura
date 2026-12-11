@@ -8,14 +8,14 @@ Status: **living snapshot** · Updated: 2026-12-11
 
 | Field | State |
 |---|---|
-| **Current Wave** | **Wave 4: `fuda` v1** — v1 complete & polished (99 Core checks, custom icon, CI workflow; PR open on `feature/fuda-build` for live testing) |
-| **Branch** | `feature/fuda-build` (PR open, unmerged during testing) |
+| **Current Wave** | **Wave 4: `fuda` v1 shipped** → next: redesign **`fuda` v2** |
+| **Branch** | `main` |
 | **Built: `kaika`** | **v0.1 shipped** (Rust, 436 tests passing) — cross-manager coordination, `desktopSoftware` App Store checks + ICU `@rg=` storefronts, TCC-safe browser tracking, sub-app reclassification, Gemini Google Search–grounded discovery ([design/kaika.md](design/kaika.md)) |
 | **Built: `terminal/`** | **v3** (Rust + Ghostty, 45 tests passing) — calm single-column `8 / 15 / 2`-row `yzkr-header`, `kqueue` + `DEC ?2026`, `HH:MM` clock (no seconds), single-line `net`, generic `agents`, `yzkr-lines` zero-leak `⌥⌘1/2/3/H` keybind interceptor + `header` shell helper ([design/terminal-home.md](design/terminal-home.md)) |
-| **Built: `fuda/`** | **v1 (in testing)** — Swift/AppKit menu bar app, 99 Core unit checks via `./fuda/build.sh test`, deck (`⌘Tab` / `⇧⌘Tab` MRU switcher + `⌥Tab` / `⇧⌥Tab` & 3-finger swipe flip), margins & shapes, window actions, Preferences window, vector stacked-cards menu bar & `.icns` app icon ([README](../fuda/README.md) · [design/fuda.md](design/fuda.md)) |
-| **Designed (Next)** | `fuda` v2 (design adjustment pending), `miru` ([design/miru.md](design/miru.md)), `kura` ([design/kura.md](design/kura.md)), `AI OS` ([design/ai-os.md](design/ai-os.md)) |
+| **Built: `fuda/`** | **v1 shipped** — Swift/AppKit menu bar app, 92 Core unit checks via `./fuda/build.sh test`, WindowServer `⌘Tab`/`⇧⌘Tab` MRU suppression + Carbon `RegisterEventHotKey` (`⌘Tab` 2-card swap, `⌥Tab`/`⇧⌥Tab` & 3-finger swipe deck flip), margins & shapes, window actions, Preferences window, vector stacked-cards menu bar & `.icns` app icon, persistent `fuda signing` codesign, macOS CI ([README](../fuda/README.md) · [design/fuda.md](design/fuda.md)) |
+| **Designed (Next)** | `fuda` v2 (redesign pending: left-click extensions tray + persistent icon row + adaptive YT/Music player, expanded layout modes, Zen-style universal left-edge sidebar), `kasumi` ([design/kasumi.md](design/kasumi.md)), `miru` ([design/miru.md](design/miru.md)), `kura` ([design/kura.md](design/kura.md)), `AI OS` ([design/ai-os.md](design/ai-os.md)) |
 | **Open / Deferred** | 1. `terminal/ghostty.conf` keeps `macos-titlebar-style = transparent` until `fuda` v2 design is finalized and shipped.<br>2. `kaika restart` stays in `kaika` until `miru` v0 ships (Wave 5).<br>3. SketchyBar is dropped. |
-| **Next Pickup Step** | Complete live hand testing on the `fuda` v1 PR before merging, then refine `fuda` v2 design in [design/fuda.md](design/fuda.md) before starting Phase 2. |
+| **Next Pickup Step** | Redesign `fuda` v2 in [design/fuda.md](design/fuda.md) and [design/fuda-plan.md](design/fuda-plan.md) around the expanded Mac visual-surface vision before starting Phase 2. |
 
 Operating docs: [CONVENTIONS.md](CONVENTIONS.md) (shared contracts) · [PLAN.md](PLAN.md) (forward-looking roadmap) · [handoff/README.md](handoff/README.md) (multi-agent mailbox) · [design/README.md](design/README.md) (specs).
 
@@ -25,6 +25,10 @@ Operating docs: [CONVENTIONS.md](CONVENTIONS.md) (shared contracts) · [PLAN.md]
 
 *(Rolling cap: keep the last ~15–20 major milestones here; older commit-level history lives in `git log`.)*
 
+- **2026-12-11 · `fuda` v1 shipped:**
+  - Built native Swift/AppKit window deck and wallpaper-margin app (`fuda/`, 92 Core unit checks, zero dependencies, SIP on) with vector stacked-cards menu bar & `.icns` icon, Preferences window, read-only system checks, and macOS CI workflow.
+  - Replaced keystroke `CGEventTap` with WindowServer `CGSSetSymbolicHotKeyEnabled` (cleanly suppressing and restoring native `⌘Tab` / `⇧⌘Tab` MRU) + Carbon `RegisterEventHotKey` for all shortcuts (`⌘Tab` / `⇧⌘Tab` immediate 2-card swap, `⌥Tab` / `⇧⌥Tab` & 3-finger swipe deck flip, halves, reshape, toggle shape, panic chord), keeping `CGEventTap` strictly for the left-edge strip block.
+  - Fixed self-window AX stalls (in-process AppKit fast path for Preferences), Electron/Chromium focus & launch placement races, prefixed Settings/Preferences window heuristics, and automated Keychain Code Signing trust in `fuda/build.sh signing` so Accessibility survives rebuilds.
 - **2026-12-11 · `kaika` v0.1 shipped:**
   - Fixed Universal/Mac Catalyst App Store false positives by switching iTunes lookup to `entity=desktopSoftware` and honoring macOS `@rg=` locale region overrides.
   - Added TCC-safe browser profile scanning (preventing `launchd` refreshes from pruning adopted Chrome extensions under `com.apple.macl`), filtered Chromium themes and default pre-installed extensions, and reclassified adopted sub-apps (`part_of_app_in`) to `system`.

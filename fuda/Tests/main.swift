@@ -17,56 +17,6 @@ check("empty", flipped([String]()) == [] && reverseFlipped([String]()) == [] && 
 check("closed window drops, new goes back", merged(["B","X","A"], current: ["A","B","C"]) == ["B","A","C"])
 check("front", broughtToFront(["A","B","C"], "C") == ["C","A","B"])
 check("front of unknown", broughtToFront(["A","B"], "Z") == ["A","B"])
-
-// MARK: deck MRU cycle (hold-modifier walk + commit on release)
-check("cycle quick tap swaps top two", {
-    var c = DeckCycle<String>()
-    let deck = ["A","B","C","D"]
-    let pick = c.step(forward: true, deck: deck)
-    let after = c.commit(into: deck)
-    return pick == "B" && after == ["B","A","C","D"] && !c.isActive
-}())
-check("cycle two quick taps bounce back", {
-    var c = DeckCycle<String>()
-    var deck = ["A","B","C","D"]
-    _ = c.step(forward: true, deck: deck); deck = c.commit(into: deck)
-    let pick2 = c.step(forward: true, deck: deck); deck = c.commit(into: deck)
-    return pick2 == "A" && deck == ["A","B","C","D"]
-}())
-check("cycle hold walks MRU and commits landed card to front", {
-    var c = DeckCycle<String>()
-    let deck = ["A","B","C","D"]
-    let p1 = c.step(forward: true, deck: deck)
-    let p2 = c.step(forward: true, deck: deck)
-    let after = c.commit(into: deck)
-    return p1 == "B" && p2 == "C" && after == ["C","A","B","D"]
-}())
-check("cycle wraps forward and backward", {
-    var c = DeckCycle<String>()
-    let deck = ["A","B","C"]
-    let p1 = c.step(forward: true, deck: deck)   // B
-    let p2 = c.step(forward: true, deck: deck)   // C
-    let p3 = c.step(forward: true, deck: deck)   // A
-    let p4 = c.step(forward: false, deck: deck)  // C
-    return p1 == "B" && p2 == "C" && p3 == "A" && p4 == "C"
-}())
-check("cycle starting backward picks last card", {
-    var c = DeckCycle<String>()
-    let deck = ["A","B","C","D"]
-    let p1 = c.step(forward: false, deck: deck)
-    let after = c.commit(into: deck)
-    return p1 == "D" && after == ["D","A","B","C"]
-}())
-check("cycle skips window closed mid-hold", {
-    var c = DeckCycle<String>()
-    let p1 = c.step(forward: true, deck: ["A","B","C","D"])  // B
-    let p2 = c.step(forward: true, deck: ["A","B","D"])      // C closed -> D
-    return p1 == "B" && p2 == "D"
-}())
-check("cycle single or empty card is nil", {
-    var c = DeckCycle<String>()
-    return c.step(forward: true, deck: ["A"]) == nil && c.step(forward: true, deck: []) == nil && !c.isActive
-}())
 let d = CGRect(x: 0, y: 0, width: 1710, height: 1112)
 check("edge", clampLeftEdge(CGPoint(x: 0, y: 400), displays: [d], width: 4) == CGPoint(x: 4, y: 400))
 check("inside", clampLeftEdge(CGPoint(x: 4, y: 400), displays: [d], width: 4) == nil)

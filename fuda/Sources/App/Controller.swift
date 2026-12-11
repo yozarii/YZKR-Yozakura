@@ -10,7 +10,6 @@ final class Controller {
 
     private let q = DispatchQueue(label: "local.yzkr.fuda.work", qos: .userInteractive)
     private var deck: [CGWindowID] = []
-    private var cycle = DeckCycle<CGWindowID>()
     private var pending: (id: CGWindowID, until: Date)?
     /// Every window ever seen across all Spaces. A creation event for a known window is a visit, not a new window.
     private var known = Set<CGWindowID>()
@@ -60,51 +59,6 @@ final class Controller {
     func flip() { run(flipped) }
     func reverseFlip() { run(reverseFlipped) }
 
-    /// Hold-modifier MRU step (e.g. hold `⌥`, tap `Tab` / `⇧Tab`).
-    func cycleStep(forward: Bool) {
-        q.async { [self] in
-            guard Guards.shared.canAct else { return }
-            let wins = currentWindows()
-            let ids = wins.compactMap { $0.windowID }
-            known.formUnion(ids)
-            deck = merged(deck, current: ids)
-            if let p = pending, !ids.contains(p.id) { pending = nil }
-
-            if !cycle.isActive {
-                let focused = focusedWindow()
-                Guards.shared.fullscreen = focused.map(isFullScreen) ?? false
-                if Guards.shared.fullscreen { return }
-                applyFocus(focused)
-
-                // If nothing on the deck is focused (e.g. desktop), bring the front card up first.
-                if !isFrontWindowOnDeck(focused: focused, wins: wins), pending == nil,
-                   let first = deck.first, let w = wins.first(where: { $0.windowID == first }) {
-                    pending = (first, Date().addingTimeInterval(1))
-                    bringForward(w)
-                    return
-                }
-            }
-
-            guard let t = cycle.step(forward: forward, deck: deck),
-                  let w = wins.first(where: { $0.windowID == t }) else { return }
-            pending = (t, Date().addingTimeInterval(1))
-            bringForward(w)
-        }
-    }
-
-    func cycleCommit() {
-        q.async { [self] in
-            guard cycle.isActive else { return }
-            deck = cycle.commit(into: deck)
-        }
-    }
-
-    func cycleCancel() {
-        q.async { [self] in
-            cycle.reset()
-        }
-    }
-
     /// Called whenever focus may have changed (AX observer, app activation, Space change).
     func focusChanged() {
         q.async { [self] in
@@ -122,10 +76,7 @@ final class Controller {
     }
 
     func spaceChanged() {
-        q.async { [self] in
-            lastSpaceChange = Date()
-            cycle.reset()
-        }
+        q.async { [self] in lastSpaceChange = Date() }
         focusChanged()
     }
 
@@ -275,7 +226,6 @@ final class Controller {
     private func run(_ step: @escaping ([CGWindowID]) -> [CGWindowID]) {
         q.async { [self] in
             guard Guards.shared.canAct else { return }
-            cycle.reset()
             let wins = currentWindows()
             let ids = wins.compactMap { $0.windowID }
             known.formUnion(ids)
@@ -318,9 +268,8 @@ final class Controller {
     }
 
     /// Pending-target rule: for 1 s after we raised a card, intermediate focus states are ignored.
-    /// During an active hold-modifier cycle, MRU order stays frozen until the modifier is released.
     private func applyFocus(_ focused: Window?) {
-        guard !cycle.isActive, let id = focused?.windowID else { return }
+        guard let id = focused?.windowID else { return }
         if let p = pending {
             if id == p.id { pending = nil }
             else if Date() < p.until { return }

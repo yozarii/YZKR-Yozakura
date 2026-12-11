@@ -1,6 +1,6 @@
 # YZKR Living Plan
 
-Status: **active roadmap** · Updated: 2026-12-07
+Status: **active roadmap** · Updated: 2026-12-11
 
 > **Living Plan Rule:** Mark steps `[x]` while a wave is active. When a wave completes, **remove the finished steps/wave** (recording the milestone in [CURRENT.md](CURRENT.md)) so this file stays strictly forward-looking with zero stale clutter.
 
@@ -8,24 +8,16 @@ Operating docs: [CONVENTIONS.md](CONVENTIONS.md) (shared contracts) · [CURRENT.
 
 ---
 
-## Wave 4 — `fuda` (Window Deck, Chrome, `YZKR` Menu Bar & YT Music Mini-Player)
+## Wave 4 — `fuda` v2 (Mac Visual Surface — Redesign Pending)
 
-Spec: [design/fuda.md](design/fuda.md) · Task breakdown: [design/fuda-plan.md](design/fuda-plan.md)
+*`fuda` v1 shipped (recorded in [CURRENT.md](CURRENT.md)).* Spec to be revised in [design/fuda.md](design/fuda.md) · Task breakdown: [design/fuda-plan.md](design/fuda-plan.md)
 
-### v1 — Core Deck & Layout
-- [x] **Task 1:** Skeleton, persistent `fuda signing` designated-requirement codesign, install to `~/Applications/fuda.app`, `SMAppService.mainApp` registration, deck (`⌘Tab` swap, `⌃⌘↓` flip, `⌃⌘↑` reverse-flip), and left-edge block.
-- [x] **Task 2:** Atomic `settings.json` persistence, field-by-field fallback, shortcut dispatch, and `⌃⌥⌘⌫` panic chord.
-- [x] **Task 3:** Margin area (`400 × 300` floor), clamped `shapeFrame` (`wide` / `compact`), `Position → Size → Position` + `AXEnhancedUserInterface` workaround, and main-runloop `AXObserver` new-window placement.
-- [x] **Task 4:** Window actions (`⌃⌥ ←/→` halves inside margin, `⌃⌥ Return` reshape, `⌃⌥ S` toggle shape).
-- [x] **Task 5:** Pure AppKit multi-tab Settings window, v1 status item, and read-only system checks.
-- [x] **Task 6:** Off-thread `MultitouchSupport` three-finger swipe with wake + Bluetooth Magic Trackpad hotplug.
-- [ ] **Task 7:** (README done; hand verification pending) `fuda/README.md`, full v1 verification checklist, and retire Rectangle from login items.
-
-### v2 — `YZKR` Menu Bar, Popover, Chrome & Overlay Sidebar
-- [ ] **Task 8 (v2.1):** Left-side `YZKR` menu bar `NSPanel` next to `Help` (with automatic notch fallback to right-side `NSStatusItem`), Zen-style frosted-glass popover (Terminal Header `Strip 2 / Default 8 / Expanded 15 / Toggle` strip, Pause/Settings, Dock/Desktop/Profile toggles, 3-section hidden-icon grid + fuzzy search + smart auto-reveal + resilient fallback), **YouTube Music Mini-Player** (`MediaBridge` adapter + click-to-open in Little Zen), and flip `terminal/ghostty.conf` from `macos-titlebar-style = transparent` to `hidden`.
-- [ ] **Task 9 (v2.2):** Reversible Dock suppression & desktop clutter suppression with saved-default rollback.
+### v2 — Pending Redesign (Before Phase 2 Implementation)
+- [ ] **Redesign pass:** Revise [design/fuda.md](design/fuda.md) and [design/fuda-plan.md](design/fuda-plan.md) around: left-click extensions tray (persistent interactive collapsed menu bar icon row + context-aware YouTube/Music player; right-click keeps utility menu), expanded layout modes beyond `compact`/`wide`/`leave`, and universal Zen-style left-edge pop-out sidebars.
+- [ ] **Task 8 (v2.1):** Left-click extensions tray, collapsed menu bar icon row, adaptive YouTube/Music player, and Ghostty titlebar flip.
+- [ ] **Task 9 (v2.2):** Expanded layout modes + reversible Dock & desktop clutter suppression with saved-default rollback.
 - [ ] **Task 10 (v2.3):** Monitor-aware profiles, quick-summon scratchpads, optional active-window focus indicator, and full panic-chord restore.
-- [ ] **v2.4 (later):** Zen Compact-Mode floating overlay sidebar — reusable zero-reflow AppKit window-edge drawer (for terminal file-tree navigation and companion app sidebars).
+- [ ] **v2.4:** Universal Zen-style left-edge pop-out sidebar across apps with sidebars.
 
 ---
 

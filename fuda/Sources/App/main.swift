@@ -28,7 +28,7 @@ if let idx = CommandLine.arguments.firstIndex(of: "--render-icns") {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let controller = Controller()
     private lazy var hotKeys = HotKeyManager(controller: controller)
-    private lazy var input = Input(controller: controller)
+    private let input = Input()
     private let watcher = AppWatcher()
     private lazy var trackpad = Trackpad(controller: controller)
     private var status: NSStatusItem!
@@ -56,7 +56,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         nc.addObserver(forName: .fudaSettingsChanged, object: nil, queue: .main) { [weak self] note in
             let layoutChanged = (note.userInfo?["layoutChanged"] as? Bool) ?? true
             self?.hotKeys.sync()
-            self?.input.syncCmdTabTap()
             self?.controller.settingsChanged(layoutChanged: layoutChanged)
         }
 

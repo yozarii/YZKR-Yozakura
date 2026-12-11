@@ -30,7 +30,7 @@ Swift 6.4 compiler in Swift 5 mode, Xcode Command Line Tools only, no dependenci
 
 | Action | Keys |
 |---|---|
-| MRU deck switcher (replaces Apple `⌘Tab`) | `⌘Tab` / `⇧⌘Tab` (quick tap swaps last two; hold `⌘` + tap `Tab` / `⇧Tab` to cycle MRU) |
+| Swap the last two windows (replaces Apple `⌘Tab`) | `⌘Tab` / `⇧⌘Tab` (immediate 2-card bounce, even while holding `⌘`) |
 | Flip forward / backward through the deck | `⌥Tab` / `⇧⌥Tab`, three-finger swipe down / up |
 | Left / right half | `⌃⌥←` / `⌃⌥→` |
 | Back to the app's shape / switch wide-compact | `⌃⌥Return` / `⌃⌥S` |

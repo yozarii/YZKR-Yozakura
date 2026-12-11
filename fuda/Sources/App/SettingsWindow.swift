@@ -80,7 +80,7 @@ func describe(_ s: Shortcut) -> String {
 }
 
 private let actionTitles: [Action: String] = [
-    .swap: "Switch MRU (⌘Tab / hold ⌘ to cycle)", .flip: "Flip forward (like swipe down)", .reverseFlip: "Flip backward (like swipe up)",
+    .swap: "Swap the last two windows", .flip: "Flip forward (like swipe down)", .reverseFlip: "Flip backward (like swipe up)",
     .leftHalf: "Left half", .rightHalf: "Right half", .reshape: "Back to the app's shape",
     .toggleShape: "Switch wide / compact", .panicReset: "Panic reset (pause fuda)",
 ]
@@ -414,7 +414,7 @@ final class SettingsWindowController: NSWindowController, NSTabViewDelegate {
     private func deck() -> NSView {
         let s = SettingsStore.shared.value
         var views: [NSView] = []
-        views.append(checkbox("Replace ⌘Tab / ⇧⌘Tab with fuda's MRU deck switcher (hold ⌘ to cycle)", s.replaceCmdTab) { v in change { $0.replaceCmdTab = v } })
+        views.append(checkbox("Replace ⌘Tab / ⇧⌘Tab with immediate 2-card swap (no Apple MRU)", s.replaceCmdTab) { v in change { $0.replaceCmdTab = v } })
         views.append(checkbox("Three-finger swipe down flips the deck", s.swipeEnabled) { v in change { $0.swipeEnabled = v } })
         views.append(checkbox("Three-finger swipe up flips backward (reverse-flip)", s.swipeUpReverse) { v in change { $0.swipeUpReverse = v } })
         views.append(checkbox("Block the left screen edge (keeps the Stage Manager strip away)", s.edgeBlock) { v in change { $0.edgeBlock = v } })
