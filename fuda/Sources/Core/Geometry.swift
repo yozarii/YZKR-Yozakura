@@ -24,6 +24,13 @@ func visibleFrame(containing point: CGPoint, displays: [DisplayGeometry]) -> CGR
     return (displays.first { $0.frame.contains(point) } ?? primary).visible
 }
 
+/// Safely narrows an AppKit `NSWindow.windowNumber` (`Int`) to `CGWindowID` (`UInt32`).
+/// Returns `nil` for `<= 0` or 64-bit private sentinel/scene window numbers (> `UInt32.max` on macOS 27).
+func validCGWindowID(_ windowNumber: Int) -> CGWindowID? {
+    guard windowNumber > 0, let id = CGWindowID(exactly: windowNumber) else { return nil }
+    return id
+}
+
 /// Base margins in points below the menu bar. Scaled by `Settings.marginScale`.
 struct Margins: Equatable {
     var left: Double = 58

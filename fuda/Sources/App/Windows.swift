@@ -37,7 +37,7 @@ private func topLeftToAppKit(_ r: CGRect) -> NSRect {
 
 private func selfNSWindow(for windowID: CGWindowID?) -> NSWindow? {
     guard let id = windowID else { return nil }
-    return NSApp.windows.first { $0.windowNumber > 0 && CGWindowID($0.windowNumber) == id }
+    return NSApp.windows.first { validCGWindowID($0.windowNumber) == id }
 }
 
 /// Standard visible windows owned by fuda itself, read directly via AppKit (zero self-process AX IPC).
@@ -49,8 +49,9 @@ private func selfWindows() -> [Window] {
         let appEl = AXUIElementCreateApplication(pid)
         return NSApp.windows.compactMap { w in
             guard w.isVisible, !w.isMiniaturized, w.styleMask.contains(.titled),
-                  w.windowNumber > 0, w.frame.width > 0, w.frame.height > 0 else { return nil }
-            return Window(element: appEl, windowID: CGWindowID(w.windowNumber), pid: pid, bundleID: bid, app: name)
+                  let wid = validCGWindowID(w.windowNumber),
+                  w.frame.width > 0, w.frame.height > 0 else { return nil }
+            return Window(element: appEl, windowID: wid, pid: pid, bundleID: bid, app: name)
         }
     }
 }
@@ -59,11 +60,12 @@ private func selfFocusedWindow() -> Window? {
     onMain {
         guard let w = NSApp.keyWindow ?? NSApp.mainWindow,
               w.isVisible, !w.isMiniaturized, w.styleMask.contains(.titled),
-              w.windowNumber > 0, w.frame.width > 0, w.frame.height > 0 else { return nil }
+              let wid = validCGWindowID(w.windowNumber),
+              w.frame.width > 0, w.frame.height > 0 else { return nil }
         let pid = getpid()
         let bid = Bundle.main.bundleIdentifier ?? "local.yzkr.fuda"
         let name = ProcessInfo.processInfo.processName
-        return Window(element: AXUIElementCreateApplication(pid), windowID: CGWindowID(w.windowNumber),
+        return Window(element: AXUIElementCreateApplication(pid), windowID: wid,
                       pid: pid, bundleID: bid, app: name)
     }
 }

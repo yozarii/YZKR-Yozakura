@@ -163,6 +163,8 @@ let displays = [
 check("visibleFrame matches secondary display", visibleFrame(containing: CGPoint(x: 2000, y: 500), displays: displays) == displays[1].visible)
 check("visibleFrame falls back to primary", visibleFrame(containing: CGPoint(x: -500, y: 500), displays: displays) == displays[0].visible)
 check("visibleFrame empty returns nil", visibleFrame(containing: .zero, displays: []) == nil)
+check("validCGWindowID accepts positive UInt32", validCGWindowID(42) == 42 && validCGWindowID(Int(UInt32.max)) == UInt32.max)
+check("validCGWindowID rejects non-positive and 64-bit overflow", validCGWindowID(0) == nil && validCGWindowID(-5) == nil && validCGWindowID(Int(UInt32.max) + 1) == nil)
 
 // MARK: swipe
 func three(_ y: CGFloat, x: CGFloat = 0.5) -> [CGPoint] { [CGPoint(x: x - 0.1, y: y), CGPoint(x: x, y: y), CGPoint(x: x + 0.1, y: y)] }
